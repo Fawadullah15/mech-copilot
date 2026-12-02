@@ -1,4 +1,4 @@
-import { API_BASE_URL } from './chatApi';
+import { API_BASE_URL, authorizedFetch } from './authApi';
 import type {
   Product,
   ProductWithRevisions,
@@ -59,18 +59,18 @@ export async function fetchProducts(filters: ProductQueryFilters = {}): Promise<
   if (filters.is_archived !== undefined) params.append('is_archived', String(filters.is_archived));
 
   const url = `${API_BASE_URL}/api/products${params.toString() ? `?${params.toString()}` : ''}`;
-  const res = await fetch(url);
+  const res = await authorizedFetch(url);
   const data = await parseJsonResponse<{ count: number; products: Product[] }>(res, 'Failed to fetch products');
   return data.products || [];
 }
 
 export async function fetchProductById(id: string): Promise<ProductWithRevisions> {
-  const res = await fetch(`${API_BASE_URL}/api/products/${id}`);
+  const res = await authorizedFetch(`${API_BASE_URL}/api/products/${id}`);
   return parseJsonResponse<ProductWithRevisions>(res, `Failed to fetch product ${id}`);
 }
 
 export async function createProduct(payload: CreateProductPayload): Promise<ProductWithRevisions> {
-  const res = await fetch(`${API_BASE_URL}/api/products`, {
+  const res = await authorizedFetch(`${API_BASE_URL}/api/products`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -79,7 +79,7 @@ export async function createProduct(payload: CreateProductPayload): Promise<Prod
 }
 
 export async function updateProduct(id: string, payload: UpdateProductPayload): Promise<ProductWithRevisions> {
-  const res = await fetch(`${API_BASE_URL}/api/products/${id}`, {
+  const res = await authorizedFetch(`${API_BASE_URL}/api/products/${id}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -88,14 +88,14 @@ export async function updateProduct(id: string, payload: UpdateProductPayload): 
 }
 
 export async function archiveProduct(id: string): Promise<ProductWithRevisions> {
-  const res = await fetch(`${API_BASE_URL}/api/products/${id}/archive`, {
+  const res = await authorizedFetch(`${API_BASE_URL}/api/products/${id}/archive`, {
     method: 'POST',
   });
   return parseJsonResponse<ProductWithRevisions>(res, `Failed to archive product ${id}`);
 }
 
 export async function deleteProduct(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE_URL}/api/products/${id}`, {
+  const res = await authorizedFetch(`${API_BASE_URL}/api/products/${id}`, {
     method: 'DELETE',
   });
   if (!res.ok) {
@@ -105,13 +105,13 @@ export async function deleteProduct(id: string): Promise<void> {
 }
 
 export async function fetchProductRevisions(productId: string): Promise<ProductRevision[]> {
-  const res = await fetch(`${API_BASE_URL}/api/products/${productId}/revisions`);
+  const res = await authorizedFetch(`${API_BASE_URL}/api/products/${productId}/revisions`);
   const data = await parseJsonResponse<{ count: number; revisions: ProductRevision[] }>(res, 'Failed to fetch product revisions');
   return data.revisions || [];
 }
 
 export async function createProductRevision(productId: string, payload: CreateRevisionPayload): Promise<ProductRevision> {
-  const res = await fetch(`${API_BASE_URL}/api/products/${productId}/revisions`, {
+  const res = await authorizedFetch(`${API_BASE_URL}/api/products/${productId}/revisions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -120,7 +120,7 @@ export async function createProductRevision(productId: string, payload: CreateRe
 }
 
 export async function releaseProductRevision(productId: string, revisionId: string, effectiveDate?: string): Promise<ProductRevision> {
-  const res = await fetch(`${API_BASE_URL}/api/products/${productId}/revisions/${revisionId}/release`, {
+  const res = await authorizedFetch(`${API_BASE_URL}/api/products/${productId}/revisions/${revisionId}/release`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ effective_date: effectiveDate }),
@@ -129,7 +129,7 @@ export async function releaseProductRevision(productId: string, revisionId: stri
 }
 
 export async function obsoleteProductRevision(productId: string, revisionId: string): Promise<ProductRevision> {
-  const res = await fetch(`${API_BASE_URL}/api/products/${productId}/revisions/${revisionId}/obsolete`, {
+  const res = await authorizedFetch(`${API_BASE_URL}/api/products/${productId}/revisions/${revisionId}/obsolete`, {
     method: 'POST',
   });
   return parseJsonResponse<ProductRevision>(res, 'Failed to obsolete product revision');

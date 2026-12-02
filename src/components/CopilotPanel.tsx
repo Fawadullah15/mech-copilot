@@ -17,10 +17,26 @@ import {
   Target,
   RefreshCw,
   Bot,
+  Play,
+  CheckCircle2,
+  AlertTriangle,
+  XCircle,
+  Clock,
+  FileText,
+  Shield,
+  Workflow,
+  ListOrdered,
+  Download,
+  Layers,
+  Activity,
+  FileCheck,
+  X,
+  ArrowLeft,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import type { CopilotMessage, MessageType, ProviderStatusInfo } from '../types';
-import { fetchChatProviderStatus } from '../services/chatApi';
+import { approveToolProposal, fetchChatProviderStatus, rejectToolProposal } from '../services/chatApi';
+import { agentWorkflowApi, AgenticWorkflowDTO } from '../services/agentWorkflowApi';
 import EngineeringResultCard from './EngineeringResultCard';
 import ProposedChangeCard from './ProposedChangeCard';
 import AgentTelemetryCard from './AgentTelemetryCard';
@@ -33,6 +49,99 @@ const SUGGESTED_PROMPTS = [
   'Generate engineering report',
   'Explain safety factor calculation',
 ];
+
+const WORKFLOW_TEMPLATES = [
+  {
+    type: 'component_engineering_analysis',
+    title: 'Workflow B: Complete Component Analysis',
+    description: 'Validates inputs, runs shaft stress/fatigue/bearing checks, 9-point verification, and saves report.',
+    icon: Sparkles,
+    badge: 'Mechanics + Fatigue + Bearing',
+  },
+  {
+    type: 'cad_to_manufacturing',
+    title: 'Workflow C: CAD to Manufacturing (Verified)',
+    description: 'Inspects uploaded STEP/IGES files, features, DFM rules, CNC machine envelopes, process plan, and configured pricing.',
+    icon: Layers,
+    badge: 'B-Rep + DFM + Plan',
+  },
+  {
+    type: 'cam_program_inspection',
+    title: 'Workflow D: CAM Program & Safety Inspection',
+    description: 'Parses uploaded G-code, checks unsupported commands, machine bounds, and conditional collision simulation.',
+    icon: FileCheck,
+    badge: 'Toolpath & Safety',
+  },
+  {
+    type: 'manufacturing_optimization',
+    title: 'Workflow E: Manufacturing Strategy Optimization',
+    description: 'Compares milling, turning, and multi-axis strategies with human approval gate before plan replacement.',
+    icon: Target,
+    badge: 'Approval-Gated Strategy',
+  },
+  {
+    type: 'change_impact_analysis',
+    title: 'Workflow F: Change Impact & Draft Revision',
+    description: 'Marks stale artifacts, preserves approved baselines, creates draft revision, and re-runs affected calculations.',
+    icon: RefreshCw,
+    badge: 'Revision & Stale Impact',
+  },
+  {
+    type: 'complete_manufacturing_report',
+    title: 'Workflow G: Unified Engineering Report',
+    description: 'Aggregates verified CAD, calculations, DFM, plans, pricing audit, and explicit missing evidence into PDF/JSON.',
+    icon: FileText,
+    badge: 'Full Dossier & Evidence',
+  },
+  {
+    type: 'complete_manufacturing_simulation',
+    title: 'CNC Simulation & Stability Evaluation',
+    description: 'Kinematic collision detection, material removal, and Altintas-Budak stability only when modal data exists.',
+    icon: Activity,
+    badge: 'Kinematic & Modal Check',
+  },
+];
+
+function getGovernanceBadge(tier: string) {
+  switch (tier) {
+    case 'READ_ONLY':
+      return (
+        <span className="inline-flex items-center gap-1 text-[9px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded-[4px] bg-[#EFF6FF] dark:bg-[#1B2942] text-[#2563EB] border border-[#BFDBFE] dark:border-[#2563EB]/40 font-semibold">
+          <Shield size={9} /> Read Only
+        </span>
+      );
+    case 'REVERSIBLE':
+      return (
+        <span className="inline-flex items-center gap-1 text-[9px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded-[4px] bg-[#FFFBEB] dark:bg-[#451A03]/30 text-[#D97706] border border-[#FDE68A] dark:border-[#D97706]/40 font-semibold">
+          <RefreshCw size={9} /> Reversible
+        </span>
+      );
+    case 'HIGH_IMPACT':
+      return (
+        <span className="inline-flex items-center gap-1 text-[9px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded-[4px] bg-[#FEF2F2] dark:bg-[#450A0A]/30 text-[#DC2626] border border-[#FECACA] dark:border-[#DC2626]/40 font-semibold">
+          <AlertTriangle size={9} /> High Impact
+        </span>
+      );
+    default:
+      return null;
+  }
+}
+
+function getStepStatusIcon(status: string) {
+  switch (status) {
+    case 'COMPLETED':
+      return <CheckCircle2 size={13} className="text-[#16A34A] shrink-0" />;
+    case 'RUNNING':
+      return <RefreshCw size={13} className="text-[#2563EB] animate-spin shrink-0" />;
+    case 'FAILED':
+      return <XCircle size={13} className="text-[#DC2626] shrink-0" />;
+    case 'WAITING_FOR_APPROVAL':
+      return <AlertTriangle size={13} className="text-[#D97706] shrink-0" />;
+    case 'PENDING':
+    default:
+      return <Clock size={13} className="text-[#94A3B8] shrink-0" />;
+  }
+}
 
 function renderInlineMarkdown(text: string): React.ReactNode[] {
   const parts: React.ReactNode[] = [];
@@ -134,6 +243,8 @@ export default function CopilotPanel() {
     designParams,
     selectedMaterial,
     selectedComponent,
+    syncCopilotAction,
+    setActivePage,
     isStreaming,
     conversationThreads,
     activeThreadId,
@@ -154,6 +265,145 @@ export default function CopilotPanel() {
   });
   const [providerStatus, setProviderStatus] = useState<ProviderStatusInfo | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
+
+  // Agentic Workflows State
+  const [activeTab, setActiveTab] = useState<'chat' | 'workflows'>('chat');
+  const [workflows, setWorkflows] = useState<AgenticWorkflowDTO[]>([]);
+  const [selectedWorkflow, setSelectedWorkflow] = useState<AgenticWorkflowDTO | null>(null);
+  const [isExecutingWorkflow, setIsExecutingWorkflow] = useState(false);
+  const [showReportModal, setShowReportModal] = useState(false);
+  const [reportMarkdown, setReportMarkdown] = useState<string | null>(null);
+  const [workflowError, setWorkflowError] = useState<string | null>(null);
+  const [reportCopied, setReportCopied] = useState(false);
+
+  const loadWorkflows = useCallback(async () => {
+    try {
+      const projId = activeProject?.id || 'p-1';
+      const list = await agentWorkflowApi.listProjectWorkflows(projId);
+      setWorkflows(list);
+      setSelectedWorkflow((prev) => (prev ? list.find((w) => w.id === prev.id) || null : null));
+    } catch {
+      // ignore unreachable workflow endpoint
+    }
+  }, [activeProject?.id]);
+
+  useEffect(() => {
+    setSelectedWorkflow(null);
+  }, [activeProject?.id]);
+
+  useEffect(() => {
+    if (activeTab === 'workflows') {
+      loadWorkflows();
+    }
+  }, [activeTab, loadWorkflows]);
+
+  const handleLaunchWorkflow = async (workflowType: string, title: string) => {
+    setIsExecutingWorkflow(true);
+    setWorkflowError(null);
+    try {
+      const projId = activeProject?.id || 'p-1';
+      const created = await agentWorkflowApi.createWorkflow({
+        projectId: projId,
+        workflowType,
+        title,
+        inputParameters: {
+          material: selectedMaterial.name,
+          diameter: designParams.diameter,
+          torque: designParams.torque,
+          rpm: designParams.rpm,
+          safetyFactor: designParams.safetyFactor,
+        },
+      });
+      setSelectedWorkflow(created);
+      const executed = await agentWorkflowApi.executeWorkflow(created.id);
+      setSelectedWorkflow(executed);
+      await loadWorkflows();
+    } catch (err: any) {
+      setWorkflowError(err.message || 'Workflow execution failed');
+    } finally {
+      setIsExecutingWorkflow(false);
+    }
+  };
+
+  const handleCancelActiveWorkflow = async () => {
+    if (!selectedWorkflow) return;
+    try {
+      const updated = await agentWorkflowApi.cancelWorkflow(selectedWorkflow.id, 'User cancelled from UI');
+      setSelectedWorkflow(updated);
+      await loadWorkflows();
+    } catch (err: any) {
+      setWorkflowError(err.message || 'Failed to cancel workflow');
+    }
+  };
+
+  const handleResumeWorkflow = async () => {
+    if (!selectedWorkflow) return;
+    setIsExecutingWorkflow(true);
+    setWorkflowError(null);
+    try {
+      const resumed = await agentWorkflowApi.resumeWorkflow(selectedWorkflow.id);
+      setSelectedWorkflow(resumed);
+      await loadWorkflows();
+    } catch (err: any) {
+      setWorkflowError(err.message || 'Failed to resume workflow');
+    } finally {
+      setIsExecutingWorkflow(false);
+    }
+  };
+
+  const handleDecideApproval = async (approvalId: string, decision: 'APPROVED' | 'REJECTED') => {
+    if (!selectedWorkflow) return;
+    setIsExecutingWorkflow(true);
+    setWorkflowError(null);
+    try {
+      const updated = await agentWorkflowApi.decideApproval(
+        selectedWorkflow.id,
+        approvalId,
+        decision,
+        decision === 'APPROVED' ? 'Approved in CopilotPanel' : 'Rejected in CopilotPanel'
+      );
+      setSelectedWorkflow(updated);
+      await loadWorkflows();
+    } catch (err: any) {
+      setWorkflowError(err.message || 'Failed to process approval');
+    } finally {
+      setIsExecutingWorkflow(false);
+    }
+  };
+
+  const handleOpenReport = async (wf: AgenticWorkflowDTO) => {
+    if (wf.reportMarkdown) {
+      setReportMarkdown(wf.reportMarkdown);
+      setShowReportModal(true);
+    } else {
+      try {
+        const md = await agentWorkflowApi.getReport(wf.id);
+        setReportMarkdown(md);
+        setShowReportModal(true);
+      } catch (err: any) {
+        setWorkflowError(err.message || 'Could not load report');
+      }
+    }
+  };
+
+  const handleCopyReport = () => {
+    if (!reportMarkdown) return;
+    navigator.clipboard.writeText(reportMarkdown);
+    setReportCopied(true);
+    setTimeout(() => setReportCopied(false), 2000);
+  };
+
+  const handleDownloadReport = () => {
+    if (!reportMarkdown) return;
+    const blob = new Blob([reportMarkdown], { type: 'text/markdown;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `engineering-report-${selectedWorkflow?.id || 'run'}.md`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
@@ -270,8 +520,19 @@ export default function CopilotPanel() {
     if (providerStatus?.status === 'failed') {
       return (
         <span
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FEF2F2] dark:bg-[#450A0A]/40 border border-[#FECACA] dark:border-[#DC2626]/40 text-[10px] font-medium text-[#DC2626]"
+          title={providerStatus.error || providerStatus.details || providerStatus.displayStatus}
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-[#DC2626]" />
+          <span>Provider Offline</span>
+        </span>
+      );
+    }
+    if (providerStatus?.status === 'offline' || providerStatus?.status === 'unconfigured') {
+      return (
+        <span
           className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FFFBEB] dark:bg-[#451A03]/40 border border-[#FDE68A] dark:border-[#D97706]/40 text-[10px] font-medium text-[#D97706]"
-          title={providerStatus.error || 'Using deterministic fallback solver'}
+          title={providerStatus.details || providerStatus.displayStatus}
         >
           <span className="w-1.5 h-1.5 rounded-full bg-[#D97706]" />
           <span>Local Solver</span>
@@ -281,7 +542,7 @@ export default function CopilotPanel() {
     return (
       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#F1F5F9] dark:bg-[#1B2942] border border-[#E2E8F0] dark:border-[#334155] text-[10px] font-medium text-[#64748B]">
         <span className="w-1.5 h-1.5 rounded-full bg-[#94A3B8]" />
-        <span>Solver Ready</span>
+        <span>Checking Solver...</span>
       </span>
     );
   };
@@ -315,13 +576,13 @@ export default function CopilotPanel() {
 
   return (
     <>
-      {/* Backdrop when rendered as drawer below 1360px */}
+      {/* Backdrop when rendered as drawer below 1024px */}
       <div
-        className="fixed inset-0 bg-[#0F172A]/40 backdrop-blur-xs z-30 min-[1360px]:hidden animate-fade-in"
+        className="fixed inset-0 bg-[#0F172A]/40 backdrop-blur-xs z-30 lg:hidden animate-fade-in"
         onClick={() => setCopilotOpen(false)}
       />
 
-      <aside className="fixed inset-y-0 right-0 z-40 w-full sm:w-[360px] min-[1360px]:static min-[1360px]:z-auto min-[1360px]:w-[324px] 2xl:w-[370px] h-full bg-white dark:bg-[#101A2B] border-l border-[#E2E8F0] dark:border-[#1E2D45] flex flex-col font-sans shrink-0 shadow-2xl min-[1360px]:shadow-none transition-all duration-200 select-none">
+      <aside className="fixed inset-y-0 right-0 z-40 w-full sm:w-[360px] lg:static lg:z-auto lg:w-[324px] 2xl:w-[370px] h-full bg-white dark:bg-[#101A2B] border-l border-[#E2E8F0] dark:border-[#1E2D45] flex flex-col font-sans shrink-0 shadow-2xl lg:shadow-none transition-all duration-200 select-none">
         {/* Header */}
         <div className="h-11 px-3 border-b border-[#E2E8F0] dark:border-[#1E2D45] flex items-center justify-between gap-1.5 shrink-0 bg-white dark:bg-[#101A2B]">
           <div className="flex items-center gap-1.5 min-w-0">
@@ -406,44 +667,390 @@ export default function CopilotPanel() {
           )}
         </div>
 
-        {/* History Drawer */}
-        {showHistory && (
-          <div className="bg-[#F8FAFC] dark:bg-[#0D1526] border-b border-[#E2E8F0] dark:border-[#1E2D45] p-3 animate-fade-in z-20 space-y-2">
-            <div className="flex items-center justify-between text-[10px] text-[#64748B] font-mono uppercase tracking-wider font-bold">
-              <span>Engineering Sessions</span>
-              <button
-                onClick={() => {
-                  createNewConversation();
-                  setShowHistory(false);
-                }}
-                className="text-[#2563EB] hover:underline font-semibold"
-              >
-                + New Thread
-              </button>
-            </div>
-            <div className="space-y-1 max-h-36 overflow-y-auto">
-              {conversationThreads.map((t) => (
-                <button
-                  key={t.id}
-                  onClick={() => {
-                    switchConversation(t.id);
-                    setShowHistory(false);
-                  }}
-                  className={`w-full text-left px-2.5 py-1.5 rounded-[6px] text-[11px] flex justify-between items-center transition-colors font-mono ${
-                    t.id === activeThreadId
-                      ? 'bg-white dark:bg-[#1B2942] text-[#2563EB] font-semibold border border-[#BFDBFE] dark:border-[#2563EB]/40'
-                      : 'text-[#64748B] hover:bg-white dark:hover:bg-[#1B2942] hover:text-[#172033] dark:hover:text-white'
-                  }`}
-                >
-                  <span className="truncate">{t.title}</span>
-                  <span className="text-[10px] text-[#94A3B8] shrink-0 ml-2">
-                    {new Date(t.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric' })}
-                  </span>
+        {/* Navigation Mode Tabs: Chat vs Agentic Workflows */}
+        <div className="flex border-b border-[#E2E8F0] dark:border-[#1E2D45] bg-[#F8FAFC] dark:bg-[#0D1526] text-[11px] font-mono shrink-0">
+          <button
+            onClick={() => setActiveTab('chat')}
+            className={`flex-1 py-1.5 px-3 flex items-center justify-center gap-1.5 transition-colors ${
+              activeTab === 'chat'
+                ? 'border-b-2 border-[#2563EB] text-[#2563EB] font-bold bg-white dark:bg-[#101A2B]'
+                : 'text-[#64748B] hover:text-[#172033] dark:hover:text-white'
+            }`}
+          >
+            <Bot size={12} />
+            <span>Copilot Chat</span>
+          </button>
+          <button
+            onClick={() => {
+              setActiveTab('workflows');
+              loadWorkflows();
+            }}
+            className={`flex-1 py-1.5 px-3 flex items-center justify-center gap-1.5 transition-colors relative ${
+              activeTab === 'workflows'
+                ? 'border-b-2 border-[#2563EB] text-[#2563EB] font-bold bg-white dark:bg-[#101A2B]'
+                : 'text-[#64748B] hover:text-[#172033] dark:hover:text-white'
+            }`}
+          >
+            <Workflow size={12} />
+            <span>Agentic Workflows</span>
+            {isExecutingWorkflow && (
+              <span className="w-1.5 h-1.5 rounded-full bg-[#2563EB] animate-ping" />
+            )}
+          </button>
+        </div>
+
+        {activeTab === 'workflows' ? (
+          <div className="flex-1 overflow-y-auto p-3.5 space-y-3 min-h-0 select-text">
+            {workflowError && (
+              <div className="p-2.5 rounded-[6px] bg-[#FEF2F2] dark:bg-[#450A0A]/40 border border-[#FECACA] dark:border-[#DC2626]/40 text-[#DC2626] text-[11px] font-mono flex items-center justify-between">
+                <span>{workflowError}</span>
+                <button onClick={() => setWorkflowError(null)} className="p-1 text-[#DC2626]">
+                  <X size={12} />
                 </button>
-              ))}
-            </div>
+              </div>
+            )}
+
+            {selectedWorkflow ? (
+              <div className="space-y-3">
+                {/* Workflow Detail Header */}
+                <div className="p-3 rounded-[8px] bg-[#F8FAFC] dark:bg-[#162236] border border-[#E2E8F0] dark:border-[#24344F] space-y-2">
+                  <div className="flex items-center justify-between">
+                    <button
+                      onClick={() => setSelectedWorkflow(null)}
+                      className="text-[10px] text-[#2563EB] hover:underline font-mono flex items-center gap-1 font-semibold"
+                    >
+                      <ArrowLeft size={11} /> All Workflows
+                    </button>
+                    <span
+                      className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-[4px] uppercase tracking-wider ${
+                        selectedWorkflow.status === 'COMPLETED'
+                          ? 'bg-[#F0FDF4] text-[#16A34A] border border-[#BBF7D0]'
+                          : selectedWorkflow.status === 'RUNNING'
+                          ? 'bg-[#EFF6FF] text-[#2563EB] border border-[#BFDBFE] animate-pulse'
+                          : selectedWorkflow.status === 'FAILED'
+                          ? 'bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA]'
+                          : 'bg-[#FFFBEB] text-[#D97706] border border-[#FDE68A]'
+                      }`}
+                    >
+                      {selectedWorkflow.status}
+                    </span>
+                  </div>
+
+                  <div>
+                    <h3 className="text-xs font-bold text-[#172033] dark:text-white">
+                      {selectedWorkflow.title}
+                    </h3>
+                    <p className="text-[10px] text-[#64748B] font-mono mt-0.5">
+                      Type: <code className="text-[#2563EB]">{selectedWorkflow.workflowType}</code> · ID:{' '}
+                      <span className="font-mono">{selectedWorkflow.id.slice(0, 8)}...</span>
+                    </p>
+                  </div>
+
+                  {/* Progress bar */}
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[10px] font-mono text-[#64748B]">
+                      <span>Progress</span>
+                      <span>
+                        {selectedWorkflow.currentStepIndex} of {selectedWorkflow.totalSteps} steps completed
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 bg-[#E2E8F0] dark:bg-[#1E2D45] rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-[#2563EB] transition-all duration-300"
+                        style={{
+                          width: `${Math.round(
+                            (selectedWorkflow.currentStepIndex / Math.max(selectedWorkflow.totalSteps, 1)) * 100
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Actions */}
+                  <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[#E2E8F0] dark:border-[#24344F]">
+                    {selectedWorkflow.status === 'RUNNING' && (
+                      <button
+                        onClick={handleCancelActiveWorkflow}
+                        className="px-2.5 py-1 text-[11px] font-mono rounded-[6px] bg-[#FEF2F2] text-[#DC2626] border border-[#FECACA] hover:bg-[#FEE2E2] transition-colors"
+                      >
+                        Cancel Execution
+                      </button>
+                    )}
+                    {(selectedWorkflow.status === 'PARTIALLY_COMPLETED' || selectedWorkflow.status === 'FAILED') && (
+                      <button
+                        onClick={handleResumeWorkflow}
+                        disabled={isExecutingWorkflow}
+                        className="px-2.5 py-1 text-[11px] font-mono rounded-[6px] bg-[#FFFBEB] text-[#D97706] border border-[#FDE68A] hover:bg-[#FEF3C7] transition-colors font-semibold"
+                      >
+                        Resume From Checkpoint
+                      </button>
+                    )}
+                    {(selectedWorkflow.status === 'COMPLETED' || selectedWorkflow.reportMarkdown) && (
+                      <button
+                        onClick={() => handleOpenReport(selectedWorkflow)}
+                        className="px-2.5 py-1 text-[11px] font-mono rounded-[6px] bg-[#2563EB] text-white hover:bg-[#1D4ED8] transition-colors flex items-center gap-1.5 font-semibold"
+                      >
+                        <FileText size={12} />
+                        View Engineering Report
+                      </button>
+                    )}
+                  </div>
+
+                  {selectedWorkflow.status === 'WAITING_FOR_APPROVAL' &&
+                    selectedWorkflow.approvals?.some((a) => a.status === 'PENDING') && (
+                      <div className="p-2 rounded-[6px] bg-[#FFFBEB] dark:bg-[#451A03]/30 border border-[#FDE68A] space-y-2">
+                        {selectedWorkflow.approvals
+                          .filter((a) => a.status === 'PENDING')
+                          .map((appr) => (
+                            <div key={appr.id} className="space-y-1.5">
+                              <div className="text-[11px] font-semibold text-[#92400E] dark:text-[#FCD34D]">
+                                Approval Required: {appr.description}
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  onClick={() => handleDecideApproval(appr.id, 'APPROVED')}
+                                  disabled={isExecutingWorkflow}
+                                  className="px-2.5 py-1 text-[10px] font-mono font-semibold rounded bg-[#16A34A] text-white hover:bg-[#15803D]"
+                                >
+                                  Approve & Continue
+                                </button>
+                                <button
+                                  onClick={() => handleDecideApproval(appr.id, 'REJECTED')}
+                                  disabled={isExecutingWorkflow}
+                                  className="px-2.5 py-1 text-[10px] font-mono font-semibold rounded bg-[#DC2626] text-white hover:bg-[#B91C1C]"
+                                >
+                                  Reject
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                      </div>
+                    )}
+                </div>
+
+                {/* Steps Timeline */}
+                <div className="space-y-2">
+                  <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-[#64748B] flex items-center gap-1">
+                    <ListOrdered size={12} /> Execution Steps
+                  </div>
+
+                  <div className="space-y-1.5">
+                    {selectedWorkflow.steps?.map((step) => (
+                      <div
+                        key={step.id}
+                        className="p-2.5 rounded-[6px] bg-white dark:bg-[#101A2B] border border-[#E2E8F0] dark:border-[#1E2D45] space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            {getStepStatusIcon(step.status)}
+                            <span className="text-[11px] font-semibold text-[#172033] dark:text-white truncate">
+                              {step.stepOrder}. {step.name}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {step.verificationStatus && (
+                              <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-[#EFF6FF] dark:bg-[#1B2942] text-[#2563EB]">
+                                {step.verificationStatus}
+                              </span>
+                            )}
+                            {step.durationMs !== null && (
+                              <span className="text-[10px] font-mono text-[#64748B]">
+                                {step.durationMs}ms
+                              </span>
+                            )}
+                            <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-[#F1F5F9] dark:bg-[#1B2942] text-[#64748B]">
+                              {step.status}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between text-[10px] text-[#64748B] font-mono">
+                          <span className="truncate">
+                            Tool: <code className="text-[#2563EB]">{step.toolName}</code>
+                            {step.dependencies?.length ? ` · deps: ${step.dependencies.join(', ')}` : ''}
+                          </span>
+                          {getGovernanceBadge(
+                            step.requiresApproval || step.toolName === 'approve_manufacturing_handoff' ? 'HIGH_IMPACT' : 'READ_ONLY'
+                          )}
+                        </div>
+
+                        {step.errorMessage && (
+                          <div className="p-1.5 rounded bg-[#FEF2F2] dark:bg-[#450A0A]/40 text-[#DC2626] text-[10px] font-mono">
+                            {step.errorMessage}
+                          </div>
+                        )}
+
+                        {step.outputData && (
+                          <div className="p-1.5 rounded bg-[#F8FAFC] dark:bg-[#0D1526] text-[#475569] dark:text-[#94A3B8] text-[10px] font-mono max-h-20 overflow-y-auto">
+                            {step.outputData.featureCount !== undefined && (
+                              <div>Features Recognized: <strong>{step.outputData.featureCount}</strong></div>
+                            )}
+                            {step.outputData.dfmFindingsCount !== undefined && (
+                              <div>DFM Findings: <strong>{step.outputData.dfmFindingsCount}</strong> (Issues: {step.outputData.issueCount || 0})</div>
+                            )}
+                            {step.outputData.machineId && (
+                              <div>Selected CNC: <strong>{step.outputData.machineName || step.outputData.machineId}</strong></div>
+                            )}
+                            {step.outputData.totalCycleTimeMinutes !== undefined && (
+                              <div>
+                                Estimated Cycle Time: <strong>{Number(step.outputData.totalCycleTimeMinutes).toFixed(1)} min</strong>
+                                {step.outputData.totalEstimatedCostUsd != null && (
+                                  <> (Cost: ${Number(step.outputData.totalEstimatedCostUsd).toFixed(2)})</>
+                                )}
+                              </div>
+                            )}
+                            {step.outputData.collisionDetected !== undefined && (
+                              <div>Collision Detected: <strong className={step.outputData.collisionDetected ? 'text-[#DC2626]' : 'text-[#16A34A]'}>{step.outputData.collisionDetected ? 'YES' : 'NO'}</strong></div>
+                            )}
+                            {step.outputData.stabilityStatus && (
+                              <div>Dynamic Stability: <strong>{step.outputData.stabilityStatus}</strong></div>
+                            )}
+                            {step.outputData.success !== undefined && !step.outputData.featureCount && (
+                              <div>Status: <strong>{step.outputData.success ? 'Success' : 'Failed'}</strong></div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {/* Workflow Templates */}
+                <div className="space-y-1.5">
+                  <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-[#64748B]">
+                    Autonomous Engineering Workflows
+                  </span>
+
+                  <div className="grid grid-cols-1 gap-2">
+                    {WORKFLOW_TEMPLATES.map((tpl) => {
+                      const Icon = tpl.icon;
+                      return (
+                        <div
+                          key={tpl.type}
+                          className="p-3 rounded-[8px] bg-white dark:bg-[#101A2B] border border-[#E2E8F0] dark:border-[#1E2D45] hover:border-[#BFDBFE] dark:hover:border-[#2563EB]/40 transition-all space-y-2"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <div className="w-7 h-7 rounded-[6px] bg-[#EFF6FF] dark:bg-[#1B2942] text-[#2563EB] flex items-center justify-center shrink-0">
+                                <Icon size={14} />
+                              </div>
+                              <div>
+                                <h4 className="text-xs font-bold text-[#172033] dark:text-white leading-tight">
+                                  {tpl.title}
+                                </h4>
+                                <span className="inline-block text-[9px] font-mono text-[#2563EB] bg-[#EFF6FF] dark:bg-[#1B2942] px-1 py-0.2 rounded mt-0.5">
+                                  {tpl.badge}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <p className="text-[11px] text-[#64748B] leading-relaxed">
+                            {tpl.description}
+                          </p>
+
+                          <button
+                            onClick={() => handleLaunchWorkflow(tpl.type, tpl.title)}
+                            disabled={isExecutingWorkflow}
+                            className="w-full py-1.5 px-3 rounded-[6px] bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors font-mono"
+                          >
+                            <Play size={11} fill="currentColor" />
+                            <span>{isExecutingWorkflow ? 'Executing Workflow...' : 'Run Autonomous Workflow'}</span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Recent Executions */}
+                {workflows.length > 0 && (
+                  <div className="space-y-1.5 pt-2 border-t border-[#E2E8F0] dark:border-[#1E2D45]">
+                    <div className="flex items-center justify-between text-[10px] font-mono font-bold uppercase tracking-wider text-[#64748B]">
+                      <span>Recent Workflows</span>
+                      <button onClick={loadWorkflows} className="text-[#2563EB] hover:underline">
+                        Refresh
+                      </button>
+                    </div>
+
+                    <div className="space-y-1">
+                      {workflows.slice(0, 5).map((wf) => (
+                        <button
+                          key={wf.id}
+                          onClick={() => setSelectedWorkflow(wf)}
+                          className="w-full text-left p-2 rounded-[6px] bg-white dark:bg-[#101A2B] border border-[#E2E8F0] dark:border-[#1E2D45] hover:border-[#2563EB] transition-colors flex items-center justify-between"
+                        >
+                          <div className="min-w-0 pr-2">
+                            <div className="text-[11px] font-semibold text-[#172033] dark:text-white truncate">
+                              {wf.title}
+                            </div>
+                            <div className="text-[9px] text-[#64748B] font-mono truncate">
+                              {new Date(wf.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · {wf.steps?.length || 0} steps
+                            </div>
+                          </div>
+                          <span
+                            className={`text-[9px] font-mono px-1.5 py-0.5 rounded uppercase font-semibold shrink-0 ${
+                              wf.status === 'COMPLETED'
+                                ? 'bg-[#F0FDF4] text-[#16A34A]'
+                                : wf.status === 'RUNNING'
+                                ? 'bg-[#EFF6FF] text-[#2563EB]'
+                                : wf.status === 'FAILED'
+                                ? 'bg-[#FEF2F2] text-[#DC2626]'
+                                : 'bg-[#FFFBEB] text-[#D97706]'
+                            }`}
+                          >
+                            {wf.status}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
-        )}
+        ) : (
+          <>
+            {/* History Drawer */}
+            {showHistory && (
+              <div className="bg-[#F8FAFC] dark:bg-[#0D1526] border-b border-[#E2E8F0] dark:border-[#1E2D45] p-3 animate-fade-in z-20 space-y-2">
+                <div className="flex items-center justify-between text-[10px] text-[#64748B] font-mono uppercase tracking-wider font-bold">
+                  <span>Engineering Sessions</span>
+                  <button
+                    onClick={() => {
+                      createNewConversation();
+                      setShowHistory(false);
+                    }}
+                    className="text-[#2563EB] hover:underline font-semibold"
+                  >
+                    + New Thread
+                  </button>
+                </div>
+                <div className="space-y-1 max-h-36 overflow-y-auto">
+                  {conversationThreads.map((t) => (
+                    <button
+                      key={t.id}
+                      onClick={() => {
+                        switchConversation(t.id);
+                        setShowHistory(false);
+                      }}
+                      className={`w-full text-left px-2.5 py-1.5 rounded-[6px] text-[11px] flex justify-between items-center transition-colors font-mono ${
+                        t.id === activeThreadId
+                          ? 'bg-white dark:bg-[#1B2942] text-[#2563EB] font-semibold border border-[#BFDBFE] dark:border-[#2563EB]/40'
+                          : 'text-[#64748B] hover:bg-white dark:hover:bg-[#1B2942] hover:text-[#172033] dark:hover:text-white'
+                      }`}
+                    >
+                      <span className="truncate">{t.title}</span>
+                      <span className="text-[10px] text-[#94A3B8] shrink-0 ml-2">
+                        {new Date(t.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric' })}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
         {/* Messages Feed */}
         <div ref={messagesContainerRef} className="flex-1 overflow-y-auto p-3.5 space-y-3 min-h-0">
@@ -599,13 +1206,46 @@ export default function CopilotPanel() {
                       operationState={msg.operationState}
                       toolLogs={msg.toolExecutionLogs}
                       requirements={msg.requirements}
+                      verificationSummary={msg.verificationSummary}
+                      workflowSnapshot={msg.workflowSnapshot}
+                      deepLinks={msg.deepLinks}
+                      onNavigate={(page) => setActivePage(page as any)}
+                      onInspectWorkflow={(wf) => {
+                        setSelectedWorkflow(wf);
+                        setActiveTab('workflows');
+                        loadWorkflows();
+                      }}
                     />
 
                     {/* Human-In-The-Loop Proposed Engineering Change */}
                     {msg.proposedChange && (
                       <ProposedChangeCard
                         proposedChange={msg.proposedChange}
-                        onApprove={(payload) => applyRecommendation(payload)}
+                        onApprove={async (payload) => {
+                          if (msg.proposedChange?.approvalRequestId) {
+                            const res = await approveToolProposal(msg.proposedChange.approvalRequestId);
+                            if (res.execution && !res.execution.executed) {
+                              throw new Error(res.execution.error || 'Approved execution failed on server');
+                            }
+                            if (res.action) {
+                              await syncCopilotAction(res.action);
+                            } else if (res.project) {
+                              await syncCopilotAction({ type: 'project_updated', project: res.project });
+                            } else {
+                              const nextParams = res.project?.parameters || res.action?.parameters || payload;
+                              if (nextParams && Object.keys(nextParams).length > 0) {
+                                applyRecommendation(nextParams);
+                              }
+                            }
+                          } else {
+                            applyRecommendation(payload);
+                          }
+                        }}
+                        onReject={async () => {
+                          if (msg.proposedChange?.approvalRequestId) {
+                            await rejectToolProposal(msg.proposedChange.approvalRequestId);
+                          }
+                        }}
                       />
                     )}
 
@@ -766,7 +1406,62 @@ export default function CopilotPanel() {
             </button>
           </div>
         </div>
+        </>
+        )}
       </aside>
+
+      {/* 22-Section Unified Markdown Report Modal */}
+      {showReportModal && reportMarkdown && (
+        <div className="fixed inset-0 z-50 bg-[#0F172A]/70 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in">
+          <div className="bg-white dark:bg-[#101A2B] border border-[#E2E8F0] dark:border-[#1E2D45] rounded-xl shadow-2xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden">
+            {/* Modal Header */}
+            <div className="px-5 py-3 border-b border-[#E2E8F0] dark:border-[#1E2D45] flex items-center justify-between bg-[#F8FAFC] dark:bg-[#0D1526]">
+              <div className="flex items-center gap-2">
+                <div className="w-7 h-7 rounded-[6px] bg-[#EFF6FF] dark:bg-[#1B2942] text-[#2563EB] flex items-center justify-center">
+                  <FileText size={15} />
+                </div>
+                <div>
+                  <h3 className="text-xs font-bold text-[#172033] dark:text-white uppercase tracking-wider font-mono">
+                    Deterministic Engineering Report
+                  </h3>
+                  <p className="text-[10px] text-[#64748B] font-mono">
+                    22-Section Manufacturing Verification & Provenance
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={handleCopyReport}
+                  className="px-2.5 py-1 text-[11px] font-mono rounded-[6px] bg-white dark:bg-[#1B2942] border border-[#E2E8F0] dark:border-[#334155] text-[#172033] dark:text-white hover:border-[#2563EB] transition-colors flex items-center gap-1.5"
+                >
+                  {reportCopied ? <Check size={12} className="text-[#16A34A]" /> : <Copy size={12} />}
+                  <span>{reportCopied ? 'Copied' : 'Copy Markdown'}</span>
+                </button>
+                <button
+                  onClick={handleDownloadReport}
+                  className="px-2.5 py-1 text-[11px] font-mono rounded-[6px] bg-[#2563EB] text-white hover:bg-[#1D4ED8] transition-colors flex items-center gap-1.5"
+                >
+                  <Download size={12} />
+                  <span>Download .md</span>
+                </button>
+                <button
+                  onClick={() => setShowReportModal(false)}
+                  className="p-1 text-[#64748B] hover:text-[#172033] dark:hover:text-white transition-colors"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </div>
+
+            {/* Modal Content */}
+            <div className="flex-1 overflow-y-auto p-5 text-xs font-mono leading-relaxed bg-white dark:bg-[#0A101D] text-[#1E293B] dark:text-[#E2E8F0]">
+              <pre className="whitespace-pre-wrap font-mono text-[11px] select-text">
+                {reportMarkdown}
+              </pre>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

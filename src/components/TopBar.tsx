@@ -17,6 +17,7 @@ import {
   History,
   FileText,
   RotateCcw,
+  LogOut,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useTheme } from '../design-system/ThemeContext';
@@ -43,8 +44,13 @@ export default function TopBar() {
     saveStatus,
     saveError,
     saveProjectNow,
+    reloadActiveProjectFromServer,
+    activeProjectComponent,
     resetParamsToStandard,
     setIsProblemModalOpen,
+    setIsCommandPaletteOpen,
+    authUser,
+    logoutUser,
   } = useApp();
 
   const { theme, toggleTheme } = useTheme();
@@ -128,15 +134,16 @@ export default function TopBar() {
       );
     }
     if (saveStatus === 'error') {
+      const isConflict = Boolean(saveError && saveError.toLowerCase().includes('conflict'));
       return (
         <button
           type="button"
-          onClick={() => saveProjectNow()}
+          onClick={() => (isConflict ? reloadActiveProjectFromServer() : saveProjectNow())}
           title={saveError || 'Failed to save changes. Click to retry.'}
           className="hidden md:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#FEF2F2] dark:bg-[#450A0A]/40 border border-[#FECACA] dark:border-[#DC2626]/40 text-[11px] font-mono text-[#DC2626] shrink-0"
         >
           <AlertCircle size={10} />
-          <span>Save failed · Retry</span>
+          <span>{isConflict ? 'Conflict · Reload' : 'Save failed · Retry'}</span>
         </button>
       );
     }
@@ -198,6 +205,16 @@ export default function TopBar() {
         </button>
 
         {renderSavePill()}
+
+        <button
+          type="button"
+          onClick={() => setIsCommandPaletteOpen(true)}
+          className="hidden lg:inline-flex items-center gap-1.5 h-7 px-2.5 rounded border border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#1E2D45] text-[11px] text-[#64748B] hover:border-[#2563EB] transition-colors shrink-0"
+          title="Global Command Search (Ctrl+K)"
+        >
+          <span>Search / Command</span>
+          <kbd className="font-mono text-[10px] px-1 bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-700 rounded">⌘K</kbd>
+        </button>
       </div>
 
       {/* Center: Compact Workstation Menus */}
@@ -438,15 +455,23 @@ export default function TopBar() {
           )}
         </div>
 
-        {/* User Avatar */}
-        <div className="hidden sm:flex items-center pl-1.5 border-l border-[#E2E8F0] dark:border-[#334155]">
+        {/* User Avatar & Sign Out */}
+        <div className="hidden sm:flex items-center gap-1.5 pl-1.5 border-l border-[#E2E8F0] dark:border-[#334155]">
           <button
             type="button"
             onClick={() => setActivePage('settings')}
             className="w-8 h-8 rounded-full bg-[#2563EB] flex items-center justify-center text-white text-[11px] font-semibold border border-[#E2E8F0] dark:border-[#334155] cursor-pointer"
-            title="Fawadullah Imraj - CEO & Engineer"
+            title={authUser ? `${authUser.name} (${authUser.role})` : 'Account Settings'}
           >
-            FI
+            {authUser?.avatarInitials || 'ME'}
+          </button>
+          <button
+            type="button"
+            onClick={() => logoutUser()}
+            className="p-1.5 rounded-[6px] border border-[#E2E8F0] dark:border-[#334155] text-[#64748B] hover:text-[#DC2626] hover:bg-[#FEF2F2] dark:hover:bg-[#3B1722] transition-colors cursor-pointer"
+            title="Sign Out"
+          >
+            <LogOut size={14} />
           </button>
         </div>
       </div>

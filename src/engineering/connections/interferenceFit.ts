@@ -62,8 +62,8 @@ export function calculateInterferenceFit(input: InterferenceFitInput): Interfere
   if (EsGPa <= 0 || EhGPa <= 0) {
     throw new Error('Elastic moduli of shaft and hub materials must be positive numbers.');
   }
-  if (nus <= 0 || nus >= 0.5 || nuh <= 0 || nuh >= 0.5) {
-    throw new Error('Poisson ratios of shaft and hub materials must be between 0 and 0.5.');
+  if (nus == null || nus <= 0 || nus >= 0.5 || nuh == null || nuh <= 0 || nuh >= 0.5) {
+    throw new Error('Poisson ratios of shaft and hub materials must be configured and between 0 and 0.5.');
   }
   if (SysMpa <= 0 || SyhMpa <= 0) {
     throw new Error('Yield strengths of shaft and hub materials must be positive.');

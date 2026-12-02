@@ -26,7 +26,16 @@ import {
   BOMCalculationError,
 } from '../services/bomCalculationService.js';
 
+import { requireRole } from '../middleware/auth.js';
+
 export const bomsRouter = Router();
+
+bomsRouter.use((req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+    return next();
+  }
+  return requireRole(['owner', 'administrator', 'engineer'])(req, res, next);
+});
 
 // GET /api/boms - Query BOM headers
 bomsRouter.get('/', (req, res, next) => {

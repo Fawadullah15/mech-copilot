@@ -1,22 +1,17 @@
 import React, { useState, useMemo } from 'react';
 import {
   Search,
-  Check,
   GitCompare,
   Sparkles,
   X,
-  Layers,
   ShieldCheck,
   AlertTriangle,
   Info,
   CheckCircle2,
-  XCircle,
-  HelpCircle,
-  Sliders,
   Scale,
-  Gauge,
-  Thermometer,
-  Zap,
+  Factory,
+  Plus,
+  Archive,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
@@ -26,10 +21,14 @@ import {
   getShearModulusGPa,
   DESIGN_LIMITS,
 } from '../engineering/constraints';
+import { archiveMaterialApi, createMaterialApi } from '../services/resourceApi';
+import type { IsoMaterialGroup } from '../types';
 
 export default function MaterialsPage() {
   const {
+    authUser,
     allMaterials,
+    refreshMaterials,
     selectedMaterial,
     selectMaterial,
     setActivePage,
@@ -37,23 +36,53 @@ export default function MaterialsPage() {
     designParams,
   } = useApp();
 
+  const canWriteMaterials = Boolean(authUser && ['owner', 'administrator', 'engineer'].includes(authUser.role));
+
   const [activeTab, setActiveTab] = useState<'catalog' | 'suitability'>('catalog');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const [selectedIsoGroup, setSelectedIsoGroup] = useState<'All' | IsoMaterialGroup>('All');
   const [minYield, setMinYield] = useState<number>(0);
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [isCompareDrawerOpen, setIsCompareDrawerOpen] = useState(false);
+  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [newMatForm, setNewMatForm] = useState({
+    name: '',
+    category: 'Alloy Steel',
+    standardDesignation: '',
+    isoMaterialGroup: 'P' as IsoMaterialGroup,
+    yieldStrength: '420',
+    tensileStrength: '650',
+    elasticModulus: '205',
+    density: '7850',
+    poissonsRatio: '',
+    hardnessHB: '',
+    thermalConductivityWmK: '',
+    machinabilityRating: '',
+    description: '',
+  });
 
-  const categories = [
-    'All',
-    'Carbon Steel',
-    'Alloy Steel',
-    'Stainless Steel',
-    'Aluminum Alloy',
-    'Titanium Alloy',
-    'Copper Alloy',
-    'Nickel Superalloy',
-  ];
+  const categories = useMemo(() => {
+    const base = [
+      'All',
+      'Carbon Steel',
+      'Alloy Steel',
+      'Stainless Steel',
+      'Aluminum Alloy',
+      'Titanium Alloy',
+      'Copper Alloy',
+      'Nickel Superalloy',
+      'Gray Cast Iron',
+      'Engineering Plastic',
+    ];
+    allMaterials.forEach((m) => {
+      if (!base.some((c) => c.toLowerCase() === m.category.toLowerCase())) {
+        base.push(m.category);
+      }
+    });
+    return base;
+  }, [allMaterials]);
 
   // Evaluations under active CAD workspace parameters
   const suitabilityRankings = useMemo(() => {
@@ -73,17 +102,50 @@ export default function MaterialsPage() {
       mat.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       mat.category.toLowerCase().includes(searchQuery.toLowerCase()) ||
       (mat.designation && mat.designation.toLowerCase().includes(searchQuery.toLowerCase())) ||
+      (mat.standardDesignation && mat.standardDesignation.toLowerCase().includes(searchQuery.toLowerCase())) ||
       (mat.specification && mat.specification.toLowerCase().includes(searchQuery.toLowerCase())) ||
       mat.description.toLowerCase().includes(searchQuery.toLowerCase());
 
     const matchesCategory =
       selectedCategory === 'All' ||
+      mat.category.toLowerCase() === selectedCategory.toLowerCase() ||
       mat.category.toLowerCase().includes(selectedCategory.toLowerCase().split(' ')[0]);
+
+    const matchesIso =
+      selectedIsoGroup === 'All' || mat.isoMaterialGroup === selectedIsoGroup;
 
     const matchesYield = mat.yieldStrength >= minYield;
 
-    return matchesSearch && matchesCategory && matchesYield;
+    return matchesSearch && matchesCategory && matchesIso && matchesYield;
   });
+
+  const handleCreateCustomMaterial = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setActionError(null);
+    try {
+      const created = await createMaterialApi({
+        name: newMatForm.name,
+        category: newMatForm.category,
+        standardDesignation: newMatForm.standardDesignation || null,
+        specification: newMatForm.standardDesignation || 'Custom Material',
+        isoMaterialGroup: newMatForm.isoMaterialGroup,
+        yieldStrength: Number(newMatForm.yieldStrength),
+        tensileStrength: Number(newMatForm.tensileStrength),
+        elasticModulus: Number(newMatForm.elasticModulus),
+        density: Number(newMatForm.density),
+        poissonsRatio: newMatForm.poissonsRatio ? Number(newMatForm.poissonsRatio) : null,
+        hardnessHB: newMatForm.hardnessHB ? Number(newMatForm.hardnessHB) : null,
+        thermalConductivityWmK: newMatForm.thermalConductivityWmK ? Number(newMatForm.thermalConductivityWmK) : null,
+        machinabilityRating: newMatForm.machinabilityRating ? Number(newMatForm.machinabilityRating) : null,
+        description: newMatForm.description || 'User-defined alloy saved to Manufacturing Intelligence Database.',
+      });
+      await refreshMaterials();
+      selectMaterial(created.id);
+      setIsAddModalOpen(false);
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to save custom material');
+    }
+  };
 
   const toggleCompare = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -117,7 +179,23 @@ export default function MaterialsPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => setActivePage('resources')}
+            className="px-3 py-1.5 rounded-[8px] border border-[#2563EB]/40 text-[#2563EB] bg-white dark:bg-[#101A2B] text-xs font-semibold flex items-center gap-1.5 hover:bg-[#EEF2FF]"
+          >
+            <Factory size={14} /> Manufacturing Hub →
+          </button>
+
+          {canWriteMaterials && (
+            <button
+              onClick={() => setIsAddModalOpen(true)}
+              className="px-3 py-1.5 rounded-[8px] bg-[#2563EB] text-white text-xs font-semibold flex items-center gap-1.5 hover:bg-[#1D4ED8]"
+            >
+              <Plus size={14} /> Add Custom Material
+            </button>
+          )}
+
           {compareIds.length > 0 && (
             <button
               onClick={() => setIsCompareDrawerOpen(true)}
@@ -153,6 +231,13 @@ export default function MaterialsPage() {
           </div>
         </div>
       </div>
+
+      {actionError && (
+        <div className="p-3 rounded-[8px] bg-[#FEF2F2] border border-[#FCA5A5] text-xs font-mono text-[#B91C1C] flex items-center justify-between">
+          <span>{actionError}</span>
+          <button onClick={() => setActionError(null)}><X size={14} /></button>
+        </div>
+      )}
 
       {/* Engineering Decision Support Callout: Stiffness vs Strength Law */}
       <div className="p-4 rounded-[10px] bg-[#FFFFFF] dark:bg-[#172033] border border-[#D9DFED] dark:border-[#28344E] flex items-start gap-3.5 shadow-panel">
@@ -211,7 +296,21 @@ export default function MaterialsPage() {
                 />
               </div>
 
-              <div className="flex items-center gap-3 w-full md:w-auto text-xs font-mono text-[#64748B]">
+              <div className="flex flex-wrap items-center gap-3 w-full md:w-auto text-xs font-mono text-[#64748B]">
+                <select
+                  value={selectedIsoGroup}
+                  onChange={(e) => setSelectedIsoGroup(e.target.value as any)}
+                  className="px-2 py-1 rounded-[6px] bg-[#F8FAFC] dark:bg-[#162236] border border-[#E2E8F0] dark:border-[#24344F] text-xs font-mono text-[#172033] dark:text-white"
+                  aria-label="Filter by ISO Material Group"
+                >
+                  <option value="All">ISO Group: All</option>
+                  <option value="P">ISO P (Steel)</option>
+                  <option value="M">ISO M (Stainless)</option>
+                  <option value="K">ISO K (Cast Iron)</option>
+                  <option value="N">ISO N (Non-Ferrous / Polymer)</option>
+                  <option value="S">ISO S (Superalloy / Ti)</option>
+                  <option value="H">ISO H (Hardened)</option>
+                </select>
                 <span>Min Yield Strength:</span>
                 <input
                   type="range"
@@ -529,6 +628,22 @@ export default function MaterialsPage() {
                 <Sparkles size={13} className="text-[#147D70]" />
                 <span>Ask Copilot</span>
               </button>
+              {selectedMaterial.resourceOrigin === 'user' && canWriteMaterials && (
+                <button
+                  onClick={async () => {
+                    try {
+                      await archiveMaterialApi(selectedMaterial.id, !selectedMaterial.isArchived);
+                      await refreshMaterials();
+                    } catch (err: any) {
+                      setActionError(err?.message || 'Failed to archive material');
+                    }
+                  }}
+                  className="bg-white hover:bg-[#FEF2F2] text-[#D97706] border border-[#DDE4E0] font-mono text-xs py-1.5 px-3 rounded-[3px] flex items-center gap-1.5 transition-colors shadow-xs"
+                >
+                  <Archive size={13} />
+                  <span>{selectedMaterial.isArchived ? 'Restore' : 'Archive'}</span>
+                </button>
+              )}
               <button
                 onClick={() => setActivePage('workspace')}
                 className="bg-[#147D70] hover:bg-[#0E6257] text-white font-mono text-xs font-semibold py-1.5 px-3.5 rounded-[3px] transition-colors shadow-xs"
@@ -539,7 +654,7 @@ export default function MaterialsPage() {
           </div>
 
           {/* Metallurgical Property Grid */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 pt-1 font-mono text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-2 pt-1 font-mono text-xs">
             <div className="bg-[#F5F7F5] p-2 rounded-[3px] border border-[#DDE4E0]">
               <span className="text-[#64716C] block text-[9px] uppercase">Yield Strength (S_y)</span>
               <span className="text-[#39866B] font-bold text-xs">{selectedMaterial.yieldStrength} MPa</span>
@@ -562,6 +677,18 @@ export default function MaterialsPage() {
               <span className="text-[#64716C] block text-[9px] uppercase">Hardness</span>
               <span className="text-[#18211F] font-bold text-xs">
                 {selectedMaterial.hardnessHRC ? `${selectedMaterial.hardnessHRC} HRC` : selectedMaterial.hardnessHB ? `${selectedMaterial.hardnessHB} HB` : '—'}
+              </span>
+            </div>
+            <div className="bg-[#F5F7F5] p-2 rounded-[3px] border border-[#DDE4E0]">
+              <span className="text-[#64716C] block text-[9px] uppercase">ISO Group / Mach.</span>
+              <span className="text-[#18211F] font-bold text-xs">
+                {selectedMaterial.isoMaterialGroup || '—'} · {(selectedMaterial.machinabilityRating ?? selectedMaterial.machinabilityPercent) != null ? `${selectedMaterial.machinabilityRating ?? selectedMaterial.machinabilityPercent}%` : '—'}
+              </span>
+            </div>
+            <div className="bg-[#F5F7F5] p-2 rounded-[3px] border border-[#DDE4E0]">
+              <span className="text-[#64716C] block text-[9px] uppercase">Thermal Cond.</span>
+              <span className="text-[#18211F] font-bold text-xs">
+                {selectedMaterial.thermalConductivityWmK != null ? `${selectedMaterial.thermalConductivityWmK} W/m·K` : '—'}
               </span>
             </div>
             <div className="bg-[#F5F7F5] p-2 rounded-[3px] border border-[#DDE4E0]">
@@ -757,6 +884,43 @@ export default function MaterialsPage() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Add Custom Material Modal */}
+      {isAddModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form onSubmit={handleCreateCustomMaterial} className="bg-white dark:bg-[#101A2B] rounded-[10px] border border-[#E2E8F0] dark:border-[#24344F] max-w-xl w-full p-5 space-y-3 text-xs font-mono">
+            <div className="flex justify-between items-center border-b pb-2">
+              <h3 className="text-sm font-bold text-[#172033] dark:text-white">Add Custom Engineering Material</h3>
+              <button type="button" onClick={() => setIsAddModalOpen(false)}><X size={16} /></button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <label>Material Name*<input required value={newMatForm.name} onChange={(e) => setNewMatForm((p) => ({ ...p, name: e.target.value }))} className="mt-1 w-full px-2 py-1.5 rounded border dark:bg-[#162236]" /></label>
+              <label>Category*<input required value={newMatForm.category} onChange={(e) => setNewMatForm((p) => ({ ...p, category: e.target.value }))} className="mt-1 w-full px-2 py-1.5 rounded border dark:bg-[#162236]" /></label>
+              <label>Standard Designation<input value={newMatForm.standardDesignation} onChange={(e) => setNewMatForm((p) => ({ ...p, standardDesignation: e.target.value }))} placeholder="e.g. EN 1.4404" className="mt-1 w-full px-2 py-1.5 rounded border dark:bg-[#162236]" /></label>
+              <label>ISO Material Group
+                <select value={newMatForm.isoMaterialGroup} onChange={(e) => setNewMatForm((p) => ({ ...p, isoMaterialGroup: e.target.value as IsoMaterialGroup }))} className="mt-1 w-full px-2 py-1.5 rounded border dark:bg-[#162236]">
+                  <option value="P">P · Steel</option>
+                  <option value="M">M · Stainless Steel</option>
+                  <option value="K">K · Cast Iron</option>
+                  <option value="N">N · Non-Ferrous / Plastic</option>
+                  <option value="S">S · Superalloy / Titanium</option>
+                  <option value="H">H · Hardened Steel</option>
+                </select>
+              </label>
+              <label>Yield Strength (MPa)*<input required type="number" step="any" min="1" value={newMatForm.yieldStrength} onChange={(e) => setNewMatForm((p) => ({ ...p, yieldStrength: e.target.value }))} className="mt-1 w-full px-2 py-1.5 rounded border dark:bg-[#162236]" /></label>
+              <label>Tensile Strength (MPa)*<input required type="number" step="any" min="1" value={newMatForm.tensileStrength} onChange={(e) => setNewMatForm((p) => ({ ...p, tensileStrength: e.target.value }))} className="mt-1 w-full px-2 py-1.5 rounded border dark:bg-[#162236]" /></label>
+              <label>Elastic Modulus (GPa)*<input required type="number" step="any" min="0.1" value={newMatForm.elasticModulus} onChange={(e) => setNewMatForm((p) => ({ ...p, elasticModulus: e.target.value }))} className="mt-1 w-full px-2 py-1.5 rounded border dark:bg-[#162236]" /></label>
+              <label>Density (kg/m³)*<input required type="number" step="any" min="100" value={newMatForm.density} onChange={(e) => setNewMatForm((p) => ({ ...p, density: e.target.value }))} className="mt-1 w-full px-2 py-1.5 rounded border dark:bg-[#162236]" /></label>
+              <label>Hardness HB (nullable)<input type="number" step="any" min="1" value={newMatForm.hardnessHB} onChange={(e) => setNewMatForm((p) => ({ ...p, hardnessHB: e.target.value }))} placeholder="Optional" className="mt-1 w-full px-2 py-1.5 rounded border dark:bg-[#162236]" /></label>
+              <label>Thermal Cond. W/(m·K) (nullable)<input type="number" step="any" min="0.01" value={newMatForm.thermalConductivityWmK} onChange={(e) => setNewMatForm((p) => ({ ...p, thermalConductivityWmK: e.target.value }))} placeholder="Optional" className="mt-1 w-full px-2 py-1.5 rounded border dark:bg-[#162236]" /></label>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setIsAddModalOpen(false)} className="px-3 py-1.5 rounded border">Cancel</button>
+              <button type="submit" className="px-4 py-1.5 rounded bg-[#2563EB] text-white font-semibold">Save Material</button>
+            </div>
+          </form>
         </div>
       )}
     </div>

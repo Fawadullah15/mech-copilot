@@ -1,4 +1,4 @@
-import { API_BASE_URL } from './chatApi';
+import { API_BASE_URL, authorizedFetch } from './authApi';
 import type {
   BOMHeader,
   BOMWithLines,
@@ -75,18 +75,18 @@ export async function fetchBOMs(filters: BOMQueryFilters = {}): Promise<BOMHeade
   if (filters.search) params.append('search', filters.search);
 
   const url = `${API_BASE_URL}/api/boms${params.toString() ? `?${params.toString()}` : ''}`;
-  const res = await fetch(url);
+  const res = await authorizedFetch(url);
   const data = await parseJsonResponse<{ count: number; boms: BOMHeader[] }>(res, 'Failed to fetch BOMs');
   return data.boms || [];
 }
 
 export async function fetchBOMById(id: string): Promise<BOMWithLines> {
-  const res = await fetch(`${API_BASE_URL}/api/boms/${id}`);
+  const res = await authorizedFetch(`${API_BASE_URL}/api/boms/${id}`);
   return parseJsonResponse<BOMWithLines>(res, `Failed to fetch BOM ${id}`);
 }
 
 export async function createBOM(payload: CreateBOMPayload): Promise<BOMWithLines> {
-  const res = await fetch(`${API_BASE_URL}/api/boms`, {
+  const res = await authorizedFetch(`${API_BASE_URL}/api/boms`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -95,7 +95,7 @@ export async function createBOM(payload: CreateBOMPayload): Promise<BOMWithLines
 }
 
 export async function updateBOM(id: string, payload: UpdateBOMPayload): Promise<BOMWithLines> {
-  const res = await fetch(`${API_BASE_URL}/api/boms/${id}`, {
+  const res = await authorizedFetch(`${API_BASE_URL}/api/boms/${id}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -104,7 +104,7 @@ export async function updateBOM(id: string, payload: UpdateBOMPayload): Promise<
 }
 
 export async function deleteBOM(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE_URL}/api/boms/${id}`, {
+  const res = await authorizedFetch(`${API_BASE_URL}/api/boms/${id}`, {
     method: 'DELETE',
   });
   if (!res.ok) {
@@ -114,7 +114,7 @@ export async function deleteBOM(id: string): Promise<void> {
 }
 
 export async function addBOMLine(bomId: string, payload: AddBOMLinePayload): Promise<BOMLineWithComponent> {
-  const res = await fetch(`${API_BASE_URL}/api/boms/${bomId}/lines`, {
+  const res = await authorizedFetch(`${API_BASE_URL}/api/boms/${bomId}/lines`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -123,7 +123,7 @@ export async function addBOMLine(bomId: string, payload: AddBOMLinePayload): Pro
 }
 
 export async function updateBOMLine(bomId: string, lineId: string, payload: UpdateBOMLinePayload): Promise<BOMLineWithComponent> {
-  const res = await fetch(`${API_BASE_URL}/api/boms/${bomId}/lines/${lineId}`, {
+  const res = await authorizedFetch(`${API_BASE_URL}/api/boms/${bomId}/lines/${lineId}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -132,7 +132,7 @@ export async function updateBOMLine(bomId: string, lineId: string, payload: Upda
 }
 
 export async function deleteBOMLine(bomId: string, lineId: string): Promise<void> {
-  const res = await fetch(`${API_BASE_URL}/api/boms/${bomId}/lines/${lineId}`, {
+  const res = await authorizedFetch(`${API_BASE_URL}/api/boms/${bomId}/lines/${lineId}`, {
     method: 'DELETE',
   });
   if (!res.ok) {
@@ -142,27 +142,27 @@ export async function deleteBOMLine(bomId: string, lineId: string): Promise<void
 }
 
 export async function validateBOM(bomId: string): Promise<BOMValidationResult> {
-  const res = await fetch(`${API_BASE_URL}/api/boms/${bomId}/validate`, {
+  const res = await authorizedFetch(`${API_BASE_URL}/api/boms/${bomId}/validate`, {
     method: 'POST',
   });
   return parseJsonResponse<BOMValidationResult>(res, 'Failed to validate BOM');
 }
 
 export async function releaseBOM(bomId: string): Promise<BOMWithLines> {
-  const res = await fetch(`${API_BASE_URL}/api/boms/${bomId}/release`, {
+  const res = await authorizedFetch(`${API_BASE_URL}/api/boms/${bomId}/release`, {
     method: 'POST',
   });
   return parseJsonResponse<BOMWithLines>(res, 'Failed to release BOM');
 }
 
 export async function obsoleteBOM(bomId: string): Promise<BOMWithLines> {
-  const res = await fetch(`${API_BASE_URL}/api/boms/${bomId}/obsolete`, {
+  const res = await authorizedFetch(`${API_BASE_URL}/api/boms/${bomId}/obsolete`, {
     method: 'POST',
   });
   return parseJsonResponse<BOMWithLines>(res, 'Failed to obsolete BOM');
 }
 
 export async function explodeBOM(bomId: string, quantity: number = 1.0): Promise<ExplodedBOMResult> {
-  const res = await fetch(`${API_BASE_URL}/api/boms/${bomId}/explode?quantity=${quantity}`);
+  const res = await authorizedFetch(`${API_BASE_URL}/api/boms/${bomId}/explode?quantity=${quantity}`);
   return parseJsonResponse<ExplodedBOMResult>(res, 'Failed to explode BOM');
 }

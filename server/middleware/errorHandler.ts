@@ -1,25 +1,16 @@
 import { Request, Response, NextFunction } from 'express';
+import { sanitizeErrorForClient } from '../utils/security.js';
 
-export const errorHandler = (
-  err: any,
-  req: Request,
-  res: Response,
-  next: NextFunction
-) => {
-  console.error('❌ Error:', err.message || err);
+export function errorHandler(err: any, req: Request, res: Response, next: NextFunction) {
+  const status = err.status || err.statusCode || 500;
+  const safeMessage = sanitizeErrorForClient(err, 'Internal Server Error');
+  console.error(`[API Error] ${req.method} ${req.url} -> ${status}:`, safeMessage);
 
-  const statusCode = err.status || 500;
-  const message = err.message || 'Internal Server Error';
-
-  res.status(statusCode).json({
-    error: message,
+  res.status(status).json({
+    error: safeMessage,
   });
-};
+}
 
-export const notFoundHandler = (
-  req: Request,
-  res: Response,
-  next: NextFunction
-) => {
+export function notFoundHandler(req: Request, res: Response) {
   res.status(404).json({ error: 'Route not found' });
-};
+}

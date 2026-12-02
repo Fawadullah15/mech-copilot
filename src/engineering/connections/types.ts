@@ -75,8 +75,8 @@ export interface InterferenceFitInput {
   transmittedTorque: number; // N·m
   axialForce?: number; // N
   simultaneousLoading?: boolean;
-  shaftMaterial: Material | { name: string; elasticModulus: number; poissonsRatio: number; yieldStrength: number; thermalExpansion?: number };
-  hubMaterial: Material | { name: string; elasticModulus: number; poissonsRatio: number; yieldStrength: number; thermalExpansion?: number };
+  shaftMaterial: Material | { name: string; elasticModulus: number; poissonsRatio: number | null; yieldStrength: number; thermalExpansion?: number | null };
+  hubMaterial: Material | { name: string; elasticModulus: number; poissonsRatio: number | null; yieldStrength: number; thermalExpansion?: number | null };
   surfaceSmoothingCorrectionUm?: number; // μm (smoothing loss G)
 }
 

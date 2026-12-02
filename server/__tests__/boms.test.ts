@@ -19,11 +19,13 @@ import {
   BOMImmutableError,
   BOMValidationError,
 } from '../services/bomService.ts';
+import { authHeaders, ensureTestOwnerSession } from './testAuthHelper.ts';
 
 describe('BOM Engine & Lifecycle Management Tests', () => {
   let server: Server;
   const PORT = 3005;
   const BASE_URL = `http://localhost:${PORT}`;
+  let authToken = '';
 
   let parentId: string;
   let shaftId: string;
@@ -32,6 +34,7 @@ describe('BOM Engine & Lifecycle Management Tests', () => {
 
   before(async () => {
     resetDatabase();
+    authToken = ensureTestOwnerSession().token;
 
     // Create test products
     const parent = createProduct({
@@ -259,7 +262,7 @@ describe('BOM Engine & Lifecycle Management Tests', () => {
 
     const createBomRes = await fetch(`${BASE_URL}/api/boms`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         parent_product_id: newProd.id,
         bom_code: 'BOM-PULLEY-001',
@@ -270,7 +273,10 @@ describe('BOM Engine & Lifecycle Management Tests', () => {
     const bom = await createBomRes.json();
 
     // Validating an empty BOM should return valid: false
-    const valRes1 = await fetch(`${BASE_URL}/api/boms/${bom.id}/validate`, { method: 'POST' });
+    const valRes1 = await fetch(`${BASE_URL}/api/boms/${bom.id}/validate`, {
+      method: 'POST',
+      headers: authHeaders(authToken),
+    });
     const valBody1 = await valRes1.json();
     assert.strictEqual(valBody1.valid, false);
     assert.ok(valBody1.errors.some((e: string) => e.includes('no component lines')));
@@ -278,7 +284,7 @@ describe('BOM Engine & Lifecycle Management Tests', () => {
     // Add component line via API
     const addLineRes = await fetch(`${BASE_URL}/api/boms/${bom.id}/lines`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         component_product_id: shaftId,
         quantity: 1,
@@ -289,7 +295,10 @@ describe('BOM Engine & Lifecycle Management Tests', () => {
     assert.strictEqual(addLineRes.status, 201);
 
     // Release via API
-    const releaseRes = await fetch(`${BASE_URL}/api/boms/${bom.id}/release`, { method: 'POST' });
+    const releaseRes = await fetch(`${BASE_URL}/api/boms/${bom.id}/release`, {
+      method: 'POST',
+      headers: authHeaders(authToken),
+    });
     assert.strictEqual(releaseRes.status, 200);
     const releasedBom = await releaseRes.json();
     assert.strictEqual(releasedBom.status, 'RELEASED');

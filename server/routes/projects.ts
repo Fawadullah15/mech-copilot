@@ -1,6 +1,26 @@
-import { Router } from 'express';
+import { Router, RequestHandler, raw } from 'express';
 import { z } from 'zod';
-import { getAllProjects, getProjectById, createProject, updateProject, deleteProject, ensureDefaultProjectSeeded } from '../services/projectService.js';
+import {
+  getAllProjects,
+  queryProjects,
+  getProjectById,
+  createProject,
+  updateProject,
+  duplicateProject,
+  archiveProject,
+  unarchiveProject,
+  markProjectOpened,
+  softDeleteProject,
+  restoreDeletedProject,
+  listDeletedProjects,
+  getPermanentDeleteImpact,
+  deleteProject,
+  ensureDefaultProjectSeeded,
+  ProjectConflictError,
+} from '../services/projectService.js';
+import { componentService } from '../services/componentService.js';
+import { analysisService } from '../services/analysisService.js';
+import { projectHistoryService } from '../services/projectHistoryService.js';
 import { getConversationsByProjectId, createConversation, getMessagesByConversationId } from '../services/conversationService.js';
 import {
   getVersionsByProjectId,
@@ -12,13 +32,26 @@ import {
 import { reportService } from '../services/reportService.ts';
 import { pdfService } from '../services/pdfService.ts';
 import { documentService } from '../services/documentService.ts';
+import { fileStorageService } from '../services/fileStorageService.js';
+import { cadIngestionService } from '../services/cadIngestionService.js';
+import { exportProjectDrawing } from '../services/drawingExportService.js';
 import { workflowOrchestrator } from '../services/workflowOrchestrator.ts';
-import { isTestMode } from '../db/client.js';
+import { projectMemoryService } from '../services/projectMemoryService.js';
+import { authorizeProjectAccess, requireRole } from '../middleware/auth.js';
 
 export const router = Router();
 
 // Validation schemas
 const idSchema = z.string().min(1).max(100).regex(/^[a-zA-Z0-9_-]+$/);
+
+const validateProjectIdParam: RequestHandler = (req, res, next) => {
+  const idResult = idSchema.safeParse(String(req.params.id));
+  if (!idResult.success) {
+    res.status(400).json({ error: 'Invalid project ID format' });
+    return;
+  }
+  next();
+};
 
 const designParametersSchema = z.object({
   materialId: z.string().max(50).optional(),
@@ -44,50 +77,113 @@ const createProjectSchema = z.object({
   created: z.string().datetime(),
   parameters: designParametersSchema,
   tags: z.array(z.string().max(50)).max(20),
+  workspaceId: z.string().min(1).max(120).optional(),
 });
 
 const updateProjectSchema = z.object({
   name: z.string().min(1).max(100).optional(),
   description: z.string().max(1000).optional(),
   type: z.string().max(50).optional(),
+  engineeringCategory: z.string().max(80).optional(),
   status: z.string().max(50).optional(),
   progress: z.number().min(0).max(100).optional(),
+  currentVersion: z.string().max(50).optional(),
   parameters: designParametersSchema.optional(),
   tags: z.array(z.string().max(50)).max(20).optional(),
+  expectedVersion: z.number().int().positive().optional(),
 });
 
-// Get all projects
+// Get all projects scoped to authenticated user's workspaces / ownership
+// Supports optional server-side search, filtering & pagination when query params are supplied
 router.get('/', (req, res) => {
-  const projects = getAllProjects();
-  res.json(projects);
+  const user = req.authUser!;
+  const hasFilters = Boolean(
+    req.query.search ||
+      req.query.category ||
+      req.query.status ||
+      req.query.materialId ||
+      req.query.componentType ||
+      req.query.sortBy ||
+      req.query.paginated === 'true'
+  );
+  if (!hasFilters) {
+    const projects = getAllProjects({
+      workspaceIds: user.workspaceIds,
+      userId: user.id,
+    });
+    return res.json(projects);
+  }
+  const paged = queryProjects({
+    search: typeof req.query.search === 'string' ? req.query.search : undefined,
+    category: typeof req.query.category === 'string' ? req.query.category : undefined,
+    status: typeof req.query.status === 'string' ? req.query.status : undefined,
+    materialId: typeof req.query.materialId === 'string' ? req.query.materialId : undefined,
+    componentType: typeof req.query.componentType === 'string' ? req.query.componentType : undefined,
+    sortBy: (req.query.sortBy as any) || 'lastModified',
+    sortDir: req.query.sortDir === 'asc' ? 'asc' : 'desc',
+    limit: req.query.limit ? Number(req.query.limit) : 100,
+    offset: req.query.offset ? Number(req.query.offset) : 0,
+    workspaceIds: user.workspaceIds,
+    userId: user.id,
+  });
+  return res.json(req.query.paginated === 'true' ? paged : paged.items);
+});
+
+// List soft-deleted recoverable projects scoped to authenticated user
+router.get('/deleted', (req, res) => {
+  const user = req.authUser!;
+  const deleted = listDeletedProjects({
+    workspaceIds: user.workspaceIds,
+    userId: user.id,
+  });
+  res.json(deleted);
 });
 
 // Explicit sample workspace initialization
-router.post('/init-sample', (req, res) => {
+router.post('/init-sample', requireRole(['owner', 'administrator', 'engineer']), (req, res) => {
+  const user = req.authUser!;
   const seeded = ensureDefaultProjectSeeded();
-  const projects = getAllProjects();
+  const projects = getAllProjects({
+    workspaceIds: user.workspaceIds,
+    userId: user.id,
+  });
   res.status(200).json({ seeded, count: projects.length, projects });
 });
 
 // Get single project
-router.get('/:id', (req, res) => {
-  const idResult = idSchema.safeParse(req.params.id);
-  if (!idResult.success) return res.status(400).json({ error: 'Invalid project ID format' });
-
-  const project = getProjectById(req.params.id);
+router.get('/:id', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  const project = getProjectById(String(req.params.id));
   if (!project) return res.status(404).json({ error: 'Project not found' });
   res.json(project);
 });
 
 // Create project
-router.post('/', (req, res) => {
+router.post('/', requireRole(['owner', 'administrator', 'engineer']), (req, res) => {
   const parseResult = createProjectSchema.safeParse(req.body);
   if (!parseResult.success) {
     return res.status(400).json({ error: 'Invalid project data', details: parseResult.error.format() });
   }
 
+  const user = req.authUser!;
+  const requestedWs = parseResult.data.workspaceId;
+  if (requestedWs && !user.workspaceIds.includes(requestedWs) && user.role !== 'owner') {
+    return res.status(403).json({ error: 'Access denied to target workspace' });
+  }
+  const targetWorkspaceId = requestedWs || user.workspaceIds[0] || 'ws-default';
+
   try {
-    const project = createProject(parseResult.data);
+    const idempotencyKey =
+      typeof req.headers['x-idempotency-key'] === 'string'
+        ? req.headers['x-idempotency-key']
+        : typeof req.body?.idempotencyKey === 'string'
+        ? req.body.idempotencyKey
+        : undefined;
+    const project = createProject({
+      ...parseResult.data,
+      ownerId: user.id,
+      workspaceId: targetWorkspaceId,
+      idempotencyKey,
+    });
     res.status(201).json(project);
   } catch (error: any) {
     res.status(400).json({ error: error.message });
@@ -95,19 +191,25 @@ router.post('/', (req, res) => {
 });
 
 // Update project
-router.patch('/:id', (req, res) => {
-  const idResult = idSchema.safeParse(req.params.id);
-  if (!idResult.success) return res.status(400).json({ error: 'Invalid project ID format' });
-
+router.patch('/:id', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
   const parseResult = updateProjectSchema.safeParse(req.body);
   if (!parseResult.success) {
     return res.status(400).json({ error: 'Invalid update data', details: parseResult.error.format() });
   }
 
   try {
-    const project = updateProject(req.params.id, parseResult.data);
+    const project = updateProject(String(req.params.id), parseResult.data, req.authUser!.id);
     res.json(project);
   } catch (error: any) {
+    if (error instanceof ProjectConflictError) {
+      const current = getProjectById(String(req.params.id));
+      return res.status(409).json({
+        error: error.message,
+        code: 'VERSION_CONFLICT',
+        currentVersion: current?.optimisticVersion ?? null,
+        project: current,
+      });
+    }
     if (error.message === 'Project not found') {
       return res.status(404).json({ error: error.message });
     }
@@ -115,24 +217,116 @@ router.patch('/:id', (req, res) => {
   }
 });
 
-// Delete project
-router.delete('/:id', (req, res) => {
-  const idResult = idSchema.safeParse(req.params.id);
-  if (!idResult.success) return res.status(400).json({ error: 'Invalid project ID format' });
+// Mark project opened (updates last_opened_at timestamp)
+router.post('/:id/open', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  const proj = markProjectOpened(String(req.params.id));
+  if (!proj) return res.status(404).json({ error: 'Project not found' });
+  res.json(proj);
+});
 
-  deleteProject(req.params.id);
-  res.status(204).send();
+// Duplicate project safely with components, revisions & inputs
+router.post('/:id/duplicate', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+  const newName = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 100) : undefined;
+  try {
+    const cloned = duplicateProject(String(req.params.id), req.authUser!.id, newName);
+    res.status(201).json(cloned);
+  } catch (error: any) {
+    if (error.message?.includes('not found')) {
+      return res.status(404).json({ error: error.message });
+    }
+    res.status(400).json({ error: error.message || 'Failed to duplicate project' });
+  }
+});
+
+// Archive project (preserves all files, versions, analyses & history)
+router.post('/:id/archive', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+  try {
+    const archived = archiveProject(String(req.params.id), req.authUser!.id);
+    res.json(archived);
+  } catch (error: any) {
+    if (error.message?.includes('not found')) {
+      return res.status(404).json({ error: error.message });
+    }
+    res.status(400).json({ error: error.message || 'Failed to archive project' });
+  }
+});
+
+// Unarchive / restore archived project to Active status
+router.post('/:id/unarchive', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+  const targetStatus = typeof req.body?.status === 'string' ? req.body.status : 'Active';
+  try {
+    const restored = unarchiveProject(String(req.params.id), req.authUser!.id, targetStatus);
+    res.json(restored);
+  } catch (error: any) {
+    if (error.message?.includes('not found')) {
+      return res.status(404).json({ error: error.message });
+    }
+    res.status(400).json({ error: error.message || 'Failed to unarchive project' });
+  }
+});
+
+// Soft-delete project (recoverable)
+router.delete('/:id', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+  try {
+    const deleted = softDeleteProject(String(req.params.id), req.authUser!.id);
+    res.status(200).json({ softDeleted: true, project: deleted });
+  } catch (error: any) {
+    if (error.message === 'Project not found') {
+      return res.status(404).json({ error: error.message });
+    }
+    res.status(400).json({ error: error.message || 'Failed to delete project' });
+  }
+});
+
+// Restore soft-deleted project
+router.post('/:id/restore', validateProjectIdParam, authorizeProjectAccess('write', true), (req, res) => {
+  try {
+    const result = restoreDeletedProject(String(req.params.id), req.authUser!.id);
+    res.json({
+      message: 'Project restored successfully',
+      ...result,
+    });
+  } catch (error: any) {
+    if (error.message?.includes('not found')) {
+      return res.status(404).json({ error: error.message });
+    }
+    res.status(400).json({ error: error.message || 'Failed to restore project' });
+  }
+});
+
+// Preview permanent delete cascade impact
+router.get('/:id/permanent-impact', validateProjectIdParam, authorizeProjectAccess('admin', true), (req, res) => {
+  try {
+    const impact = getPermanentDeleteImpact(String(req.params.id));
+    res.json(impact);
+  } catch (error: any) {
+    if (error.message?.includes('not found')) {
+      return res.status(404).json({ error: error.message });
+    }
+    res.status(400).json({ error: error.message || 'Failed to compute permanent delete impact' });
+  }
+});
+
+// Permanently delete project (requires admin/owner role and explicit confirmation)
+router.delete('/:id/permanent', validateProjectIdParam, authorizeProjectAccess('admin', true), (req, res) => {
+  const confirmSchema = z.object({ confirmPermanentDelete: z.literal(true) });
+  const parsed = confirmSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Explicit confirmPermanentDelete: true confirmation is required' });
+  }
+  const existing = getProjectById(String(req.params.id), true);
+  if (!existing) return res.status(404).json({ error: 'Project not found' });
+
+  deleteProject(String(req.params.id), req.authUser!.id);
+  res.status(200).json({ permanentlyDeleted: true, projectId: String(req.params.id) });
 });
 
 // Get conversations for project
-router.get('/:id/conversations', (req, res) => {
-  const idResult = idSchema.safeParse(req.params.id);
-  if (!idResult.success) return res.status(400).json({ error: 'Invalid project ID format' });
-
-  const project = getProjectById(req.params.id);
+router.get('/:id/conversations', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  const project = getProjectById(String(req.params.id));
   if (!project) return res.status(404).json({ error: 'Project not found' });
   
-  const conversations = getConversationsByProjectId(req.params.id);
+  const conversations = getConversationsByProjectId(String(req.params.id));
   const fullConversations = conversations.map(c => ({
     ...c,
     messages: getMessagesByConversationId(c.id)
@@ -142,10 +336,7 @@ router.get('/:id/conversations', (req, res) => {
 });
 
 // Create conversation for project
-router.post('/:id/conversations', (req, res) => {
-  const idResult = idSchema.safeParse(req.params.id);
-  if (!idResult.success) return res.status(400).json({ error: 'Invalid project ID format' });
-
+router.post('/:id/conversations', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
   const convSchema = z.object({
     id: idSchema,
     title: z.string().min(1).max(200),
@@ -158,10 +349,10 @@ router.post('/:id/conversations', (req, res) => {
   }
 
   const { id: convId, title, createdAt } = parseResult.data;
-  const project = getProjectById(req.params.id);
+  const project = getProjectById(String(req.params.id));
   if (!project) return res.status(404).json({ error: 'Project not found' });
 
-  const conversation = createConversation(convId, req.params.id, title, createdAt || new Date().toISOString());
+  const conversation = createConversation(convId, String(req.params.id), title, createdAt || new Date().toISOString(), req.authUser!.id);
   res.status(201).json({ ...conversation, messages: [] });
 });
 
@@ -182,15 +373,12 @@ const createVersionSchema = z.object({
 });
 
 // List all versions for a project
-router.get('/:id/versions', (req, res) => {
-  const idResult = idSchema.safeParse(req.params.id);
-  if (!idResult.success) return res.status(400).json({ error: 'Invalid project ID format' });
-
-  const project = getProjectById(req.params.id);
+router.get('/:id/versions', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  const project = getProjectById(String(req.params.id));
   if (!project) return res.status(404).json({ error: 'Project not found' });
 
   try {
-    const versions = getVersionsByProjectId(req.params.id);
+    const versions = getVersionsByProjectId(String(req.params.id));
     res.json(versions);
   } catch (err: any) {
     res.status(500).json({ error: 'Failed to retrieve design versions' });
@@ -198,11 +386,8 @@ router.get('/:id/versions', (req, res) => {
 });
 
 // Create a new design snapshot
-router.post('/:id/versions', (req, res) => {
-  const idResult = idSchema.safeParse(req.params.id);
-  if (!idResult.success) return res.status(400).json({ error: 'Invalid project ID format' });
-
-  const project = getProjectById(req.params.id);
+router.post('/:id/versions', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+  const project = getProjectById(String(req.params.id));
   if (!project) return res.status(404).json({ error: 'Project not found' });
 
   const parseResult = createVersionSchema.safeParse(req.body);
@@ -213,7 +398,8 @@ router.post('/:id/versions', (req, res) => {
   try {
     const newVersion = createDesignVersion({
       ...parseResult.data,
-      projectId: req.params.id,
+      author: parseResult.data.author || req.authUser!.name,
+      projectId: String(req.params.id),
     });
     res.status(201).json(newVersion);
   } catch (err: any) {
@@ -222,35 +408,33 @@ router.post('/:id/versions', (req, res) => {
 });
 
 // Get a specific snapshot by ID
-router.get('/:id/versions/:versionId', (req, res) => {
-  const idResult = idSchema.safeParse(req.params.id);
-  const versionIdResult = idSchema.safeParse(req.params.versionId);
-  if (!idResult.success || !versionIdResult.success) {
+router.get('/:id/versions/:versionId', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  const versionIdResult = idSchema.safeParse(String(req.params.versionId));
+  if (!versionIdResult.success) {
     return res.status(400).json({ error: 'Invalid ID format' });
   }
 
-  const project = getProjectById(req.params.id);
+  const project = getProjectById(String(req.params.id));
   if (!project) return res.status(404).json({ error: 'Project not found' });
 
-  const version = getVersionById(req.params.id, req.params.versionId);
+  const version = getVersionById(String(req.params.id), String(req.params.versionId));
   if (!version) return res.status(404).json({ error: 'Version not found' });
 
   res.json(version);
 });
 
 // Restore a design snapshot
-router.post('/:id/versions/:versionId/restore', (req, res) => {
-  const idResult = idSchema.safeParse(req.params.id);
-  const versionIdResult = idSchema.safeParse(req.params.versionId);
-  if (!idResult.success || !versionIdResult.success) {
+router.post('/:id/versions/:versionId/restore', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+  const versionIdResult = idSchema.safeParse(String(req.params.versionId));
+  if (!versionIdResult.success) {
     return res.status(400).json({ error: 'Invalid ID format' });
   }
 
-  const project = getProjectById(req.params.id);
+  const project = getProjectById(String(req.params.id));
   if (!project) return res.status(404).json({ error: 'Project not found' });
 
   try {
-    const result = restoreDesignVersion(req.params.id, req.params.versionId);
+    const result = restoreDesignVersion(String(req.params.id), String(req.params.versionId));
     res.json({
       message: 'Design version restored successfully',
       project: result.project,
@@ -265,17 +449,16 @@ router.post('/:id/versions/:versionId/restore', (req, res) => {
 });
 
 // Delete a design snapshot
-router.delete('/:id/versions/:versionId', (req, res) => {
-  const idResult = idSchema.safeParse(req.params.id);
-  const versionIdResult = idSchema.safeParse(req.params.versionId);
-  if (!idResult.success || !versionIdResult.success) {
+router.delete('/:id/versions/:versionId', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+  const versionIdResult = idSchema.safeParse(String(req.params.versionId));
+  if (!versionIdResult.success) {
     return res.status(400).json({ error: 'Invalid ID format' });
   }
 
-  const project = getProjectById(req.params.id);
+  const project = getProjectById(String(req.params.id));
   if (!project) return res.status(404).json({ error: 'Project not found' });
 
-  const deleted = deleteDesignVersion(req.params.id, req.params.versionId);
+  const deleted = deleteDesignVersion(String(req.params.id), String(req.params.versionId));
   if (!deleted) {
     return res.status(404).json({ error: 'Version not found' });
   }
@@ -288,31 +471,69 @@ router.delete('/:id/versions/:versionId', (req, res) => {
 // --------------------------------------------------------------------------
 
 // Compile / retrieve 10-section structured JSON report
-router.get('/:id/report', (req, res) => {
-  const idResult = idSchema.safeParse(req.params.id);
-  if (!idResult.success) return res.status(400).json({ error: 'Invalid ID format' });
-
-  const project = getProjectById(req.params.id);
+router.get('/:id/report', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  const project = getProjectById(String(req.params.id));
   if (!project) return res.status(404).json({ error: 'Project not found' });
 
   try {
-    const reportData = reportService.compileProjectReport(req.params.id);
+    const reportData = reportService.compileProjectReport(String(req.params.id));
     res.json(reportData);
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Failed to compile report' });
   }
 });
 
-// Stream downloadable binary PDF
-router.get('/:id/report/pdf', (req, res) => {
-  const idResult = idSchema.safeParse(req.params.id);
-  if (!idResult.success) return res.status(400).json({ error: 'Invalid ID format' });
+// List persisted report records for a project
+router.get('/:id/reports', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  const reports = reportService.getReportsByProject(String(req.params.id));
+  res.json({ count: reports.length, reports });
+});
 
-  const project = getProjectById(req.params.id);
+// Generate, store via fileStorageService, and persist a formal report + PDF
+router.post('/:id/reports', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+  try {
+    const saved = reportService.generateAndSaveReportDocuments(String(req.params.id), {
+      generatedBy: req.authUser!.id,
+    });
+    res.status(201).json({
+      ...saved.report,
+      downloadUrl: saved.pdfDownloadUrl,
+      reportData: saved.reportData,
+      pdfFileId: saved.pdfFileId,
+      jsonFileId: saved.jsonFileId,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to generate and store report' });
+  }
+});
+
+// Stream a stored report PDF with SHA-256 integrity verification
+router.get('/:id/reports/:reportId/download', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  const projectId = String(req.params.id);
+  const report = reportService.getReportById(String(req.params.reportId));
+  if (!report || report.projectId !== projectId || !report.fileId) {
+    return res.status(404).json({ error: 'Report or PDF artifact not found for this project' });
+  }
+
+  try {
+    const { file, buffer } = fileStorageService.readVerifiedFile(report.fileId);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${file.originalFilename}"`);
+    res.setHeader('Content-Length', buffer.length);
+    res.setHeader('X-Content-Checksum', file.checksum);
+    res.send(buffer);
+  } catch (err: any) {
+    res.status(404).json({ error: err.message || 'Failed to read verified report PDF' });
+  }
+});
+
+// Stream downloadable binary PDF (on-demand compilation or latest stored)
+router.get('/:id/report/pdf', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  const project = getProjectById(String(req.params.id));
   if (!project) return res.status(404).json({ error: 'Project not found' });
 
   try {
-    const reportData = reportService.compileProjectReport(req.params.id);
+    const reportData = reportService.compileProjectReport(String(req.params.id));
     const { buffer } = pdfService.generateReportPdfBuffer(reportData);
     const filename = `Engineering-Report-${project.id}-${reportData.revision}.pdf`;
 
@@ -325,24 +546,358 @@ router.get('/:id/report/pdf', (req, res) => {
   }
 });
 
-// List project engineering documents (drawings, reports, specs)
-router.get('/:id/documents', (req, res) => {
-  const idResult = idSchema.safeParse(req.params.id);
-  if (!idResult.success) return res.status(400).json({ error: 'Invalid ID format' });
+// List project files with integrity status and CAD/CAM processing metadata
+router.get('/:id/files', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  const projectId = String(req.params.id);
+  const formatCategory = typeof req.query.formatCategory === 'string' ? req.query.formatCategory : undefined;
+  const processingStatus = typeof req.query.processingStatus === 'string' ? req.query.processingStatus : undefined;
+  const files = cadIngestionService.listProjectFiles(projectId, { formatCategory, processingStatus });
+  res.json({ count: files.length, files });
+});
 
-  const project = getProjectById(req.params.id);
+// Download stored project file with ownership and SHA-256 verification
+router.get('/:id/files/:fileId/download', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  const projectId = String(req.params.id);
+  const fileRecord = fileStorageService.getFileById(String(req.params.fileId));
+  if (!fileRecord || fileRecord.projectId !== projectId || fileRecord.deletedAt) {
+    return res.status(404).json({ error: 'File not found for this project' });
+  }
+  try {
+    const { file, buffer } = fileStorageService.readVerifiedFile(fileRecord.id);
+    res.setHeader('Content-Type', file.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="${file.originalFilename}"`);
+    res.setHeader('Content-Length', buffer.length);
+    res.setHeader('X-Content-Checksum', file.checksum);
+    res.send(buffer);
+  } catch (err: any) {
+    res.status(404).json({ error: err.message || 'Failed to read verified project file' });
+  }
+});
+
+// List project engineering documents (drawings, reports, specs)
+router.get('/:id/documents', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  const project = getProjectById(String(req.params.id));
   if (!project) return res.status(404).json({ error: 'Project not found' });
 
-  const docs = documentService.getDocumentsByProject(req.params.id);
+  const docs = documentService.getDocumentsByProject(String(req.params.id));
   res.json(docs);
 });
 
-// List project workflows
-router.get('/:id/workflows', (req, res) => {
-  const idResult = idSchema.safeParse(req.params.id);
-  if (!idResult.success) return res.status(400).json({ error: 'Invalid ID format' });
+// Stream downloadable orthographic drawing export (SVG or JSON)
+router.get('/:id/drawing/export', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  const project = getProjectById(String(req.params.id));
+  if (!project) return res.status(404).json({ error: 'Project not found' });
 
-  const workflows = workflowOrchestrator.getWorkflowsByProject(req.params.id);
+  const rawFormat = String(req.query.format || 'svg').toLowerCase();
+  if (rawFormat === 'png') {
+    return res.status(501).json({
+      error: 'PNG rasterization is not supported on the server; use format=svg or format=json.',
+      status: 'NOT_IMPLEMENTED',
+    });
+  }
+  if (rawFormat !== 'svg' && rawFormat !== 'json') {
+    return res.status(400).json({ error: 'Invalid drawing format; expected svg or json.' });
+  }
+
+  try {
+    const exported = exportProjectDrawing(String(req.params.id), rawFormat);
+    if (!exported.success || !exported.content) {
+      return res.status(500).json({ error: exported.message });
+    }
+    res.setHeader('Content-Type', exported.mimeType || 'image/svg+xml');
+    res.setHeader('Content-Disposition', `attachment; filename="${exported.filename || 'drawing.svg'}"`);
+    res.send(exported.content);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to export drawing' });
+  }
+});
+
+// List project workflows
+router.get('/:id/workflows', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  const workflows = workflowOrchestrator.getWorkflowsByProject(String(req.params.id));
   res.json(workflows);
+});
+
+// Upload & ingest an engineering CAD/CAM/DXF/G-code file into a project
+router.post(
+  '/:id/files/upload',
+  validateProjectIdParam,
+  authorizeProjectAccess('write'),
+  raw({ type: 'application/octet-stream', limit: '51mb' }),
+  (req, res) => {
+    const projectId = String(req.params.id);
+    const idempotencyKey =
+      typeof req.headers['x-idempotency-key'] === 'string'
+        ? req.headers['x-idempotency-key']
+        : undefined;
+
+    let rawFilename = '';
+    let buffer: Buffer | null = null;
+
+    if (Buffer.isBuffer(req.body)) {
+      const headerName = typeof req.headers['x-file-name'] === 'string' ? decodeURIComponent(req.headers['x-file-name']) : '';
+      const queryName = typeof req.query.filename === 'string' ? req.query.filename : '';
+      rawFilename = headerName || queryName;
+      buffer = req.body;
+    } else if (req.body && typeof req.body === 'object') {
+      rawFilename = typeof req.body.filename === 'string' ? req.body.filename : '';
+      if (typeof req.body.contentBase64 === 'string') {
+        buffer = Buffer.from(req.body.contentBase64, 'base64');
+      }
+    }
+
+    if (!rawFilename || !buffer) {
+      return res.status(400).json({
+        error: 'Upload requires a filename (x-file-name header or query) and binary payload or base64 JSON body.',
+      });
+    }
+
+    try {
+      const componentId =
+        typeof req.headers['x-component-id'] === 'string'
+          ? req.headers['x-component-id']
+          : typeof req.query.componentId === 'string'
+          ? req.query.componentId
+          : undefined;
+      const componentRevision =
+        typeof req.headers['x-component-revision'] === 'string'
+          ? req.headers['x-component-revision']
+          : typeof req.query.componentRevision === 'string'
+          ? req.query.componentRevision
+          : undefined;
+
+      const result = cadIngestionService.ingestUploadedFile({
+        projectId,
+        componentId: componentId || null,
+        componentRevision: componentRevision || null,
+        originalFilename: rawFilename,
+        buffer,
+        uploadedBy: req.authUser!.id,
+        idempotencyKey,
+      });
+      res.status(201).json(result);
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to ingest uploaded file';
+      const status = msg.toLowerCase().includes('quota') ? 413 : 400;
+      res.status(status).json({ error: msg });
+    }
+  }
+);
+
+// --------------------------------------------------------------------------
+// PROMPT 13: Project Components, Component Revisions, Analyses & History
+// --------------------------------------------------------------------------
+
+const createComponentSchema = z.object({
+  parentComponentId: z.string().nullable().optional(),
+  componentType: z.string().min(1).max(60),
+  componentName: z.string().min(1).max(120),
+  componentCode: z.string().max(60).optional(),
+  description: z.string().max(1000).optional(),
+  activeRevision: z.string().max(40).optional(),
+  materialId: z.string().max(80).nullable().optional(),
+  dimensions: z.record(z.string(), z.any()).optional(),
+  geometryData: z.record(z.string(), z.any()).optional(),
+  configuration: z.record(z.string(), z.any()).optional(),
+  isVisible: z.boolean().optional(),
+});
+
+const updateComponentSchema = createComponentSchema.partial();
+
+const createComponentRevisionSchema = z.object({
+  revisionCode: z.string().max(40).optional(),
+  revisionStatus: z.enum(['DRAFT', 'RELEASED', 'OBSOLETE']).optional(),
+  parameters: z.record(z.string(), z.any()).optional(),
+  geometryData: z.record(z.string(), z.any()).optional(),
+  materialId: z.string().max(80).nullable().optional(),
+  notes: z.string().max(1000).optional(),
+});
+
+const executeAnalysisSchema = z.object({
+  componentId: z.string().max(100).nullable().optional(),
+  componentRevision: z.string().max(40).nullable().optional(),
+  projectVersionId: z.string().max(100).nullable().optional(),
+  analysisType: z.string().max(80).optional(),
+  calculationMethod: z.string().max(240).optional(),
+  source: z.string().max(120).optional(),
+  assumptions: z.array(z.string().max(300)).max(20).optional(),
+  parameters: designParametersSchema.optional(),
+});
+
+// List components for project
+router.get('/:id/components', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  const projectId = String(req.params.id);
+  const components = componentService.getComponentsByProject(projectId);
+  res.json({ count: components.length, components });
+});
+
+// Create component
+router.post('/:id/components', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+  const parsed = createComponentSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid component payload', details: parsed.error.format() });
+  }
+  try {
+    const comp = componentService.createComponent(String(req.params.id), parsed.data, req.authUser!.id);
+    res.status(201).json(comp);
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Failed to add component' });
+  }
+});
+
+// Get component details (revisions, linked files & analysis runs)
+router.get('/:id/components/:compId', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  const details = componentService.getComponentDetails(String(req.params.id), String(req.params.compId));
+  if (!details) return res.status(404).json({ error: 'Component not found for this project' });
+  res.json(details);
+});
+
+// Update component
+router.patch('/:id/components/:compId', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+  const parsed = updateComponentSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid component update', details: parsed.error.format() });
+  }
+  try {
+    const updated = componentService.updateComponent(
+      String(req.params.id),
+      String(req.params.compId),
+      parsed.data,
+      req.authUser!.id
+    );
+    res.json(updated);
+  } catch (err: any) {
+    if (err.message?.includes('not found')) return res.status(404).json({ error: err.message });
+    res.status(400).json({ error: err?.message || 'Failed to update component' });
+  }
+});
+
+// Delete component
+router.delete('/:id/components/:compId', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+  try {
+    componentService.deleteComponent(String(req.params.id), String(req.params.compId), req.authUser!.id);
+    res.status(204).send();
+  } catch (err: any) {
+    if (err.message?.includes('not found')) return res.status(404).json({ error: err.message });
+    res.status(400).json({ error: err?.message || 'Failed to delete component' });
+  }
+});
+
+// List component revisions
+router.get('/:id/components/:compId/revisions', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  const comp = componentService.getComponentById(String(req.params.id), String(req.params.compId));
+  if (!comp) return res.status(404).json({ error: 'Component not found for this project' });
+  const revisions = componentService.listComponentRevisions(String(req.params.id), String(req.params.compId));
+  res.json({ componentId: comp.id, activeRevision: comp.activeRevision, count: revisions.length, revisions });
+});
+
+// Create immutable component revision snapshot
+router.post('/:id/components/:compId/revisions', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+  const parsed = createComponentRevisionSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid component revision payload', details: parsed.error.format() });
+  }
+  try {
+    const created = componentService.createComponentRevision(
+      String(req.params.id),
+      String(req.params.compId),
+      { ...parsed.data, createdBy: req.authUser!.id }
+    );
+    res.status(201).json(created);
+  } catch (err: any) {
+    if (err.message?.includes('not found')) return res.status(404).json({ error: err.message });
+    res.status(400).json({ error: err?.message || 'Failed to create component revision' });
+  }
+});
+
+// Activate a saved component revision
+router.post('/:id/components/:compId/revisions/:revCode/activate', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+  try {
+    const updated = componentService.setActiveComponentRevision(
+      String(req.params.id),
+      String(req.params.compId),
+      decodeURIComponent(String(req.params.revCode)),
+      req.authUser!.id
+    );
+    res.json(updated);
+  } catch (err: any) {
+    if (err.message?.includes('not found')) return res.status(404).json({ error: err.message });
+    res.status(400).json({ error: err?.message || 'Failed to activate component revision' });
+  }
+});
+
+// List immutable historical analysis runs for a project
+router.get('/:id/analyses', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  const runs = analysisService.getAnalysisRunsByProject(String(req.params.id));
+  res.json({ count: runs.length, analyses: runs });
+});
+
+// Execute deterministic analysis and save immutable historical record
+router.post('/:id/analyses', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+  const parsed = executeAnalysisSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid analysis request', details: parsed.error.format() });
+  }
+  try {
+    const run = analysisService.executeAndSaveAnalysis({
+      projectId: String(req.params.id),
+      componentId: parsed.data.componentId ?? null,
+      componentRevision: parsed.data.componentRevision ?? null,
+      projectVersionId: parsed.data.projectVersionId ?? null,
+      analysisType: parsed.data.analysisType,
+      calculationMethod: parsed.data.calculationMethod,
+      source: parsed.data.source,
+      assumptions: parsed.data.assumptions,
+      parameters: parsed.data.parameters,
+      requestedBy: req.authUser!.id,
+    });
+    res.status(201).json(run);
+  } catch (err: any) {
+    if (err.message?.includes('not found')) return res.status(404).json({ error: err.message });
+    res.status(400).json({ error: err?.message || 'Failed to execute and save analysis' });
+  }
+});
+
+// Retrieve single detailed historical analysis run
+router.get('/:id/analyses/:analysisId', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  const run = analysisService.getAnalysisRunById(String(req.params.analysisId));
+  if (!run || run.projectId !== String(req.params.id)) {
+    return res.status(404).json({ error: 'Analysis run not found for this project' });
+  }
+  res.json(run);
+});
+
+// Unified complete engineering project history dossier
+router.get('/:id/history', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  const history = projectHistoryService.getCompleteProjectHistory(String(req.params.id));
+  if (!history) return res.status(404).json({ error: 'Project not found' });
+  res.json(history);
+});
+
+// Persistent structured engineering project memory (requirements, constraints, decisions, stale items)
+router.get('/:id/memory', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  const componentId = typeof req.query.componentId === 'string' ? req.query.componentId : null;
+  const mem = projectMemoryService.getOrCreateMemory(String(req.params.id), componentId);
+  res.json(mem);
+});
+
+router.post('/:id/memory', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+  const projectId = String(req.params.id);
+  const { kind, text, key, value, unit, source, componentId } = req.body || {};
+  if (!text || typeof text !== 'string') {
+    return res.status(400).json({ error: 'Memory entry text is required.' });
+  }
+  const actorId = req.authUser!.id;
+  let updated;
+  if (kind === 'constraint') {
+    updated = projectMemoryService.recordConstraint(projectId, { text, key, value, unit, source, componentId, recordedBy: actorId });
+  } else if (kind === 'decision') {
+    updated = projectMemoryService.recordDesignDecision(projectId, { text, source, componentId, recordedBy: actorId });
+  } else if (kind === 'correction') {
+    updated = projectMemoryService.recordEngineeringCorrection(projectId, { text, componentId, recordedBy: actorId });
+  } else {
+    updated = projectMemoryService.recordRequirement(projectId, { text, key, value, unit, source, componentId, recordedBy: actorId });
+  }
+  res.status(201).json(updated);
 });
 

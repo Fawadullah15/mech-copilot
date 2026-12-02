@@ -1,0 +1,402 @@
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { getDb, runInTransaction } from '../db/client.js';
+import { calculateFullShaftAnalysis } from '../../src/engineering/index.ts';
+import { resourceService } from './resourceService.js';
+import { fileStorageService } from './fileStorageService.js';
+import { recordAuditEvent } from './auditService.js';
+
+export interface AnalysisRunRecord {
+  id: string;
+  projectId: string;
+  componentId: string | null;
+  componentRevision: string | null;
+  projectVersionId: string | null;
+  analysisType: string;
+  calculationEngineVersion: string;
+  calculationMethod: string | null;
+  source: string;
+  assumptions: string[];
+  materialSnapshot: Record<string, any>;
+  inputsSnapshot: Record<string, any>;
+  resultsSnapshot: Record<string, any>;
+  status: 'running' | 'pass' | 'warning' | 'fail' | 'error';
+  isOutdated: boolean;
+  overallSummary: string | null;
+  startedAt: string;
+  completedAt: string | null;
+  requestedBy: string | null;
+  metrics?: any[];
+  parameters?: any[];
+}
+
+export class AnalysisService {
+  private get db(): DatabaseSync {
+    return getDb();
+  }
+
+  /**
+   * Executes deterministic mechanical analysis (or saves caller-supplied module outputs)
+   * and persists an immutable historical snapshot of inputs, material properties, and results.
+   */
+  public executeAndSaveAnalysis(input: {
+    projectId: string;
+    componentId?: string | null;
+    componentRevision?: string | null;
+    projectVersionId?: string | null;
+    analysisType?: string;
+    calculationMethod?: string;
+    source?: string;
+    assumptions?: string[];
+    parameters?: Record<string, any>;
+    customResults?: Record<string, any>;
+    requestedBy?: string;
+  }): AnalysisRunRecord {
+    const project = this.db.prepare('SELECT * FROM projects WHERE id = ? AND deleted_at IS NULL;').get(input.projectId) as any;
+    if (!project) {
+      throw new Error('Project not found');
+    }
+
+    let resolvedComponentId: string | null = null;
+    let resolvedComponentRev: string | null = input.componentRevision || null;
+    if (input.componentId) {
+      const comp = this.db
+        .prepare('SELECT id, active_revision FROM project_components WHERE id = ? AND project_id = ? AND deleted_at IS NULL LIMIT 1;')
+        .get(input.componentId, input.projectId) as { id: string; active_revision?: string } | undefined;
+      if (!comp) {
+        throw new Error('Component does not belong to this project');
+      }
+      resolvedComponentId = comp.id;
+      if (!resolvedComponentRev) resolvedComponentRev = comp.active_revision || 'Rev A';
+    }
+
+    const baseParams = project.parameters ? JSON.parse(project.parameters) : {};
+    const params = {
+      materialId: 'aisi-4140',
+      diameter: 45,
+      length: 320,
+      torque: 500,
+      force: 2500,
+      rpm: 1450,
+      safetyFactor: 2.0,
+      temperature: 60,
+      criterion: 'Von Mises',
+      deflectionLimitRatio: 1000,
+      ...baseParams,
+      ...(input.parameters || {}),
+    };
+
+    const material = resourceService.getMaterialById(params.materialId) || resourceService.getAllMaterials()[0];
+    const startedAt = new Date().toISOString();
+    const runId = `anl-${randomUUID().slice(0, 12)}`;
+    const analysisType = input.analysisType || 'shaft_structural';
+    const engineVersion = '2.4.0';
+
+    let computed: any = input.customResults || null;
+    let status: 'pass' | 'warning' | 'fail' = 'pass';
+    let summary = '';
+
+    const metricRows: Array<{
+      type: string;
+      value: string;
+      numeric: number | null;
+      unit: string;
+      verification: string;
+      details: Record<string, any>;
+    }> = [];
+
+    if (!computed) {
+      computed = calculateFullShaftAnalysis({
+        torqueNm: Number(params.torque) || 0,
+        radialForceN: Number(params.force) || 0,
+        diameterMm: Number(params.diameter) || 45,
+        lengthMm: Number(params.length) || 320,
+        rpm: Number(params.rpm) || 1450,
+        yieldStrengthMPa: Number(material?.yieldStrength) || 655,
+        tensileStrengthMPa: Number(material?.tensileStrength) || 1020,
+        elasticModulusGPa: Number(material?.elasticModulus) || 205,
+        targetSafetyFactor: Number(params.safetyFactor) || 2.0,
+        operatingTempC: Number(params.temperature) ?? 60,
+        criterion: params.criterion === 'Tresca' ? 'Tresca' : 'Von Mises',
+        deflectionLimitRatio: Number(params.deflectionLimitRatio) || 1000,
+      });
+
+      const fos = computed.combinedStress?.result?.factorOfSafety ?? computed.safetyFactor?.result?.factorOfSafety ?? 0;
+      const eqStress = computed.combinedStress?.result?.equivalentStressMPa ?? 0;
+      const shearStress = computed.torsion?.result?.shearStressMPa ?? 0;
+      const bendStress = computed.bending?.result?.bendingStressMPa ?? 0;
+      const deflectionMm = computed.deflection?.result?.maxDeflectionMm ?? 0;
+      const powerKW = computed.power?.result?.powerKW ?? 0;
+
+      status = computed.overallStatus === 'fail' ? 'fail' : computed.overallStatus === 'warning' ? 'warning' : 'pass';
+      summary = `⌀${params.diameter}mm × ${params.length}mm (${material?.name || params.materialId}) | σ_eq=${eqStress.toFixed(1)} MPa | FoS=${fos.toFixed(2)}x | δ=${deflectionMm.toFixed(3)} mm`;
+
+      metricRows.push(
+        {
+          type: 'equivalent_stress',
+          value: eqStress.toFixed(2),
+          numeric: eqStress,
+          unit: 'MPa',
+          verification: fos >= (Number(params.safetyFactor) || 2.0) ? 'pass' : 'fail',
+          details: { criterion: params.criterion || 'Von Mises' },
+        },
+        {
+          type: 'factor_of_safety',
+          value: fos.toFixed(2),
+          numeric: fos,
+          unit: 'x',
+          verification: status,
+          details: { target: Number(params.safetyFactor) || 2.0 },
+        },
+        {
+          type: 'torsional_shear_stress',
+          value: shearStress.toFixed(2),
+          numeric: shearStress,
+          unit: 'MPa',
+          verification: 'info',
+          details: {},
+        },
+        {
+          type: 'bending_stress',
+          value: bendStress.toFixed(2),
+          numeric: bendStress,
+          unit: 'MPa',
+          verification: 'info',
+          details: {},
+        },
+        {
+          type: 'max_deflection',
+          value: deflectionMm.toFixed(4),
+          numeric: deflectionMm,
+          unit: 'mm',
+          verification: computed.deflection?.status || 'pass',
+          details: { allowableMm: computed.deflection?.result?.allowableDeflectionMm },
+        },
+        {
+          type: 'transmitted_power',
+          value: powerKW.toFixed(2),
+          numeric: powerKW,
+          unit: 'kW',
+          verification: 'info',
+          details: {},
+        }
+      );
+    } else {
+      status = computed.status || 'pass';
+      summary = computed.summary || `${analysisType} completed`;
+      if (Array.isArray(computed.metrics)) {
+        for (const m of computed.metrics) {
+          metricRows.push({
+            type: m.type || 'metric',
+            value: String(m.value ?? ''),
+            numeric: typeof m.numeric === 'number' ? m.numeric : null,
+            unit: m.unit || '',
+            verification: m.verification || status,
+            details: m.details || {},
+          });
+        }
+      }
+    }
+
+    const completedAt = new Date().toISOString();
+    const versionId = input.projectVersionId || project.current_version || 'v1.0';
+    const requestedBy = input.requestedBy || 'user-default-owner';
+    const calcMethod = input.calculationMethod || 'Closed-form Euler-Bernoulli + Combined Stress (Von Mises / Tresca)';
+    const source = input.source || 'deterministic_engine';
+    const assumptions = input.assumptions || [
+      'Uniform circular cross-section between supports',
+      'Simply supported central transverse radial point load (M_max = F·L / 4)',
+      'Steady-state continuous torque transmission',
+    ];
+
+    const materialSnapshot = material
+      ? {
+          id: material.id,
+          name: material.name,
+          category: material.category,
+          yieldStrength: material.yieldStrength,
+          tensileStrength: material.tensileStrength,
+          elasticModulus: material.elasticModulus,
+          density: material.density,
+          poissonsRatio: material.poissonsRatio,
+          specification: material.specification,
+        }
+      : { id: params.materialId };
+
+    runInTransaction(this.db, () => {
+      this.db
+        .prepare(
+          `INSERT INTO analysis_runs (
+            id, project_id, component_id, component_revision, project_version_id, analysis_type,
+            calculation_engine_version, calculation_method, source, assumptions_json,
+            material_snapshot, inputs_snapshot, results_snapshot, status, is_outdated,
+            overall_summary, started_at, completed_at, requested_by
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?);`
+        )
+        .run(
+          runId,
+          input.projectId,
+          resolvedComponentId,
+          resolvedComponentRev,
+          versionId,
+          analysisType,
+          engineVersion,
+          calcMethod,
+          source,
+          JSON.stringify(assumptions),
+          JSON.stringify(materialSnapshot),
+          JSON.stringify(params),
+          JSON.stringify(computed),
+          status,
+          summary,
+          startedAt,
+          completedAt,
+          requestedBy
+        );
+
+      const insertRes = this.db.prepare(
+        `INSERT INTO analysis_results (id, analysis_run_id, result_type, result_value, numeric_value, unit, verification_status, result_details, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`
+      );
+      for (const m of metricRows) {
+        insertRes.run(
+          `ares-${randomUUID().slice(0, 12)}`,
+          runId,
+          m.type,
+          m.value,
+          m.numeric,
+          m.unit,
+          m.verification,
+          JSON.stringify(m.details),
+          completedAt
+        );
+      }
+
+      const insertParam = this.db.prepare(
+        `INSERT INTO engineering_parameters (id, analysis_run_id, parameter_name, parameter_value, unit, parameter_category)
+         VALUES (?, ?, ?, ?, ?, ?);`
+      );
+      const paramCats: Record<string, { cat: string; unit: string }> = {
+        diameter: { cat: 'geometry', unit: 'mm' },
+        length: { cat: 'geometry', unit: 'mm' },
+        torque: { cat: 'loading', unit: 'N·m' },
+        force: { cat: 'loading', unit: 'N' },
+        rpm: { cat: 'loading', unit: 'RPM' },
+        safetyFactor: { cat: 'criteria', unit: 'x' },
+        temperature: { cat: 'operating', unit: '°C' },
+        criterion: { cat: 'criteria', unit: '' },
+        materialId: { cat: 'material', unit: '' },
+      };
+      for (const [k, v] of Object.entries(params)) {
+        const meta = paramCats[k] || { cat: 'general', unit: '' };
+        insertParam.run(`epar-${randomUUID().slice(0, 12)}`, runId, k, JSON.stringify(v), meta.unit, meta.cat);
+      }
+
+      recordAuditEvent(
+        {
+          userId: requestedBy,
+          projectId: input.projectId,
+          actionType: 'analysis_executed',
+          entityType: 'analysis_run',
+          entityId: runId,
+          actionSummary: `Executed ${analysisType} analysis (${status.toUpperCase()}): ${summary}`,
+        },
+        this.db
+      );
+    });
+
+    // Store JSON record cleanly in project storage directory
+    try {
+      fileStorageService.saveAnalysisJsonSnapshot(input.projectId, runId, {
+        id: runId,
+        projectId: input.projectId,
+        projectVersionId: versionId,
+        analysisType,
+        calculationEngineVersion: engineVersion,
+        status,
+        overallSummary: summary,
+        materialSnapshot,
+        inputsSnapshot: params,
+        resultsSnapshot: computed,
+        metrics: metricRows,
+        startedAt,
+        completedAt,
+      });
+    } catch {
+      // Non-fatal if isolated in-memory test DB lacks storage perms
+    }
+
+    return this.getAnalysisRunById(runId)!;
+  }
+
+  public getAnalysisRunsByProject(projectId: string): AnalysisRunRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM analysis_runs WHERE project_id = ? ORDER BY started_at DESC, rowid DESC;')
+      .all(projectId) as any[];
+    return rows.map((r) => this.mapRunRow(r));
+  }
+
+  public getAnalysisRunById(runId: string): AnalysisRunRecord | null {
+    const row = this.db.prepare('SELECT * FROM analysis_runs WHERE id = ? LIMIT 1;').get(runId) as any;
+    if (!row) return null;
+    const mapped = this.mapRunRow(row);
+    mapped.metrics = this.db
+      .prepare('SELECT * FROM analysis_results WHERE analysis_run_id = ?;')
+      .all(runId)
+      .map((m: any) => ({
+        id: m.id,
+        resultType: m.result_type,
+        resultValue: m.result_value,
+        numericValue: m.numeric_value,
+        unit: m.unit,
+        verificationStatus: m.verification_status,
+        resultDetails: m.result_details ? JSON.parse(m.result_details) : {},
+      }));
+    mapped.parameters = this.db
+      .prepare('SELECT * FROM engineering_parameters WHERE analysis_run_id = ?;')
+      .all(runId)
+      .map((p: any) => ({
+        parameterName: p.parameter_name,
+        parameterValue: JSON.parse(p.parameter_value),
+        unit: p.unit,
+        parameterCategory: p.parameter_category,
+      }));
+    return mapped;
+  }
+
+  public markProjectAnalysesOutdated(projectId: string, database: DatabaseSync = this.db): void {
+    database
+      .prepare('UPDATE analysis_runs SET is_outdated = 1 WHERE project_id = ? AND is_outdated = 0;')
+      .run(projectId);
+  }
+
+  private mapRunRow(r: any): AnalysisRunRecord {
+    let assumptions: string[] = [];
+    try {
+      assumptions = r.assumptions_json ? JSON.parse(r.assumptions_json) : [];
+    } catch {}
+    return {
+      id: r.id,
+      projectId: r.project_id,
+      componentId: r.component_id || null,
+      componentRevision: r.component_revision || null,
+      projectVersionId: r.project_version_id || null,
+      analysisType: r.analysis_type,
+      calculationEngineVersion: r.calculation_engine_version || '2.4.0',
+      calculationMethod: r.calculation_method || null,
+      source: r.source || 'deterministic_engine',
+      assumptions,
+      materialSnapshot: r.material_snapshot ? JSON.parse(r.material_snapshot) : {},
+      inputsSnapshot: r.inputs_snapshot ? JSON.parse(r.inputs_snapshot) : {},
+      resultsSnapshot: r.results_snapshot ? JSON.parse(r.results_snapshot) : {},
+      status: r.status,
+      isOutdated: r.is_outdated === 1,
+      overallSummary: r.overall_summary || null,
+      startedAt: r.started_at,
+      completedAt: r.completed_at || null,
+      requestedBy: r.requested_by || null,
+    };
+  }
+}
+
+export const analysisService = new AnalysisService();

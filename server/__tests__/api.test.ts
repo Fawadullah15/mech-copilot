@@ -3,13 +3,18 @@ import assert from 'node:assert/strict';
 import app from '../app.ts';
 import type { Server } from 'node:http';
 import { env } from '../config/env.ts';
+import { resetDatabase } from '../db/client.js';
+import { authHeaders, ensureTestOwnerSession } from './testAuthHelper.ts';
 
 describe('Backend API Tests', () => {
   let server: Server;
   const PORT = 3002; // Use a different port for testing
   const BASE_URL = `http://localhost:${PORT}`;
+  let authToken = '';
 
   before(async () => {
+    resetDatabase();
+    authToken = ensureTestOwnerSession().token;
     return new Promise((resolve) => {
       server = app.listen(PORT, () => resolve(undefined));
     });
@@ -33,7 +38,7 @@ describe('Backend API Tests', () => {
 
     const res = await fetch(`${BASE_URL}/api/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ messages: [] }) // Empty messages array is invalid
     });
     
@@ -57,7 +62,7 @@ describe('Backend API Tests', () => {
 
     const res = await fetch(`${BASE_URL}/api/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         messages: [{ role: 'user', content: 'Calculate the required shaft diameter for 500 Nm torque' }]
       })
@@ -106,7 +111,7 @@ describe('Backend API Tests', () => {
     it('Prompt 1: "Check this shaft design."', async () => {
       const res = await fetch(`${BASE_URL}/api/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           messages: [{ role: 'user', content: 'Check this shaft design.' }]
         })
@@ -121,7 +126,7 @@ describe('Backend API Tests', () => {
     it('Prompt 2: "Reduce the shaft weight."', async () => {
       const res = await fetch(`${BASE_URL}/api/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           messages: [{ role: 'user', content: 'Reduce the shaft weight.' }]
         })
@@ -135,7 +140,7 @@ describe('Backend API Tests', () => {
     it('Prompt 3: "What diameter do I need for FoS 2.5?"', async () => {
       const res = await fetch(`${BASE_URL}/api/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           messages: [{ role: 'user', content: 'What diameter do I need for FoS 2.5?' }]
         })
@@ -149,7 +154,7 @@ describe('Backend API Tests', () => {
     it('Prompt 4: "Explain the current shaft\'s factor of safety."', async () => {
       const res = await fetch(`${BASE_URL}/api/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           messages: [{ role: 'user', content: "Explain the current shaft's factor of safety." }]
         })
@@ -163,7 +168,7 @@ describe('Backend API Tests', () => {
     it('Prompt 5: "Analyze this design with zero torque."', async () => {
       const res = await fetch(`${BASE_URL}/api/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           messages: [{ role: 'user', content: 'Analyze this design with zero torque.' }]
         })
@@ -177,7 +182,7 @@ describe('Backend API Tests', () => {
     it('Prompt 6: "Change the diameter to 50 mm and recalculate."', async () => {
       const res = await fetch(`${BASE_URL}/api/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           messages: [{ role: 'user', content: 'Change the diameter to 50 mm and recalculate.' }]
         })
@@ -191,7 +196,7 @@ describe('Backend API Tests', () => {
     it('Prompt 7: "Give me an unsupported calculation that the system cannot perform."', async () => {
       const res = await fetch(`${BASE_URL}/api/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           messages: [{ role: 'user', content: 'Give me an unsupported calculation that the system cannot perform.' }]
         })

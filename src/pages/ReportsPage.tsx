@@ -1,10 +1,16 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useApp } from '../context/AppContext';
-import { FileText, Check, Printer, RotateCcw, ShieldCheck, CheckCircle2, AlertTriangle, XCircle } from 'lucide-react';
+import { FileText, Printer, Download, Loader2, AlertTriangle, CheckCircle2, XCircle, ShieldCheck } from 'lucide-react';
 import { calculateFullShaftAnalysis } from '../engineering';
+import {
+  fetchProjectReportsApi,
+  generateProjectReportApi,
+  downloadSavedReportPdf,
+  type SavedReportDTO,
+} from '../services/workspaceApi';
 
 export default function ReportsPage() {
-  const { activeProject, designParams, selectedMaterial, navigateToStandards } = useApp();
+  const { authUser, activeProject, designParams, selectedMaterial, navigateToStandards } = useApp();
 
   const activeCriterion = designParams.criterion || 'Von Mises';
   const deflectionLimitRatio = designParams.deflectionLimitRatio || 1000;
@@ -25,19 +31,66 @@ export default function ReportsPage() {
   });
 
   const [generating, setGenerating] = useState(false);
-  const [reportReady, setReportReady] = useState(true);
+  const [savedReports, setSavedReports] = useState<SavedReportDTO[]>([]);
+  const [loadingReports, setLoadingReports] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
-  const handleGenerate = () => {
+  const loadReports = useCallback(async () => {
+    if (!activeProject) {
+      setSavedReports([]);
+      return;
+    }
+    setLoadingReports(true);
+    setReportError(null);
+    try {
+      const list = await fetchProjectReportsApi(activeProject.id);
+      setSavedReports(list);
+    } catch (err: any) {
+      setReportError(err.message || 'Failed to load persisted reports');
+    } finally {
+      setLoadingReports(false);
+    }
+  }, [activeProject?.id]);
+
+  useEffect(() => {
+    loadReports();
+  }, [loadReports]);
+
+  const handleGenerateCertifiedPdf = async () => {
+    if (!activeProject) return;
     setGenerating(true);
-    setTimeout(() => {
+    setReportError(null);
+    try {
+      const created = await generateProjectReportApi(activeProject.id);
+      setSavedReports((prev) => [created, ...prev.filter((r) => r.id !== created.id)]);
+    } catch (err: any) {
+      setReportError(err.message || 'Failed to generate certified PDF report');
+    } finally {
       setGenerating(false);
-      setReportReady(true);
-    }, 400);
+    }
+  };
+
+  const handleDownloadPdf = async (rpt: SavedReportDTO) => {
+    setDownloadingId(rpt.id);
+    setReportError(null);
+    try {
+      await downloadSavedReportPdf(
+        rpt.downloadUrl,
+        `Engineering-Report-${rpt.projectId}-v${rpt.version}.pdf`
+      );
+    } catch (err: any) {
+      setReportError(err.message || 'Failed to download PDF');
+    } finally {
+      setDownloadingId(null);
+    }
   };
 
   const handlePrint = () => {
     window.print();
   };
+
+  const canGenerate = Boolean(activeProject) && authUser?.role !== 'viewer';
 
   const projectName = activeProject?.name || 'Solid Drive Shaft Assembly';
   const projectId = activeProject?.id || 'PROJ-SHAFT-DEFAULT';
@@ -70,14 +123,70 @@ export default function ReportsPage() {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {canGenerate && (
+            <button
+              onClick={handleGenerateCertifiedPdf}
+              disabled={generating}
+              className="btn-primary text-xs font-semibold py-2 px-4 rounded-[8px] flex items-center gap-2 shadow-blueGlow cursor-pointer disabled:opacity-60"
+            >
+              {generating ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileText className="w-4 h-4" />}
+              <span>{generating ? 'Saving Certified PDF...' : 'Generate & Save PDF'}</span>
+            </button>
+          )}
           <button
             onClick={handlePrint}
-            className="btn-primary text-xs font-semibold py-2 px-4 rounded-[8px] flex items-center gap-2 shadow-blueGlow cursor-pointer"
+            className="btn-secondary text-xs font-semibold py-2 px-4 rounded-[8px] flex items-center gap-2 cursor-pointer"
           >
             <Printer className="w-4 h-4" />
-            <span>Print / Save as PDF</span>
+            <span>Print View</span>
           </button>
         </div>
+      </div>
+
+      {reportError && (
+        <div className="p-3 rounded-[8px] bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300 flex items-center gap-2 no-print">
+          <AlertTriangle size={14} />
+          <span>{reportError}</span>
+        </div>
+      )}
+
+      {/* Persisted Backend Reports Registry */}
+      <div className="bg-[#FFFFFF] dark:bg-[#172033] border border-[#D9DFED] dark:border-[#28344E] rounded-[10px] p-4 shadow-panel space-y-3 no-print">
+        <div className="flex items-center justify-between">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-[#172033] dark:text-[#FFFFFF]">
+            Persisted Certified PDF Reports {activeProject ? `(${activeProject.name})` : ''}
+          </h2>
+          {loadingReports && <span className="text-xs text-[#64708A] font-mono">Loading...</span>}
+        </div>
+
+        {!activeProject ? (
+          <div className="text-xs text-[#64708A]">Select or create a project to persist and download certified engineering PDF reports.</div>
+        ) : savedReports.length === 0 && !loadingReports ? (
+          <div className="text-xs text-[#64708A]">No certified PDF reports saved yet for this project. Click &ldquo;Generate &amp; Save PDF&rdquo; to compile and archive one.</div>
+        ) : (
+          <div className="divide-y divide-[#D9DFED] dark:divide-[#28344E]">
+            {savedReports.map((rpt) => (
+              <div key={rpt.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                <div>
+                  <div className="font-semibold text-[#172033] dark:text-[#FFFFFF]">{rpt.reportName}</div>
+                  <div className="font-mono text-[11px] text-[#64708A]">
+                    {rpt.reportNumber} · Rev v{rpt.version} · {new Date(rpt.generatedAt).toLocaleString()}
+                    {rpt.checksum ? ` · SHA-256 ${rpt.checksum.slice(0, 12)}...` : ''}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={downloadingId === rpt.id}
+                  onClick={() => handleDownloadPdf(rpt)}
+                  className="btn-secondary text-xs font-semibold py-1.5 px-3 rounded-[6px] flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+                >
+                  {downloadingId === rpt.id ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+                  <span>Download PDF</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Generating Progress State */}
@@ -85,10 +194,10 @@ export default function ReportsPage() {
         <div className="bg-[#FFFFFF] dark:bg-[#172033] border border-[#D9DFED] dark:border-[#28344E] rounded-[10px] p-10 flex flex-col items-center justify-center text-center shadow-panel">
           <FileText className="w-10 h-10 text-[#315EDE] animate-pulse mb-4" />
           <h3 className="text-sm font-bold text-[#172033] dark:text-[#FFFFFF] uppercase tracking-wider mb-2">
-            Compiling Certified Engineering Report...
+            Compiling & Archiving Certified PDF Report...
           </h3>
           <p className="text-xs text-[#64708A] font-medium mb-4">
-            Evaluating analytical stress tensors, boundary conditions, and material limits.
+            Evaluating analytical stress tensors, writing WinAnsi PDF-1.4 binary, and computing SHA-256 verification checksum.
           </p>
           <div className="w-full max-w-sm h-1.5 bg-[#E9EDF7] dark:bg-[#1E2436] rounded-full overflow-hidden border border-[#D9DFED] dark:border-[#28344E]">
             <div className="h-full bg-[#315EDE] animate-pulse"></div>
@@ -97,7 +206,7 @@ export default function ReportsPage() {
       )}
 
       {/* Report Preview */}
-      {reportReady && !generating && (
+      {!generating && (
         <div className="space-y-4 animate-fade-in">
           {/* Action Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 bg-[#FFFFFF] dark:bg-[#172033] border border-[#D9DFED] dark:border-[#28344E] rounded-[10px] shadow-panel no-print">
@@ -132,7 +241,7 @@ export default function ReportsPage() {
                   </h2>
                 </div>
                 <div className="text-right text-xs font-mono text-neutral-600 border border-neutral-300 bg-white p-2.5 rounded-[2px] space-y-0.5">
-                  <p><span className="text-neutral-400">DOC VERSION:</span> 0.1.0-MVP</p>
+                  <p><span className="text-neutral-400">DOC VERSION:</span> {activeProject?.currentVersion || 'v1.0'}</p>
                   <p><span className="text-neutral-400">DATE:</span> {new Date().toLocaleDateString()}</p>
                   <p>
                     <span className="text-neutral-400">CRITERION:</span>{' '}
@@ -479,7 +588,7 @@ export default function ReportsPage() {
                 </h3>
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs font-mono bg-neutral-50 p-2.5 rounded-[2px] border border-neutral-200">
                   <div><span className="text-neutral-500">Execution Date:</span> <strong className="text-neutral-900">{new Date().toISOString().slice(0, 10)}</strong></div>
-                  <div><span className="text-neutral-500">Report Rev:</span> <span className="text-neutral-900">0.1.0-VERIFIED</span></div>
+                  <div><span className="text-neutral-500">Report Rev:</span> <span className="text-neutral-900">{savedReports[0] ? `v${savedReports[0].version} (${savedReports[0].reportNumber})` : activeProject?.currentVersion || 'Draft'}</span></div>
                   <div><span className="text-neutral-500">Calculation Engine:</span> <span className="text-neutral-900">Deterministic Physics v2.4</span></div>
                   <div><span className="text-neutral-500">Traceability Hash:</span> <span className="text-neutral-900 font-mono text-[10px]">{projectId.slice(0, 12)}</span></div>
                 </div>

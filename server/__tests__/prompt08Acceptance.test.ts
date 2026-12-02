@@ -11,6 +11,7 @@ import { workflowOrchestrator } from '../services/workflowOrchestrator.ts';
 import { documentService } from '../services/documentService.ts';
 import { reportService } from '../services/reportService.ts';
 import { pdfService } from '../services/pdfService.ts';
+import { fileStorageService } from '../services/fileStorageService.js';
 import { getProjectById, createProject } from '../services/projectService.js';
 import app from '../app.ts';
 
@@ -56,11 +57,13 @@ describe('Prompt 08 Autonomous Engineering Workflow Acceptance Suite (Tests A-G)
       assert.ok(result.message.content.includes('Engineering Drawing'), 'Mentions drawing generation');
       assert.ok(result.message.content.includes('Engineering Report & PDF'), 'Mentions PDF generation');
 
-      // Check PDF exists in artifacts/reports
-      const reportsDir = path.resolve(process.cwd(), 'artifacts', 'reports');
-      assert.ok(fs.existsSync(reportsDir), 'Reports directory exists');
-      const files = fs.readdirSync(reportsDir).filter((f) => f.endsWith('.pdf'));
-      assert.ok(files.length > 0, 'PDF report file was generated on disk');
+      // Check PDF exists inside managed file storage (never polluting repo ./artifacts/reports)
+      const storedReports = fileStorageService.listAllFiles({ category: 'reports', includeIntegrity: true });
+      assert.ok(storedReports.length > 0, 'PDF report file was generated and registered in fileStorageService');
+      const generatedPdfPath = storedReports[0].storagePath;
+      assert.ok(fs.existsSync(generatedPdfPath), `PDF file generated on managed storage: ${generatedPdfPath}`);
+      assert.strictEqual(storedReports[0].integrityStatus, 'ok', 'Stored PDF checksum matches');
+      assert.ok(!generatedPdfPath.includes(`${path.sep}artifacts${path.sep}reports`), 'Test PDF must not be written to ./artifacts/reports');
     });
   });
 
@@ -91,8 +94,8 @@ describe('Prompt 08 Autonomous Engineering Workflow Acceptance Suite (Tests A-G)
 
       // Verify updated project in database
       const updatedProj = getProjectById(proj.id);
-      assert.ok(updatedProj, 'Project exists');
-      assert.ok(updatedProj.parameters.diameter > 30, `Diameter increased from 30 mm to ${updatedProj.parameters.diameter} mm`);
+      if (!updatedProj) throw new Error('Expected updated project');
+      assert.ok((updatedProj.parameters.diameter ?? 0) > 30, `Diameter increased from 30 mm to ${updatedProj.parameters.diameter} mm`);
       assert.strictEqual(result.action?.type, 'parameters_updated');
       assert.ok(result.message.content.includes('Automatic Engineering Design Correction Applied'));
     });
@@ -194,6 +197,7 @@ describe('Prompt 08 Autonomous Engineering Workflow Acceptance Suite (Tests A-G)
 
       // Verify parameter update in DB
       const updatedProj = getProjectById(proj.id);
+      if (!updatedProj) throw new Error('Expected updated project');
       assert.strictEqual(updatedProj.parameters.diameter, 50);
 
       // Verify document stale marking and new documents
@@ -229,6 +233,7 @@ describe('Prompt 08 Autonomous Engineering Workflow Acceptance Suite (Tests A-G)
 
       // Confirm SQLite project remains completely uncorrupted
       const preservedProj = getProjectById(proj.id);
+      if (!preservedProj) throw new Error('Expected preserved project');
       assert.strictEqual(preservedProj.parameters.diameter, 45);
       assert.strictEqual(preservedProj.parameters.torque, 500);
     });

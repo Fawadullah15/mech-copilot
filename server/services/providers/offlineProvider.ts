@@ -1,4 +1,4 @@
-import { executeEngineeringTool, getToolMetadata } from '../../tools/engineeringTools.ts';
+import { getToolMetadata } from '../../tools/engineeringTools.ts';
 import { ChatMessage } from '../../types/api.ts';
 import {
   LLMProviderResult,
@@ -8,8 +8,15 @@ import {
   EngineeringRequirementsSummary,
   AgentOperationState,
 } from './types.ts';
-import { materials } from '../../../src/data/materials.ts';
+import { resolveEngineeringMaterial } from '../resourceService.js';
 import { EngineeringAgent } from '../engineeringAgent.ts';
+import {
+  createPendingApprovalProposal,
+  executeGuardedTool,
+  finishAgentExecution,
+  startAgentExecution,
+  type ToolExecutionContext,
+} from '../toolExecutionService.js';
 
 function buildToolLogs(toolsUsed: string[]): ToolExecutionLogEntry[] {
   return toolsUsed.map((toolName) => {
@@ -28,7 +35,8 @@ function buildToolLogs(toolsUsed: string[]): ToolExecutionLogEntry[] {
 export function getOfflineProviderStatus(): ProviderStatusInfo {
   return {
     provider: 'offline',
-    status: 'Offline Mode',
+    status: 'offline',
+    displayStatus: 'Offline Mode (Deterministic Kernel)',
     model: 'Deterministic Physics Kernel v2.4',
     verified: true,
     details: 'Operating in 100% offline deterministic mode. All calculations execute local TypeScript engine.',
@@ -38,10 +46,26 @@ export function getOfflineProviderStatus(): ProviderStatusInfo {
 
 export function processOfflineChat(
   messages: ChatMessage[],
-  projectParams?: any
+  projectParams?: any,
+  execCtx?: Partial<ToolExecutionContext>
 ): LLMProviderResult {
   const lastUserMsg = [...messages].reverse().find(m => m.role === 'user')?.content || '';
   const query = lastUserMsg.toLowerCase();
+  const projectId = execCtx?.projectId || projectParams?.id || projectParams?.projectId;
+  const userId = execCtx?.userId || 'user-default-owner';
+  const userRole = execCtx?.userRole || 'engineer';
+  const conversationId = execCtx?.conversationId;
+  const runOfflineTool = (toolName: string, rawArgs: string) =>
+    executeGuardedTool(toolName, rawArgs, {
+      provider: 'offline',
+      projectId,
+      conversationId,
+      userId,
+      userRole,
+      workspaceId: execCtx?.workspaceId,
+      workspaceIds: execCtx?.workspaceIds,
+      parameters: projectParams,
+    });
   const params = {
     torque: 500,
     force: 12000,
@@ -51,12 +75,30 @@ export function processOfflineChat(
     safetyFactor: 2.0,
     temperature: 60,
     criterion: 'Von Mises',
+    materialId: 'aisi-4140',
     ...(projectParams || {})
   };
 
-  const yieldStrength = 655; // AISI 4140 default
-  const tensileStrength = 1020;
-  const elasticModulus = 205;
+  const activeMat = resolveEngineeringMaterial(params.materialId);
+  if (!activeMat) {
+    return {
+      message: {
+        role: 'assistant',
+        content: `### ❌ Unrecognized Material ID: \`${params.materialId}\`\n\nCannot perform engineering stress or sizing calculations without a valid material record from the certified materials catalog.`,
+      },
+      toolsUsed: [],
+      toolExecutionLogs: [],
+      operationState: 'Failed',
+      provider: 'offline',
+      providerStatus: 'Material Lookup Failed',
+      model: 'Deterministic Physics Kernel v2.4',
+    };
+  }
+
+  const yieldStrength = activeMat.yieldStrength;
+  const tensileStrength = activeMat.tensileStrength;
+  const elasticModulus = activeMat.elasticModulus;
+  const materialDisplayName = activeMat.name;
 
   // 1. Check for explicit unsupported calculation queries
   if (
@@ -176,10 +218,30 @@ export function processOfflineChat(
     // Scenario 5: Run analysis
     (query.includes('run the shaft analysis') || query.includes('run shaft analysis')) ||
     // Scenario 7: Context awareness (increase its diameter)
-    (/(?:increase|change|set|update)\s*(?:its)?\s*diameter\s*(?:to|=|:)?\s*(\d+(?:\.\d+)?)\s*mm/i.test(lastUserMsg) && query.includes('its diameter'));
+    (/(?:increase|change|set|update)\s*(?:its)?\s*diameter\s*(?:to|=|:)?\s*(\d+(?:\.\d+)?)\s*mm/i.test(lastUserMsg) && query.includes('its diameter')) ||
+    // Prompt 13: Natural language project lifecycle & retrieval queries
+    /(?:create|start|initialize)\s+(?:a\s+)?(?:new\s+)?project\s+(?:named|called|titled)\s+/i.test(lastUserMsg) ||
+    /\brename\s+(?:the\s+|this\s+)?project\s+(?:to|as)\s+/i.test(query) ||
+    /(?:update|set|change)\s+(?:the\s+|this\s+)?project\s+(?:description|purpose)\s+(?:to|as)\s+/i.test(query) ||
+    /\bduplicate\s+(?:the\s+|this\s+)?project\b/i.test(query) ||
+    /\b(?:archive|restore)\s+(?:the\s+|this\s+)?project\b/i.test(query) ||
+    /\b(?:list|show)\s+(?:all\s+)?projects\b/i.test(query) ||
+    /\b(?:list|show|get)\s+(?:the\s+)?(?:project\s+)?components\b/i.test(query) ||
+    /\b(?:get|show|inspect)\s+component\s+details\b/i.test(query) ||
+    /\b(?:retrieve|get|show)\s+(?:the\s+)?project\s+(?:history|reports)\b/i.test(query) ||
+    /\b(?:list|show|get)\s+(?:the\s+)?project\s+files\b/i.test(query) ||
+    /\b(?:retrieve|inspect|analyze|summarize)\s+(?:and\s+analyze\s+)?(?:the\s+|this\s+)?(?:active\s+)?project\b/i.test(query);
 
   if (isAutonomousWorkflow) {
-    const agent = new EngineeringAgent({ projectId: projectParams?.id || projectParams?.projectId, parameters: params });
+    const agent = new EngineeringAgent({
+      projectId: projectParams?.id || projectParams?.projectId,
+      conversationId,
+      userId,
+      userRole,
+      workspaceId: execCtx?.workspaceId,
+      workspaceIds: execCtx?.workspaceIds,
+      parameters: params,
+    });
     const pResult = agent.executeWorkflow(lastUserMsg);
     if (pResult && pResult.message && pResult.message.content && !pResult.message.content.startsWith('I received your engineering request:')) {
       return pResult;
@@ -298,25 +360,26 @@ export function processOfflineChat(
     (query.includes('aisi 4140') && query.includes('320') && query.includes('2500'));
 
   if (isSupplyingMissingInfo && !query.includes('check') && !query.includes('recalculate')) {
-    const rawPower = executeEngineeringTool('calculate_power', JSON.stringify({
+    const rawPower = runOfflineTool('calculate_power', JSON.stringify({
       torqueNm: params.torque,
       rpm: params.rpm,
-    }));
+    })).rawResult;
     const parsedPower = JSON.parse(rawPower);
 
-    const rawSizing = executeEngineeringTool('calculate_required_shaft_diameter', JSON.stringify({
+    const rawSizing = runOfflineTool('calculate_required_shaft_diameter', JSON.stringify({
       torqueNm: params.torque,
       radialForceN: params.force,
       lengthMm: params.length,
       yieldStrengthMPa: yieldStrength,
+      elasticModulusGPa: elasticModulus,
       safetyFactor: requestedFoS,
       criterion: params.criterion || 'Von Mises',
-    }));
+    })).rawResult;
     const parsedSizing = JSON.parse(rawSizing);
 
     const activeDia = parsedSizing.requiredDiameterMm || params.diameter;
 
-    const rawAnalysis = executeEngineeringTool('run_full_shaft_analysis', JSON.stringify({
+    const rawAnalysis = runOfflineTool('run_full_shaft_analysis', JSON.stringify({
       torqueNm: params.torque,
       radialForceN: params.force,
       diameterMm: activeDia,
@@ -328,7 +391,7 @@ export function processOfflineChat(
       targetSafetyFactor: requestedFoS,
       operatingTempC: params.temperature,
       criterion: params.criterion || 'Von Mises',
-    }));
+    })).rawResult;
     const parsedAnalysis = JSON.parse(rawAnalysis);
 
     const toolsUsed = ['calculate_power', 'calculate_required_shaft_diameter', 'run_full_shaft_analysis'];
@@ -338,16 +401,16 @@ export function processOfflineChat(
       `All engineering requirements have been collected and verified against deterministic solid mechanics equations.\n\n` +
       `#### 📊 Operating Loads & Boundary Specifications:\n` +
       `- **Applied Torque ($T$):** ${params.torque} N·m\n` +
-      `- **Rotational Speed ($n$):** ${params.rpm} RPM (Transmitted Power: **${parsedPower.powerKw || '75.9'} kW** / **${parsedPower.powerHp || '101.8'} HP**)\n` +
+      `- **Rotational Speed ($n$):** ${params.rpm} RPM (Transmitted Power: **${parsedPower.powerKw !== undefined ? parsedPower.powerKw : 'N/A'} kW** / **${parsedPower.powerHp !== undefined ? parsedPower.powerHp : 'N/A'} HP**)\n` +
       `- **Radial Transverse Load ($F$):** ${params.force} N (Span $L = ${params.length}\\text{ mm}$)\n` +
-      `- **Specified Material:** AISI 4140 Alloy Steel ($S_y = ${yieldStrength}\\text{ MPa}$, $E = ${elasticModulus}\\text{ GPa}$)\n` +
+      `- **Specified Material:** ${materialDisplayName} ($S_y = ${yieldStrength}\\text{ MPa}$, $E = ${elasticModulus}\\text{ GPa}$)\n` +
       `- **Target Factor of Safety ($n$):** ${requestedFoS.toFixed(1)}x\n\n` +
       `#### 📐 Deterministic Sizing Results:\n` +
       `- **Minimum Required Diameter ($d_{\\text{min}}$):** **${parsedSizing.requiredDiameterMm} mm**\n` +
       `- **Governing Sizing Constraint:** ${parsedSizing.governingConstraint === 'deflection_stiffness' ? 'Flexural Deflection Limit' : 'Combined Stress'}\n` +
-      `- **Equivalent Stress (Von Mises):** **${parsedAnalysis.equivalentStressMPa || '103.3'} MPa**\n` +
-      `- **Achieved Safety Factor:** **${parsedAnalysis.safetyFactor?.toFixed(2) || '6.34'}x** (Compliant: PASS)\n` +
-      `- **Centerline Deflection:** **${parsedAnalysis.maxDeflectionMm?.toFixed(3) || '0.167'} mm**\n\n` +
+      `- **Equivalent Stress (Von Mises):** **${parsedAnalysis.equivalentStressMPa !== undefined ? parsedAnalysis.equivalentStressMPa : 'N/A'} MPa**\n` +
+      `- **Achieved Safety Factor:** **${parsedAnalysis.safetyFactor !== undefined ? parsedAnalysis.safetyFactor.toFixed(2) : 'N/A'}x**\n` +
+      `- **Centerline Deflection:** **${parsedAnalysis.maxDeflectionMm !== undefined ? parsedAnalysis.maxDeflectionMm.toFixed(3) : 'N/A'} mm**\n\n` +
       `*Shaft geometry synthesized and validated. Ready to apply to CAD workstation or generate engineering drawing.*`;
 
     return {
@@ -422,7 +485,7 @@ export function processOfflineChat(
       `> **Human Safety Classification:** This is a **Reversible design action**. Human approval is required before updating the parametric CAD model and regenerating geometry.\n\n` +
       `Click **Approve & Apply** to apply this change to the CAD workspace, or **Reject** to keep ⌀${currentD} mm.`;
 
-    const proposedChange: ProposedEngineeringChange = {
+    const baseProposal: ProposedEngineeringChange = {
       type: 'proposed_dimension_change',
       title: 'Modify Shaft Baseline Diameter',
       description: `Proposed dimension update from ⌀${currentD} mm to ⌀${targetD} mm.`,
@@ -436,16 +499,33 @@ export function processOfflineChat(
       payload: { diameter: targetD },
     };
 
+    const persistedApproval = createPendingApprovalProposal({
+      toolName: 'update_shaft_dimensions',
+      args: { projectId, diameterMm: targetD },
+      proposedChange: baseProposal,
+      ctx: { provider: 'offline', projectId, conversationId, userId, userRole },
+    });
+
     return {
       message: {
         role: 'assistant',
         content,
       },
       toolsUsed: ['update_shaft_dimensions'],
-      toolExecutionLogs: buildToolLogs(['update_shaft_dimensions']),
+      toolExecutionLogs: [
+        {
+          tool: 'update_shaft_dimensions',
+          category: 'Shaft Design',
+          permission: 'REVERSIBLE',
+          status: 'awaiting_approval',
+          approvalRequestId: persistedApproval.approvalRequestId,
+          timestamp: new Date().toISOString(),
+          durationMs: 2,
+        },
+      ],
       operationState: 'Waiting for Approval',
-      proposedChange,
-      action: proposedChange,
+      proposedChange: persistedApproval.proposedChange,
+      action: persistedApproval.proposedChange,
       provider: 'offline',
       providerStatus: 'Waiting for Approval',
       model: 'Deterministic Physics Kernel v2.4',
@@ -458,13 +538,12 @@ export function processOfflineChat(
     /aluminum|6061|1045|4340|titanium|ti-6al/i.test(query);
 
   if (isMaterialChange) {
-    let targetMat = materials.find(m => m.id === 'al-6061-t6');
-    if (/1045/i.test(query)) targetMat = materials.find(m => m.id === 'aisi-1045');
-    else if (/4340/i.test(query)) targetMat = materials.find(m => m.id === 'aisi-4340');
-    else if (/titanium|ti-6al/i.test(query)) targetMat = materials.find(m => m.id === 'ti-6al-4v');
-    if (!targetMat) targetMat = materials[2]; // fallback 6061-T6
-
-    const currentMat = materials.find(m => m.id === (projectParams?.materialId || 'aisi-4140')) || materials[0];
+    let targetId = 'al-6061-t6';
+    if (/1045/i.test(query)) targetId = 'aisi-1045';
+    else if (/4340/i.test(query)) targetId = 'aisi-4340';
+    else if (/titanium|ti-6al/i.test(query)) targetId = 'ti-6al-4v';
+    const targetMat = resolveEngineeringMaterial(targetId) || activeMat;
+    const currentMat = activeMat;
 
     const content = `### 🔩 Proposed Reversible Material Substitution\n\n` +
       `You requested to change the shaft material from **${currentMat.name}** to **${targetMat.name}**.\n\n` +
@@ -480,7 +559,7 @@ export function processOfflineChat(
       `> **Human Safety Classification:** This is a **Reversible design action**. Human approval is required before updating project state.\n\n` +
       `Click **Approve & Apply** to update the CAD workspace, or **Reject** to maintain ${currentMat.name}.`;
 
-    const proposedChange: ProposedEngineeringChange = {
+    const baseProposal: ProposedEngineeringChange = {
       type: 'proposed_material_change',
       title: 'Substitute Shaft Material',
       description: `Replace ${currentMat.name} with ${targetMat.name}.`,
@@ -494,16 +573,34 @@ export function processOfflineChat(
       payload: { materialId: targetMat.id },
     };
 
+    const persistedApproval = createPendingApprovalProposal({
+      toolName: 'update_material_selection',
+      args: { projectId, materialId: targetMat.id },
+      proposedChange: baseProposal,
+      ctx: { provider: 'offline', projectId, conversationId, userId, userRole },
+    });
+
     return {
       message: {
         role: 'assistant',
         content,
       },
       toolsUsed: ['get_material_properties', 'update_material_selection'],
-      toolExecutionLogs: buildToolLogs(['get_material_properties', 'update_material_selection']),
+      toolExecutionLogs: [
+        ...buildToolLogs(['get_material_properties']),
+        {
+          tool: 'update_material_selection',
+          category: 'Materials',
+          permission: 'REVERSIBLE',
+          status: 'awaiting_approval',
+          approvalRequestId: persistedApproval.approvalRequestId,
+          timestamp: new Date().toISOString(),
+          durationMs: 2,
+        },
+      ],
       operationState: 'Waiting for Approval',
-      proposedChange,
-      action: proposedChange,
+      proposedChange: persistedApproval.proposedChange,
+      action: persistedApproval.proposedChange,
       provider: 'offline',
       providerStatus: 'Waiting for Approval',
       model: 'Deterministic Physics Kernel v2.4',
@@ -517,12 +614,12 @@ export function processOfflineChat(
     query.includes('start project') ||
     query.includes('initialize project')
   ) {
-    const rawProjResult = executeEngineeringTool(
+    const projOutcome = runOfflineTool(
       'create_project',
       JSON.stringify({
         name: 'Solid Drive Shaft Assembly',
         description: `Industrial shaft sized for ${params.torque} N·m @ ${params.rpm} RPM`,
-        materialId: 'aisi-4140',
+        materialId: params.materialId || 'aisi-4140',
         diameter: params.diameter,
         length: params.length,
         torque: params.torque,
@@ -532,19 +629,47 @@ export function processOfflineChat(
         criterion: params.criterion || 'Von Mises',
       })
     );
-    const parsedProj = JSON.parse(rawProjResult);
+    if (projOutcome.awaitingApproval && projOutcome.proposedChange) {
+      return {
+        message: {
+          role: 'assistant',
+          content: `### ⚠️ Approval Required: Create Project\n\n${projOutcome.proposedChange.description}\n\nClick **Approve & Apply** to authorize creating this project in SQLite.`,
+        },
+        toolsUsed: ['create_project'],
+        toolExecutionLogs: [{ tool: 'create_project', category: 'Project', permission: 'REVERSIBLE', status: 'awaiting_approval', approvalRequestId: projOutcome.approvalRequestId, timestamp: new Date().toISOString() }],
+        operationState: 'Waiting for Approval',
+        proposedChange: projOutcome.proposedChange,
+        action: projOutcome.proposedChange,
+        provider: 'offline',
+        providerStatus: 'Waiting for Approval',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
+    if (projOutcome.blocked) {
+      return {
+        message: { role: 'assistant', content: `### 🔒 Permission Denied\n\n${projOutcome.error}` },
+        toolsUsed: ['create_project'],
+        toolExecutionLogs: [{ tool: 'create_project', category: 'Project', permission: 'REVERSIBLE', status: 'rejected', timestamp: new Date().toISOString() }],
+        operationState: 'Failed',
+        provider: 'offline',
+        providerStatus: 'Permission Denied',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
+    const parsedProj = projOutcome.parsedResult;
 
-    const rawSizingResult = executeEngineeringTool(
+    const rawSizingResult = runOfflineTool(
       'calculate_required_shaft_diameter',
       JSON.stringify({
         torqueNm: params.torque,
         radialForceN: params.force,
         lengthMm: params.length,
         yieldStrengthMPa: yieldStrength,
+        elasticModulusGPa: elasticModulus,
         safetyFactor: requestedFoS,
         criterion: params.criterion || 'Von Mises'
       })
-    );
+    ).rawResult;
     const parsedSizing = JSON.parse(rawSizingResult);
     const dMin = parsedSizing.requiredDiameterMm || 32.0;
 
@@ -554,7 +679,7 @@ export function processOfflineChat(
       `- **Applied Torque:** ${params.torque} N·m\n` +
       `- **Rotational Speed:** ${params.rpm} RPM\n` +
       `- **Radial Transverse Force:** ${params.force} N (Span $L = ${params.length}\\text{ mm}$)\n` +
-      `- **Material:** AISI 4140 Alloy Steel ($S_y = ${yieldStrength}\\text{ MPa}$)\n` +
+      `- **Material:** ${materialDisplayName} ($S_y = ${yieldStrength}\\text{ MPa}$)\n` +
       `- **Target Factor of Safety:** ${requestedFoS.toFixed(1)}x\n` +
       `- **Failure Criterion:** ${params.criterion || 'Von Mises'}\n\n` +
       `#### Deterministic Physics Calculation:\n` +
@@ -591,14 +716,31 @@ export function processOfflineChat(
     query.includes('save checkpoint') ||
     query.includes('version history')
   ) {
-    const rawVerResult = executeEngineeringTool(
+    const verOutcome = runOfflineTool(
       'save_design_version',
       JSON.stringify({
+        projectId,
         label: `Design Snapshot - ${params.torque} Nm`,
         notes: `Shaft design checkpoint at ⌀${params.diameter}mm, ${params.torque} N·m torque.`
       })
     );
-    const parsedVer = JSON.parse(rawVerResult);
+    if (verOutcome.awaitingApproval && verOutcome.proposedChange) {
+      return {
+        message: {
+          role: 'assistant',
+          content: `### ⚠️ Approval Required: Save Design Snapshot\n\nSaving milestone snapshot \`Design Snapshot - ${params.torque} Nm\` requires confirmation.`,
+        },
+        toolsUsed: ['save_design_version'],
+        toolExecutionLogs: [{ tool: 'save_design_version', category: 'Project', permission: 'REVERSIBLE', status: 'awaiting_approval', approvalRequestId: verOutcome.approvalRequestId, timestamp: new Date().toISOString() }],
+        operationState: 'Waiting for Approval',
+        proposedChange: verOutcome.proposedChange,
+        action: verOutcome.proposedChange,
+        provider: 'offline',
+        providerStatus: 'Waiting for Approval',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
+    const parsedVer = verOutcome.parsedResult;
 
     const content = `### 💾 Design Version Snapshot Saved\n\n` +
       `**Version Tag:** **${parsedVer.version?.version || 'v1.1'}** ("${parsedVer.version?.label || 'Design Snapshot'}")\n` +
@@ -637,11 +779,22 @@ export function processOfflineChat(
     query.includes('create report') ||
     query.includes('compile report')
   ) {
-    const rawRepResult = executeEngineeringTool(
+    const repOutcome = runOfflineTool(
       'generate_engineering_report',
-      JSON.stringify({})
+      JSON.stringify({ projectId })
     );
-    const parsedRep = JSON.parse(rawRepResult);
+    if (repOutcome.blocked) {
+      return {
+        message: { role: 'assistant', content: `### 🔒 Permission Denied\n\n${repOutcome.error}` },
+        toolsUsed: ['generate_engineering_report'],
+        toolExecutionLogs: [{ tool: 'generate_engineering_report', category: 'Drawing & Reporting', permission: 'REVERSIBLE', status: 'rejected', timestamp: new Date().toISOString() }],
+        operationState: 'Failed',
+        provider: 'offline',
+        providerStatus: 'Permission Denied',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
+    const parsedRep = repOutcome.parsedResult;
 
     const content = `### 📋 Engineering Design Calculation Report Compiled\n\n` +
       `The comprehensive 18-section mechanical engineering calculation report for **${parsedRep.projectName || 'Active Project'}** has been compiled and is ready for inspection.\n\n` +
@@ -689,14 +842,14 @@ export function processOfflineChat(
 
   // 3. Routing: Weight reduction & Mass optimization (checked before generic FoS query)
   if (query.includes('weight') || query.includes('reduce weight') || query.includes('mass')) {
-    const rawResult = executeEngineeringTool(
+    const rawResult = runOfflineTool(
       'calculate_required_shaft_diameter',
       JSON.stringify({
         torqueNm: params.torque,
         yieldStrengthMPa: yieldStrength,
         safetyFactor: requestedFoS
       })
-    );
+    ).rawResult;
     const parsed = JSON.parse(rawResult);
     const dMin = parsed.requiredDiameterMm || 42.3;
 
@@ -741,17 +894,18 @@ export function processOfflineChat(
     !isDiaChange;
 
   if (isRequiredDiameterQuery) {
-    const rawResult = executeEngineeringTool(
+    const rawResult = runOfflineTool(
       'calculate_required_shaft_diameter',
       JSON.stringify({
         torqueNm: params.torque,
         radialForceN: params.force,
         lengthMm: params.length,
         yieldStrengthMPa: yieldStrength,
+        elasticModulusGPa: elasticModulus,
         safetyFactor: requestedFoS,
         criterion: params.criterion || 'Von Mises'
       })
-    );
+    ).rawResult;
     const parsed = JSON.parse(rawResult);
     const dMin = parsed.requiredDiameterMm || 32.0;
     const stdD = Math.max(25, Math.ceil(dMin / 5) * 5);
@@ -759,7 +913,7 @@ export function processOfflineChat(
     const content = `### 📐 Minimum Shaft Diameter Derivation (${parsed.criterion || 'Von Mises'})\n\n` +
       `1. **Applied Torque:** $T = ${params.torque}\\text{ N}\\cdot\\text{m}$\n` +
       `2. **Radial Force & Span:** $F = ${params.force}\\text{ N}$, $L = ${params.length}\\text{ mm}$ (Peak moment $M = ${(params.force * params.length / 4000).toFixed(1)}\\text{ N}\\cdot\\text{m}$)\n` +
-      `3. **Material Yield Strength:** $S_y = ${yieldStrength}\\text{ MPa}$ (AISI 4140)\n` +
+      `3. **Material Yield Strength:** $S_y = ${yieldStrength}\\text{ MPa}$ (${materialDisplayName})\n` +
       `4. **Target Factor of Safety:** $n = ${requestedFoS.toFixed(1)}$\n` +
       `5. **Minimum Required Diameter (Bounded Bisection Solver):**\n` +
       `   $$d_{\\text{min}} = **${dMin.toFixed(1)}\\text{ mm}**$$\n` +
@@ -809,6 +963,7 @@ export function processOfflineChat(
       `Under combined bending and torsion, the equivalent von Mises stress is evaluated against the material yield limit:\n\n` +
       `$$n = \\frac{S_y}{\\sigma_{\\text{vm}}}$$\n\n` +
       `#### Current Configuration State:\n` +
+      `- **Material:** ${materialDisplayName} ($S_y = ${yieldStrength}\\text{ MPa}$)\n` +
       `- **Diameter:** ⌀${params.diameter} mm\n` +
       `- **Applied Torque:** ${params.torque} N·m (Bending Moment: ${M_Nm.toFixed(1)} N·m)\n` +
       `- **Bending Stress ($\\sigma_b$):** ${sigma_b_MPa.toFixed(1)} MPa\n` +
@@ -844,30 +999,28 @@ export function processOfflineChat(
     isDiaChange ||
     /change|set|update|increase|decrease|switch/i.test(query)
   ) {
-    let updateAction: any = null;
+    let pendingParamProposal: ProposedEngineeringChange | undefined = undefined;
     const isParamChange = /change|set|update|increase|decrease|switch/i.test(query) && (
       query.includes('torque') || query.includes('diameter') || query.includes('force') ||
       query.includes('load') || query.includes('rpm') || query.includes('speed')
     );
 
     if (isParamChange) {
-      try {
-        const rawUpd = executeEngineeringTool('update_project_parameters', JSON.stringify({
-          torque: params.torque,
-          diameter: params.diameter,
-          force: params.force,
-          rpm: params.rpm,
-          length: params.length,
-          safetyFactor: params.safetyFactor
-        }));
-        const parsedUpd = JSON.parse(rawUpd);
-        if (parsedUpd.action) updateAction = parsedUpd.action;
-      } catch (err) {
-        console.warn('Auto-update params in offlineProvider caught:', err);
+      const paramOutcome = runOfflineTool('update_project_parameters', JSON.stringify({
+        projectId,
+        torque: params.torque,
+        diameter: params.diameter,
+        force: params.force,
+        rpm: params.rpm,
+        length: params.length,
+        safetyFactor: params.safetyFactor
+      }));
+      if (paramOutcome.awaitingApproval && paramOutcome.proposedChange) {
+        pendingParamProposal = paramOutcome.proposedChange;
       }
     }
 
-    const rawResult = executeEngineeringTool(
+    const rawResult = runOfflineTool(
       'run_full_shaft_analysis',
       JSON.stringify({
         torqueNm: params.torque,
@@ -882,24 +1035,40 @@ export function processOfflineChat(
         operatingTempC: params.temperature,
         criterion: 'Von Mises'
       })
-    );
+    ).rawResult;
     const parsed = JSON.parse(rawResult);
 
     const isPass = parsed.overallStatus === 'pass';
     const statusIcon = isPass ? '✅' : '⚠️';
 
     const content = `### ${statusIcon} Design Verification Analysis\n\n` +
-      `**Shaft Assembly:** ⌀${params.diameter} mm × ${params.length} mm (AISI 4140 Steel)\n` +
+      `**Shaft Assembly:** ⌀${params.diameter} mm × ${params.length} mm (${materialDisplayName})\n` +
       `**Applied Loads:** Torque = ${params.torque} N·m, Radial Force = ${params.force} N @ ${params.rpm} RPM\n\n` +
       `#### Analytical Results:\n` +
-      `- **Von Mises Equivalent Stress:** **${parsed.equivalentStressMPa !== undefined ? parsed.equivalentStressMPa.toFixed(1) : '103.3'} MPa**\n` +
+      `- **Von Mises Equivalent Stress:** **${parsed.equivalentStressMPa !== undefined ? parsed.equivalentStressMPa.toFixed(1) : 'N/A'} MPa**\n` +
       `- **Yield Strength ($S_y$):** ${yieldStrength} MPa\n` +
-      `- **Factor of Safety ($n$):** **${parsed.safetyFactor !== undefined ? parsed.safetyFactor.toFixed(2) : '6.34'}x** (Target: ${params.safetyFactor.toFixed(1)}x)\n` +
-      `- **Max Centerline Deflection:** **${parsed.maxDeflectionMm !== undefined ? parsed.maxDeflectionMm.toFixed(3) : '0.167'} mm**\n` +
-      `- **Overall Status:** **${parsed.overallStatus?.toUpperCase() || 'PASS'}**\n\n` +
-      `> **Engineering Assessment:** ${parsed.summary || 'All stresses and deflections remain well within allowable limits under standard operating conditions.'}`;
+      `- **Factor of Safety ($n$):** **${parsed.safetyFactor !== undefined ? parsed.safetyFactor.toFixed(2) : 'N/A'}x** (Target: ${params.safetyFactor.toFixed(1)}x)\n` +
+      `- **Max Centerline Deflection:** **${parsed.maxDeflectionMm !== undefined ? parsed.maxDeflectionMm.toFixed(3) : 'N/A'} mm**\n` +
+      `- **Overall Status:** **${parsed.overallStatus ? parsed.overallStatus.toUpperCase() : 'UNAVAILABLE'}**\n\n` +
+      (pendingParamProposal
+        ? `> **Approval Required:** Analytical preview ran cleanly without mutating the saved database project. Click **Approve & Apply** to persist updated parameters.\n\n`
+        : '') +
+      `> **Engineering Assessment:** ${parsed.summary || 'Unable to verify stress limits.'}`;
 
-    const toolsUsedList = isParamChange ? ['update_project_parameters', 'run_full_shaft_analysis'] : ['run_full_shaft_analysis'];
+    const toolsUsedList = pendingParamProposal ? ['update_project_parameters', 'run_full_shaft_analysis'] : ['run_full_shaft_analysis'];
+    const toolLogs: ToolExecutionLogEntry[] = [
+      ...(pendingParamProposal
+        ? [{
+            tool: 'update_project_parameters',
+            category: 'Project' as const,
+            permission: 'REVERSIBLE' as const,
+            status: 'awaiting_approval' as const,
+            approvalRequestId: pendingParamProposal.approvalRequestId,
+            timestamp: new Date().toISOString(),
+          }]
+        : []),
+      ...buildToolLogs(['run_full_shaft_analysis']),
+    ];
 
     return {
       message: {
@@ -907,8 +1076,9 @@ export function processOfflineChat(
         content
       },
       toolsUsed: toolsUsedList,
-      toolExecutionLogs: buildToolLogs(toolsUsedList),
-      operationState: 'Completed',
+      toolExecutionLogs: toolLogs,
+      operationState: pendingParamProposal ? 'Waiting for Approval' : 'Completed',
+      proposedChange: pendingParamProposal,
       engineeringResult: {
         tool: 'run_full_shaft_analysis',
         inputs: {
@@ -925,11 +1095,11 @@ export function processOfflineChat(
           operatingTempC: params.temperature
         },
         outputs: parsed,
-        action: updateAction
+        action: pendingParamProposal
       },
-      action: updateAction,
+      action: pendingParamProposal,
       provider: 'offline',
-      providerStatus: 'Engineering Calculation Completed',
+      providerStatus: pendingParamProposal ? 'Waiting for Approval' : 'Engineering Calculation Completed',
       model: 'Deterministic Physics Kernel v2.4'
     };
   }
@@ -965,7 +1135,7 @@ export function processOfflineChat(
     `**Current Active Engineering Parameters:**\n` +
     `- **Shaft Dimensions:** ⌀${params.diameter} mm × ${params.length} mm\n` +
     `- **Operating Load:** ${params.torque} N·m torque, ${params.force} N radial force @ ${params.rpm} RPM\n` +
-    `- **Material:** AISI 4140 Alloy Steel ($S_y = 655\\text{ MPa}$)\n` +
+    `- **Material:** ${materialDisplayName} ($S_y = ${yieldStrength}\\text{ MPa}$)\n` +
     `- **Target Safety Factor:** ${params.safetyFactor.toFixed(1)}x\n\n` +
     `Ask me to **check the shaft design**, **calculate required diameter**, **evaluate fatigue margins**, or **suggest material upgrades**.`;
 

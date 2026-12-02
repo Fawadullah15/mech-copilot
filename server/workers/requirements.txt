@@ -1,0 +1,3 @@
+# Pinned isolated CAD Geometry Kernel dependencies (Prompt 5)
+# Provides OpenCASCADE Technology (OCCT) bindings via OCP for exact B-rep STEP/IGES analysis.
+cadquery-ocp==8.0.1.1.0

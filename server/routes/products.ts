@@ -20,7 +20,16 @@ import {
   ProductError,
 } from '../services/productService.js';
 
+import { requireRole } from '../middleware/auth.js';
+
 export const productsRouter = Router();
+
+productsRouter.use((req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+    return next();
+  }
+  return requireRole(['owner', 'administrator', 'engineer'])(req, res, next);
+});
 
 // GET /api/products - List products with optional search and filters
 productsRouter.get('/', (req, res, next) => {

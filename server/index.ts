@@ -1,7 +1,13 @@
 import app from './app';
 import { env } from './config/env';
+import { agenticWorkflowOrchestrator } from './services/agenticWorkflowOrchestrator.js';
 
 const startServer = () => {
+  const recoveredCount = agenticWorkflowOrchestrator.recoverInterruptedWorkflows();
+  if (recoveredCount > 0) {
+    console.log(`🔁 Marked ${recoveredCount} interrupted agentic workflow(s) as recoverable (PARTIALLY_COMPLETED).`);
+  }
+
   const server = app.listen(env.PORT, () => {
     console.log(`🚀 Mech-Copilot API running at http://localhost:${env.PORT}`);
     console.log(`🌐 Allowing CORS from frontend: ${env.FRONTEND_URL}`);

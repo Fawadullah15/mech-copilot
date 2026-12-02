@@ -107,8 +107,8 @@ export class DocumentService {
    * Marks all existing documents for a project as stale when design parameters change.
    * Phase 9 Requirement: Revision & Document Consistency.
    */
-  public markProjectDocumentsStale(projectId: string): number {
-    const info = this.db.prepare(`
+  public markProjectDocumentsStale(projectId: string, database: DatabaseSync = this.db): number {
+    const info = database.prepare(`
       UPDATE engineering_documents
       SET isStale = 1, status = 'OUTDATED'
       WHERE projectId = ? AND isStale = 0

@@ -7,10 +7,17 @@ import {
   AgentOperationState,
 } from './providers/types.ts';
 import {
-  executeEngineeringTool,
   getToolMetadata,
   toolMetadataRegistry,
 } from '../tools/engineeringTools.ts';
+import {
+  clearWorkflowExecutionToken,
+  executeGuardedTool,
+  finishAgentExecution,
+  registerWorkflowExecutionToken,
+  startAgentExecution,
+  type GateRole,
+} from './toolExecutionService.js';
 import {
   getProjectById,
   updateProject,
@@ -19,6 +26,7 @@ import {
 } from './projectService.js';
 import { getVersionsByProjectId, computeParameterDelta } from './versionService.js';
 import { materials } from '../../src/data/materials.ts';
+import { resolveEngineeringMaterial } from './resourceService.js';
 import { workflowOrchestrator } from './workflowOrchestrator.ts';
 import { reportService } from './reportService.ts';
 import { documentService } from './documentService.ts';
@@ -27,6 +35,12 @@ import { pdfService } from './pdfService.ts';
 export interface AgentContext {
   projectId?: string;
   conversationId?: string;
+  userId?: string;
+  userRole?: GateRole;
+  workspaceId?: string;
+  workspaceIds?: string[];
+  workflowExecutionId?: string;
+  agentExecutionId?: string;
   parameters?: any;
 }
 
@@ -67,22 +81,37 @@ export class EngineeringAgent {
   public executeTool(toolName: string, args: any = {}): { output: any; log: ToolExecutionLogEntry } {
     const startTime = Date.now();
     const meta = getToolMetadata(toolName);
-    const rawResult = executeEngineeringTool(toolName, JSON.stringify(args), this.context);
+    const outcome = executeGuardedTool(toolName, args, {
+      provider: 'offline',
+      projectId: args?.projectId || this.context.projectId,
+      conversationId: this.context.conversationId,
+      userId: this.context.userId,
+      userRole: this.context.userRole,
+      workspaceId: this.context.workspaceId,
+      workspaceIds: this.context.workspaceIds,
+      workflowExecutionId: this.context.workflowExecutionId,
+      agentExecutionId: this.context.agentExecutionId,
+      parameters: this.context.parameters,
+    });
     const durationMs = Math.max(1, Date.now() - startTime);
 
-    let parsed: any;
-    try {
-      parsed = JSON.parse(rawResult);
-    } catch {
-      parsed = { result: rawResult };
+    const parsed = outcome.parsedResult || {};
+    if (outcome.blocked && !outcome.awaitingApproval) {
+      throw new Error(outcome.error || `Tool '${toolName}' blocked by permission gate.`);
     }
 
-    const isError = rawResult.includes('"error":');
     const log: ToolExecutionLogEntry = {
       tool: toolName,
       category: meta.category,
       permission: meta.permission,
-      status: isError ? 'failed' : 'success',
+      status: outcome.awaitingApproval
+        ? 'awaiting_approval'
+        : outcome.executed
+        ? 'success'
+        : outcome.blocked
+        ? 'rejected'
+        : 'failed',
+      approvalRequestId: outcome.approvalRequestId,
       timestamp: new Date().toISOString(),
       durationMs,
     };
@@ -96,11 +125,24 @@ export class EngineeringAgent {
   public getActiveProject() {
     let targetId = this.context.projectId;
     if (!targetId) {
-      const all = getAllProjects();
-      if (all.length > 0) targetId = all[all.length - 1].id;
+      const all = getAllProjects({
+        workspaceIds: this.context.workspaceIds,
+        userId: this.context.userId,
+      });
+      if (all.length > 0) targetId = all[0].id;
     }
     if (!targetId) return null;
     return getProjectById(targetId);
+  }
+
+  private resolveMaterialForProject(projectParams: Record<string, any> = {}, explicitMaterialId?: string): any {
+    const activeP = this.getActiveProject();
+    const matId = explicitMaterialId || activeP?.parameters?.materialId || projectParams.materialId || 'aisi-4140';
+    const mat = resolveEngineeringMaterial(matId);
+    if (!mat) {
+      throw new Error(`Material '${matId}' was not found in the certified materials catalog.`);
+    }
+    return mat;
   }
 
   /**
@@ -123,6 +165,28 @@ export class EngineeringAgent {
       ...(this.context.parameters || {}),
     };
 
+    const agentExecutionId = this.context.agentExecutionId || startAgentExecution({
+      conversationId: this.context.conversationId,
+      projectId: activeProj?.id || this.context.projectId,
+      userId: this.context.userId,
+      operationName: `agent:${userPrompt.slice(0, 60)}`,
+    });
+    this.context.agentExecutionId = agentExecutionId;
+
+    // Provision workflow execution ID: persist in engineering_workflows when project exists,
+    // otherwise issue an isolated workflow token until create_project initializes the DB record.
+    let ownedWorkflowToken: string | null = null;
+    if (!this.context.workflowExecutionId) {
+      if (activeProj?.id && getProjectById(activeProj.id)) {
+        const wfRecord = workflowOrchestrator.createWorkflow(activeProj.id, userPrompt, []);
+        this.context.workflowExecutionId = wfRecord.id;
+      } else {
+        ownedWorkflowToken = `wf-exec-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        registerWorkflowExecutionToken(ownedWorkflowToken);
+        this.context.workflowExecutionId = ownedWorkflowToken;
+      }
+    }
+
     const toolsUsed: string[] = [];
     const toolLogs: ToolExecutionLogEntry[] = [];
     const actions: any[] = [];
@@ -130,10 +194,63 @@ export class EngineeringAgent {
     const callTool = (name: string, args: any) => {
       if (!toolsUsed.includes(name)) toolsUsed.push(name);
       const { output, log } = this.executeTool(name, args);
+      if (name === 'create_project' && output?.projectId && !this.context.projectId) {
+        this.context.projectId = output.projectId;
+      }
       toolLogs.push(log);
       if (output?.action) actions.push(output.action);
       return output;
     };
+
+    try {
+      const outcome = this.runWorkflowScenarios(
+        userPrompt,
+        query,
+        activeProj,
+        currentParams,
+        toolsUsed,
+        toolLogs,
+        actions,
+        callTool
+      );
+      finishAgentExecution(
+        agentExecutionId,
+        outcome.operationState === 'Failed' ? 'failed' : 'completed',
+        outcome.providerStatus || 'Workflow executed'
+      );
+      return outcome;
+    } catch (err: any) {
+      const msg = err?.message || String(err);
+      finishAgentExecution(agentExecutionId, 'failed', msg);
+      return {
+        message: {
+          role: 'assistant',
+          content: `### 🔒 Workflow Execution Blocked\n\n${msg}`,
+        },
+        toolsUsed,
+        toolExecutionLogs: toolLogs,
+        operationState: 'Failed',
+        provider: 'offline',
+        providerStatus: 'Permission Denied',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    } finally {
+      if (ownedWorkflowToken) {
+        clearWorkflowExecutionToken(ownedWorkflowToken);
+      }
+    }
+  }
+
+  private runWorkflowScenarios(
+    userPrompt: string,
+    query: string,
+    activeProj: any,
+    currentParams: Record<string, any>,
+    toolsUsed: string[],
+    toolLogs: ToolExecutionLogEntry[],
+    actions: any[],
+    callTool: (name: string, args: any) => any
+  ): LLMProviderResult {
 
     // ------------------------------------------------------------------------
     // SCENARIO 8: Failure Recovery (Invalid inputs detection)
@@ -332,6 +449,503 @@ export class EngineeringAgent {
     }
 
     // ========================================================================
+    // PROMPT 13: Project Lifecycle & Persistent Context Copilot Tools
+    // ========================================================================
+
+    // P13-A: Create named project (e.g. "Create a new project named Industrial Gearbox Design.")
+    const namedProjMatch = userPrompt.match(/(?:create|start|initialize)\s+(?:a\s+)?(?:new\s+)?project\s+(?:named|called|titled)\s+["']?([^"'\n.?!]+)["']?/i);
+    if (namedProjMatch) {
+      const targetName = namedProjMatch[1].trim();
+      const existingList = callTool('list_projects', { search: targetName, limit: 10 });
+      const exactMatch = (existingList.projects || []).find(
+        (p: any) => String(p.name || '').trim().toLowerCase() === targetName.toLowerCase()
+      );
+      if (exactMatch) {
+        const fetched = callTool('get_project', { projectId: exactMatch.id });
+        const openAction = { type: 'project_opened', projectId: exactMatch.id, project: fetched.project };
+        actions.push(openAction);
+        return {
+          message: {
+            role: 'assistant',
+            content:
+              `### 📁 Existing Project Found & Opened\n\n` +
+              `Checked workspace database (` +
+              `${existingList.total} matching project(s)) before creating a duplicate:\n\n` +
+              `- **[DATABASE_RECORD] Project Name:** ${fetched.project.name}\n` +
+              `- **[DATABASE_RECORD] Project ID:** \`${fetched.project.id}\` (\`${fetched.project.projectCode}\`)\n` +
+              `- **[DATABASE_RECORD] Status / Version:** ${fetched.project.status} · ${fetched.project.currentVersion}\n` +
+              `- **[DATABASE_RECORD] Components:** ${fetched.componentsCount ?? 0} tracked\n\n` +
+              `Continuing conversation in the active context of **${fetched.project.name}**.`,
+          },
+          toolsUsed,
+          toolExecutionLogs: toolLogs,
+          operationState: 'Completed',
+          action: openAction,
+          actions,
+          engineeringResult: { tool: 'get_project', inputs: { projectId: exactMatch.id }, outputs: fetched, action: openAction },
+          provider: 'offline',
+          providerStatus: 'Project Opened in Workspace',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+
+      const inferredCategory = query.includes('gear')
+        ? 'Gearbox Design'
+        : query.includes('bracket') || query.includes('fixture')
+        ? 'Structural Assembly'
+        : 'Shaft Design';
+      const created = callTool('create_project', {
+        name: targetName,
+        description: `Engineering project created via AI Copilot (${inferredCategory})`,
+        type: inferredCategory,
+        engineeringCategory: inferredCategory,
+        reuseExisting: false,
+      });
+      if (!created.success || !created.projectId) {
+        return {
+          message: { role: 'assistant', content: `### ❌ Project Creation Failed\n\n${created.error || 'Unable to create project.'}` },
+          toolsUsed,
+          toolExecutionLogs: toolLogs,
+          operationState: 'Failed',
+          provider: 'offline',
+          providerStatus: 'Project Creation Failed',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+      const verified = callTool('get_project', { projectId: created.projectId });
+      return {
+        message: {
+          role: 'assistant',
+          content:
+            `### ✅ Project Created & Opened in Workspace\n\n` +
+            `- **[DATABASE_RECORD] Project Name:** ${verified.project.name}\n` +
+            `- **[DATABASE_RECORD] Project ID:** \`${verified.project.id}\` (\`${verified.project.projectCode}\`)\n` +
+            `- **[DATABASE_RECORD] Status:** ${verified.project.status} · Revision ${verified.project.currentVersion}\n` +
+            `- **[DATABASE_RECORD] Components Initialized:** ${verified.componentsCount ?? 0}\n\n` +
+            `*Verified saved in SQLite and now active for engineering analysis, file uploads, and revisions.*`,
+        },
+        toolsUsed,
+        toolExecutionLogs: toolLogs,
+        operationState: 'Completed',
+        action: created.action,
+        actions,
+        engineeringResult: { tool: 'create_project', inputs: { name: targetName }, outputs: verified, action: created.action },
+        provider: 'offline',
+        providerStatus: 'Project Created & Opened',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
+
+    // P13-B: Rename / Update project metadata
+    const renameMatch = userPrompt.match(/\brename\s+(?:the\s+|this\s+)?project\s+(?:to|as)\s+["']?([^"'\n.?!]+)["']?/i);
+    const descUpdateMatch = userPrompt.match(/(?:update|set|change)\s+(?:the\s+|this\s+)?project\s+(?:description|purpose)\s+(?:to|as)\s+["']?([^"'\n]+)["']?/i);
+    if (renameMatch || descUpdateMatch) {
+      const targetProj = activeProj || this.getActiveProject();
+      if (!targetProj) {
+        return {
+          message: { role: 'assistant', content: `### ⚠️ No Active Project Selected\n\nOpen or specify a project ID before updating project metadata.` },
+          toolsUsed,
+          toolExecutionLogs: toolLogs,
+          operationState: 'Waiting for Information',
+          provider: 'offline',
+          providerStatus: 'Missing Project Context',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+      const updatePayload: any = { projectId: targetProj.id };
+      if (renameMatch) updatePayload.name = renameMatch[1].trim();
+      if (descUpdateMatch) updatePayload.description = descUpdateMatch[1].trim();
+      const updated = callTool('update_project', updatePayload);
+      return {
+        message: {
+          role: 'assistant',
+          content:
+            `### ✅ Project Metadata Updated\n\n` +
+            `- **[DATABASE_RECORD] Project ID:** \`${updated.projectId}\`\n` +
+            `- **[DATABASE_RECORD] Name:** ${updated.project?.name}\n` +
+            `- **[DATABASE_RECORD] Description:** ${updated.project?.description || '—'}\n` +
+            `- **[DATABASE_RECORD] Optimistic Version:** v${updated.project?.optimisticVersion ?? 1}`,
+        },
+        toolsUsed,
+        toolExecutionLogs: toolLogs,
+        operationState: 'Completed',
+        action: updated.action,
+        actions,
+        engineeringResult: { tool: 'update_project', inputs: updatePayload, outputs: updated, action: updated.action },
+        provider: 'offline',
+        providerStatus: 'Project Updated',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
+
+    // P13-C: Duplicate project
+    const dupMatch = userPrompt.match(/\bduplicate\s+(?:the\s+|this\s+)?project(?:\s+(?:as|to|named)\s+["']?([^"'\n.?!]+)["']?)?/i);
+    if (dupMatch) {
+      const targetProj = activeProj || this.getActiveProject();
+      if (!targetProj) {
+        return {
+          message: { role: 'assistant', content: `### ⚠️ No Project Specified\n\nOpen or select a project to duplicate.` },
+          toolsUsed,
+          toolExecutionLogs: toolLogs,
+          operationState: 'Waiting for Information',
+          provider: 'offline',
+          providerStatus: 'Missing Project Context',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+      const res = callTool('duplicate_project', {
+        projectId: targetProj.id,
+        newName: dupMatch[1]?.trim(),
+      });
+      return {
+        message: {
+          role: 'assistant',
+          content:
+            `### ✅ Project Duplicated Safely\n\n` +
+            `- **[DATABASE_RECORD] Source Project:** ${targetProj.name} (\`${targetProj.id}\`)\n` +
+            `- **[DATABASE_RECORD] New Project Name:** ${res.project?.name}\n` +
+            `- **[DATABASE_RECORD] New Project ID:** \`${res.projectId}\` (Status: ${res.project?.status}, Components copied: ${res.project?.componentCount ?? 0})`,
+        },
+        toolsUsed,
+        toolExecutionLogs: toolLogs,
+        operationState: 'Completed',
+        action: res.action,
+        actions,
+        engineeringResult: { tool: 'duplicate_project', inputs: { projectId: targetProj.id }, outputs: res, action: res.action },
+        provider: 'offline',
+        providerStatus: 'Project Duplicated',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
+
+    // P13-D: Archive or Restore project
+    if (/\barchive\s+(?:the\s+|this\s+)?project\b/i.test(query)) {
+      const targetProj = activeProj || this.getActiveProject();
+      if (!targetProj) {
+        return {
+          message: { role: 'assistant', content: `### ⚠️ No Project Specified\n\nSpecify or open a project to archive.` },
+          toolsUsed,
+          toolExecutionLogs: toolLogs,
+          operationState: 'Waiting for Information',
+          provider: 'offline',
+          providerStatus: 'Missing Project Context',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+      const res = callTool('archive_project', { projectId: targetProj.id });
+      return {
+        message: {
+          role: 'assistant',
+          content:
+            `### 📦 Project Archived Safely\n\n` +
+            `Project **${res.project?.name}** (\`${res.projectId}\`) status is now **${res.project?.status}**. All uploaded files, revisions, analyses, and reports remain preserved.`,
+        },
+        toolsUsed,
+        toolExecutionLogs: toolLogs,
+        operationState: 'Completed',
+        action: res.action,
+        actions,
+        engineeringResult: { tool: 'archive_project', inputs: { projectId: targetProj.id }, outputs: res, action: res.action },
+        provider: 'offline',
+        providerStatus: 'Project Archived',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
+
+    if (/\brestore\s+(?:the\s+|this\s+)?project\b/i.test(query)) {
+      const idMatch = userPrompt.match(/\b(proj-[a-zA-Z0-9_-]+)\b/i);
+      const targetId = idMatch?.[1] || activeProj?.id || this.context.projectId;
+      if (!targetId) {
+        return {
+          message: { role: 'assistant', content: `### ⚠️ Project ID Required\n\nProvide the project ID to restore (e.g. \`proj-...\`).` },
+          toolsUsed,
+          toolExecutionLogs: toolLogs,
+          operationState: 'Waiting for Information',
+          provider: 'offline',
+          providerStatus: 'Missing Project ID',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+      const res = callTool('restore_project', { projectId: targetId });
+      return {
+        message: {
+          role: 'assistant',
+          content:
+            `### ♻️ Project Restored\n\n` +
+            `Project **${res.project?.name}** (\`${res.projectId}\`) is now **${res.project?.status}**.`,
+        },
+        toolsUsed,
+        toolExecutionLogs: toolLogs,
+        operationState: 'Completed',
+        action: res.action,
+        actions,
+        engineeringResult: { tool: 'restore_project', inputs: { projectId: targetId }, outputs: res, action: res.action },
+        provider: 'offline',
+        providerStatus: 'Project Restored',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
+
+    // P13-E: List projects / components / component details / project history / files / reports / retrieve & analyze active project
+    if (/\b(?:list|show)\s+(?:all\s+)?projects\b/i.test(query)) {
+      const res = callTool('list_projects', { limit: 20 });
+      const lines = (res.projects || []).map(
+        (p: any) => `- **${p.name}** (\`${p.id}\`, \`${p.projectCode}\`) · Status: **${p.status}** · Components: ${p.componentCount ?? 0} · Files: ${p.fileCount ?? 0}`
+      );
+      return {
+        message: {
+          role: 'assistant',
+          content: `### 📚 Workspace Projects (${res.total})\n\n${lines.length ? lines.join('\n') : 'No projects found in your workspace.'}`,
+        },
+        toolsUsed,
+        toolExecutionLogs: toolLogs,
+        operationState: 'Completed',
+        engineeringResult: { tool: 'list_projects', inputs: {}, outputs: res },
+        provider: 'offline',
+        providerStatus: 'Projects Retrieved',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
+
+    if (/\b(?:list|show|get)\s+(?:the\s+)?(?:project\s+)?components\b/i.test(query)) {
+      const targetProj = activeProj || this.getActiveProject();
+      if (!targetProj) {
+        return {
+          message: { role: 'assistant', content: `### ⚠️ No Active Project\n\nSelect or specify a project to list components.` },
+          toolsUsed,
+          toolExecutionLogs: toolLogs,
+          operationState: 'Waiting for Information',
+          provider: 'offline',
+          providerStatus: 'Missing Project Context',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+      const res = callTool('list_project_components', { projectId: targetProj.id });
+      const lines = (res.components || []).map(
+        (c: any) => `- **${c.componentName}** (\`${c.id}\`, type=${c.componentType}, rev=${c.activeRevision}, material=${c.materialId || 'unset'})`
+      );
+      return {
+        message: {
+          role: 'assistant',
+          content: `### 🧩 Project Components for ${targetProj.name} (${res.count})\n\n${lines.join('\n') || 'No components registered yet.'}`,
+        },
+        toolsUsed,
+        toolExecutionLogs: toolLogs,
+        operationState: 'Completed',
+        engineeringResult: { tool: 'list_project_components', inputs: { projectId: targetProj.id }, outputs: res },
+        provider: 'offline',
+        providerStatus: 'Components Retrieved',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
+
+    const compDetMatch = userPrompt.match(/\b(?:get|show|inspect)\s+component\s+details(?:\s+for\s+["']?([^"'\n.?!]+)["']?)?/i);
+    if (compDetMatch) {
+      const targetProj = activeProj || this.getActiveProject();
+      if (!targetProj) {
+        return {
+          message: { role: 'assistant', content: `### ⚠️ No Active Project\n\nSelect a project first.` },
+          toolsUsed,
+          toolExecutionLogs: toolLogs,
+          operationState: 'Waiting for Information',
+          provider: 'offline',
+          providerStatus: 'Missing Project Context',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+      const compRes = callTool('get_component_details', {
+        projectId: targetProj.id,
+        componentName: compDetMatch[1]?.trim(),
+      });
+      if (!compRes.success) {
+        return {
+          message: { role: 'assistant', content: `### ⚠️ Component Lookup Failed\n\n${compRes.error}` },
+          toolsUsed,
+          toolExecutionLogs: toolLogs,
+          operationState: 'Failed',
+          provider: 'offline',
+          providerStatus: 'Component Not Found',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+      return {
+        message: {
+          role: 'assistant',
+          content:
+            `### 🔍 Component Details: ${compRes.component.componentName}\n\n` +
+            `- **[DATABASE_RECORD] Component ID:** \`${compRes.component.id}\` (\`${compRes.component.componentCode || ''}\`)\n` +
+            `- **[DATABASE_RECORD] Type & Active Revision:** ${compRes.component.componentType} · **${compRes.component.activeRevision}**\n` +
+            `- **[DATABASE_RECORD] Material:** ${compRes.component.materialId || 'Not set'}\n` +
+            `- **[DATABASE_RECORD] Revision History:** ${compRes.revisions.map((r: any) => `${r.revisionCode} (${r.revisionStatus})`).join(', ')}\n` +
+            `- **[DATABASE_RECORD] Linked Files:** ${compRes.files.length} · **Analysis Runs:** ${compRes.analysisRuns.length}`,
+        },
+        toolsUsed,
+        toolExecutionLogs: toolLogs,
+        operationState: 'Completed',
+        engineeringResult: { tool: 'get_component_details', inputs: { projectId: targetProj.id }, outputs: compRes },
+        provider: 'offline',
+        providerStatus: 'Component Details Retrieved',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
+
+    if (/\b(?:retrieve|get|show)\s+(?:the\s+)?project\s+history\b/i.test(query)) {
+      const targetProj = activeProj || this.getActiveProject();
+      if (!targetProj) {
+        return {
+          message: { role: 'assistant', content: `### ⚠️ No Active Project\n\nSelect or create a project first.` },
+          toolsUsed,
+          toolExecutionLogs: toolLogs,
+          operationState: 'Waiting for Information',
+          provider: 'offline',
+          providerStatus: 'Missing Project Context',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+      const hist = callTool('retrieve_project_history', { projectId: targetProj.id });
+      const sc = hist.summaryCounts || {};
+      return {
+        message: {
+          role: 'assistant',
+          content:
+            `### 📜 Complete Project History: ${hist.project.name} (\`${hist.projectId}\`)\n\n` +
+            `- **[DATABASE_RECORD] Components:** ${sc.components ?? 0} (${sc.componentRevisions ?? 0} revisions)\n` +
+            `- **[DATABASE_RECORD] Design Versions:** ${sc.designVersions ?? 0}\n` +
+            `- **[DATABASE_RECORD] Uploaded Files:** ${sc.files ?? 0}\n` +
+            `- **[CALCULATED_RESULT] Historical Analyses:** ${sc.analysisRuns ?? 0}\n` +
+            `- **[DATABASE_RECORD] DFM / CAM / Plans / Simulations:** ${sc.dfmInspections ?? 0} DFM · ${sc.camInspections ?? 0} CAM · ${sc.processPlans ?? 0} Plans · ${sc.simulations ?? 0} Sims\n` +
+            `- **[DATABASE_RECORD] Saved Reports:** ${sc.reports ?? 0} · **Audit Events:** ${sc.auditLogs ?? 0}`,
+        },
+        toolsUsed,
+        toolExecutionLogs: toolLogs,
+        operationState: 'Completed',
+        engineeringResult: { tool: 'retrieve_project_history', inputs: { projectId: targetProj.id }, outputs: hist },
+        provider: 'offline',
+        providerStatus: 'Project History Retrieved',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
+
+    if (/\b(?:list|show|get)\s+(?:the\s+)?project\s+files\b/i.test(query)) {
+      const targetProj = activeProj || this.getActiveProject();
+      if (!targetProj) {
+        return {
+          message: { role: 'assistant', content: `### ⚠️ No Active Project\n\nSelect a project to list files.` },
+          toolsUsed,
+          toolExecutionLogs: toolLogs,
+          operationState: 'Waiting for Information',
+          provider: 'offline',
+          providerStatus: 'Missing Project Context',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+      const res = callTool('list_project_files', { projectId: targetProj.id });
+      const lines = (res.files || []).map(
+        (f: any) => `- **${f.originalFilename}** (\`${f.formatCode || f.fileType}\`, status=${f.processingStatus}, sha256=\`${String(f.checksum).slice(0, 12)}\`)`
+      );
+      return {
+        message: {
+          role: 'assistant',
+          content: `### 🗂️ Uploaded Files for ${targetProj.name} (${res.count})\n\n${lines.join('\n') || 'No engineering files uploaded to this project yet.'}`,
+        },
+        toolsUsed,
+        toolExecutionLogs: toolLogs,
+        operationState: 'Completed',
+        engineeringResult: { tool: 'list_project_files', inputs: { projectId: targetProj.id }, outputs: res },
+        provider: 'offline',
+        providerStatus: 'Files Retrieved',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
+
+    if (/\b(?:retrieve|get|list|show)\s+(?:the\s+)?project\s+reports\b/i.test(query)) {
+      const targetProj = activeProj || this.getActiveProject();
+      if (!targetProj) {
+        return {
+          message: { role: 'assistant', content: `### ⚠️ No Active Project\n\nSelect a project to retrieve reports.` },
+          toolsUsed,
+          toolExecutionLogs: toolLogs,
+          operationState: 'Waiting for Information',
+          provider: 'offline',
+          providerStatus: 'Missing Project Context',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+      const res = callTool('retrieve_project_reports', { projectId: targetProj.id });
+      const lines = (res.reports || []).map(
+        (r: any) => `- **${r.reportNumber}**: ${r.reportName} (v${r.version}, ${r.generationStatus})`
+      );
+      return {
+        message: {
+          role: 'assistant',
+          content: `### 📄 Certified Reports for ${targetProj.name} (${res.count})\n\n${lines.join('\n') || 'No persisted reports saved for this project yet.'}`,
+        },
+        toolsUsed,
+        toolExecutionLogs: toolLogs,
+        operationState: 'Completed',
+        engineeringResult: { tool: 'retrieve_project_reports', inputs: { projectId: targetProj.id }, outputs: res },
+        provider: 'offline',
+        providerStatus: 'Reports Retrieved',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
+
+    if (/\b(?:retrieve|inspect|analyze|summarize)\s+(?:and\s+analyze\s+)?(?:the\s+|this\s+)?(?:active\s+)?project\b/i.test(query)) {
+      const targetProj = activeProj || this.getActiveProject();
+      if (!targetProj) {
+        return {
+          message: { role: 'assistant', content: `### ⚠️ Missing Project Context\n\nNo active project is currently selected. Create or open a project first.` },
+          toolsUsed,
+          toolExecutionLogs: toolLogs,
+          operationState: 'Waiting for Information',
+          provider: 'offline',
+          providerStatus: 'Missing Project Context',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+      const projRes = callTool('get_project', { projectId: targetProj.id });
+      const histRes = callTool('retrieve_project_history', { projectId: targetProj.id });
+      const filesRes = callTool('list_project_files', { projectId: targetProj.id });
+      const mat = this.resolveMaterialForProject(targetProj.parameters || {});
+      const analysisRes = callTool('run_complete_shaft_analysis', {
+        projectId: targetProj.id,
+        diameterMm: Number(targetProj.parameters?.diameter) || 45,
+        lengthMm: Number(targetProj.parameters?.length) || 320,
+        torqueNm: Number(targetProj.parameters?.torque) || 500,
+        radialForceN: Number(targetProj.parameters?.force) || 2500,
+        rpm: Number(targetProj.parameters?.rpm) || 1450,
+        yieldStrengthMPa: mat.yieldStrength,
+        tensileStrengthMPa: mat.tensileStrength,
+        elasticModulusGPa: mat.elasticModulus,
+        targetSafetyFactor: Number(targetProj.parameters?.safetyFactor) || 2.0,
+      });
+
+      return {
+        message: {
+          role: 'assistant',
+          content:
+            `### 🔬 Project Context & Deterministic Analysis: ${projRes.project.name}\n\n` +
+            `- **[DATABASE_RECORD] Project ID:** \`${projRes.project.id}\` (\`${projRes.project.projectCode}\`, Status: ${projRes.project.status}, Rev: ${projRes.project.currentVersion})\n` +
+            `- **[DATABASE_RECORD] Components:** ${projRes.componentsCount ?? 0} · **Files:** ${filesRes.count ?? 0} · **Saved Reports:** ${histRes.summaryCounts?.reports ?? 0}\n` +
+            `- **[DATABASE_RECORD] Material:** ${mat.name} ($S_y = ${mat.yieldStrength}\\text{ MPa}$)\n` +
+            `- **[CALCULATED_RESULT] Factor of Safety:** **${Number(analysisRes.safetyFactor ?? analysisRes.actualFactorOfSafety ?? 0).toFixed(2)}×** · **Equivalent Stress:** ${Number(analysisRes.equivalentStressMPa ?? 0).toFixed(1)} MPa · **Status:** **${String(analysisRes.overallStatus || 'PASS').toUpperCase()}**\n\n` +
+            `${filesRes.count === 0 ? '*[UNVERIFIED_ASSUMPTION]: No uploaded STEP CAD files yet; structural metrics reflect parametric project dimensions.*' : `*[DATABASE_RECORD]: ${filesRes.count} uploaded file(s) linked to project.*`}`,
+        },
+        toolsUsed,
+        toolExecutionLogs: toolLogs,
+        operationState: 'Completed',
+        engineeringResult: {
+          tool: 'run_complete_shaft_analysis',
+          inputs: targetProj.parameters,
+          outputs: analysisRes,
+        },
+        provider: 'offline',
+        providerStatus: 'Project Analyzed',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
+
+    // ========================================================================
     // PROMPT 08 - TEST F & PROMPT 09 - TEST 2: Design Revision
     // "Increase the shaft diameter to 50 mm and update everything."
     // ========================================================================
@@ -348,7 +962,8 @@ export class EngineeringAgent {
       const T = activeP?.parameters?.torque || currentParams.torque || 500;
       const F = activeP?.parameters?.force || currentParams.force || 2500;
       const rpm = activeP?.parameters?.rpm || currentParams.rpm || 1450;
-      const Sy = 655;
+      const activeMat = this.resolveMaterialForProject(currentParams);
+      const Sy = activeMat.yieldStrength;
 
       // 1. Mark existing documents as stale (Phase 9 requirement)
       documentService.markProjectDocumentsStale(projId);
@@ -366,6 +981,8 @@ export class EngineeringAgent {
         radialForceN: F,
         rpm,
         yieldStrengthMPa: Sy,
+        tensileStrengthMPa: activeMat.tensileStrength,
+        elasticModulusGPa: activeMat.elasticModulus,
       });
 
       // 4. Regenerate drawing
@@ -425,7 +1042,8 @@ export class EngineeringAgent {
       const F = activeP?.parameters?.force || currentParams.force || 12000;
       const rpm = activeP?.parameters?.rpm || currentParams.rpm || 1450;
       const targetFos = activeP?.parameters?.safetyFactor || currentParams.safetyFactor || 2.0;
-      const Sy = 655;
+      const activeMat = this.resolveMaterialForProject(currentParams);
+      const Sy = activeMat.yieldStrength;
 
       // 1. Initial analysis
       const initialAnalysis = callTool('run_complete_shaft_analysis', {
@@ -436,6 +1054,8 @@ export class EngineeringAgent {
         radialForceN: F,
         rpm,
         yieldStrengthMPa: Sy,
+        tensileStrengthMPa: activeMat.tensileStrength,
+        elasticModulusGPa: activeMat.elasticModulus,
         targetSafetyFactor: targetFos,
       });
 
@@ -445,6 +1065,7 @@ export class EngineeringAgent {
         radialForceN: F,
         lengthMm: L,
         yieldStrengthMPa: Sy,
+        elasticModulusGPa: activeMat.elasticModulus,
         safetyFactor: targetFos,
         criterion: 'Von Mises',
       });
@@ -465,6 +1086,8 @@ export class EngineeringAgent {
         radialForceN: F,
         rpm,
         yieldStrengthMPa: Sy,
+        tensileStrengthMPa: activeMat.tensileStrength,
+        elasticModulusGPa: activeMat.elasticModulus,
         targetSafetyFactor: targetFos,
       });
 
@@ -709,7 +1332,13 @@ export class EngineeringAgent {
 
       // 3. Select material
       const matRes = callTool('select_material', { projectId: createdProjId, materialId: 'aisi-4140' });
-      const mat = matRes.assignedMaterial || { yieldStrengthMPa: 655, tensileStrengthMPa: 1020, elasticModulusGPa: 205 };
+      const catalog4140 = resolveEngineeringMaterial('aisi-4140');
+      const mat = matRes.assignedMaterial || {
+        yieldStrengthMPa: catalog4140.yieldStrength,
+        tensileStrengthMPa: catalog4140.tensileStrength,
+        elasticModulusGPa: catalog4140.elasticModulus,
+        name: catalog4140.name,
+      };
 
       // 4. Calculate required diameter
       const sizingRes = callTool('calculate_required_diameter', {
@@ -1006,7 +1635,14 @@ export class EngineeringAgent {
       const searchRes = callTool('search_materials', { query: '4140' });
       const detailsRes = callTool('get_material_details', { materialId: 'aisi-4140' });
       const selectRes = callTool('select_material', { materialId: 'aisi-4140' });
-      const mat = detailsRes.material || { yieldStrengthMPa: 655, tensileStrengthMPa: 1020, elasticModulusGPa: 205, densityKgM3: 7850 };
+      const catalog4140 = resolveEngineeringMaterial('aisi-4140');
+      const mat = detailsRes.material || {
+        yieldStrengthMPa: catalog4140.yieldStrength,
+        tensileStrengthMPa: catalog4140.tensileStrength,
+        elasticModulusGPa: catalog4140.elasticModulus,
+        densityKgM3: catalog4140.density,
+        specification: catalog4140.specification,
+      };
 
       return {
         message: {
@@ -1088,7 +1724,8 @@ export class EngineeringAgent {
       const T = currentParams.torque || 500;
       const F = currentParams.force || 12000;
       const rpm = currentParams.rpm || 1450;
-      const Sy = 655;
+      const activeMat = this.resolveMaterialForProject(currentParams);
+      const Sy = activeMat.yieldStrength;
 
       const analysisRes = callTool('run_complete_shaft_analysis', {
         diameterMm: d,
@@ -1097,6 +1734,8 @@ export class EngineeringAgent {
         radialForceN: F,
         rpm,
         yieldStrengthMPa: Sy,
+        tensileStrengthMPa: activeMat.tensileStrength,
+        elasticModulusGPa: activeMat.elasticModulus,
       });
 
       const valRes = callTool('validate_design_results', {
@@ -1147,7 +1786,8 @@ export class EngineeringAgent {
       const L = currentParams.length || 320;
       const T = currentParams.torque || 500;
       const F = currentParams.force || 12000;
-      const Sy = 655;
+      const activeMat = this.resolveMaterialForProject(currentParams);
+      const Sy = activeMat.yieldStrength;
 
       const setDiaRes = callTool('set_shaft_diameter', { diameterMm: newD });
       callTool('regenerate_model', { diameterMm: newD, lengthMm: L });
@@ -1157,6 +1797,8 @@ export class EngineeringAgent {
         torqueNm: T,
         radialForceN: F,
         yieldStrengthMPa: Sy,
+        tensileStrengthMPa: activeMat.tensileStrength,
+        elasticModulusGPa: activeMat.elasticModulus,
       });
 
       const prevTau = (16 * T * 1000) / (Math.PI * Math.pow(prevD, 3));
@@ -1201,7 +1843,8 @@ export class EngineeringAgent {
       const d = activeP?.parameters?.diameter || currentParams.diameter || 45;
       const T = activeP?.parameters?.torque || currentParams.torque || 500;
       const F = activeP?.parameters?.force || currentParams.force || 2500;
-      const Sy = 655;
+      const activeMat = this.resolveMaterialForProject(currentParams);
+      const Sy = activeMat.yieldStrength;
 
       callTool('set_shaft_length', { projectId: projId, lengthMm: newL });
       callTool('regenerate_model', { projectId: projId, diameterMm: d, lengthMm: newL });
@@ -1212,6 +1855,8 @@ export class EngineeringAgent {
         torqueNm: T,
         radialForceN: F,
         yieldStrengthMPa: Sy,
+        tensileStrengthMPa: activeMat.tensileStrength,
+        elasticModulusGPa: activeMat.elasticModulus,
       });
 
       return {
@@ -1276,7 +1921,8 @@ export class EngineeringAgent {
       const T = activeP?.parameters?.torque || currentParams.torque || 500;
       const F = activeP?.parameters?.force || currentParams.force || 2500;
       const rpm = activeP?.parameters?.rpm || currentParams.rpm || 1450;
-      const Sy = 655;
+      const activeMat = this.resolveMaterialForProject(currentParams);
+      const Sy = activeMat.yieldStrength;
 
       const analysisRes = callTool('run_complete_shaft_analysis', {
         projectId: projId,
@@ -1286,6 +1932,8 @@ export class EngineeringAgent {
         radialForceN: F,
         rpm,
         yieldStrengthMPa: Sy,
+        tensileStrengthMPa: activeMat.tensileStrength,
+        elasticModulusGPa: activeMat.elasticModulus,
       });
 
       return {
@@ -1319,7 +1967,8 @@ export class EngineeringAgent {
       const L = activeP?.parameters?.length || currentParams.length || 320;
       const T = activeP?.parameters?.torque || currentParams.torque || 500;
       const F = activeP?.parameters?.force || currentParams.force || 2500;
-      const Sy = 655;
+      const activeMat = this.resolveMaterialForProject(currentParams);
+      const Sy = activeMat.yieldStrength;
 
       callTool('set_shaft_diameter', { projectId: projId, diameterMm: newD });
       callTool('regenerate_model', { projectId: projId, diameterMm: newD, lengthMm: L });
@@ -1330,6 +1979,8 @@ export class EngineeringAgent {
         torqueNm: T,
         radialForceN: F,
         yieldStrengthMPa: Sy,
+        tensileStrengthMPa: activeMat.tensileStrength,
+        elasticModulusGPa: activeMat.elasticModulus,
       });
 
       return {
@@ -1446,6 +2097,7 @@ export class EngineeringAgent {
       const hasDrawing = docs.some((d) => d.documentType.startsWith('DRAWING') && !d.isStale);
       const hasReport = docs.some((d) => d.documentType.startsWith('REPORT') && !d.isStale);
 
+      const activeMat = this.resolveMaterialForProject(currentParams);
       return {
         message: {
           role: 'assistant',
@@ -1454,7 +2106,7 @@ export class EngineeringAgent {
             `| Engineering Deliverable | Status | Detail |\n` +
             `| :--- | :--- | :--- |\n` +
             `| **Operating Requirements** | ✅ Complete | Torque: ${currentParams.torque} N·m, Speed: ${currentParams.rpm} RPM, Load: ${currentParams.force} N |\n` +
-            `| **Material Specification** | ✅ Complete | ${currentParams.materialId || 'AISI 4140'} ($S_y = 655\\text{ MPa}$) |\n` +
+            `| **Material Specification** | ✅ Complete | ${activeMat.name} ($S_y = ${activeMat.yieldStrength}\\text{ MPa}$) |\n` +
             `| **Parametric CAD Geometry** | ✅ Complete | ⌀${currentParams.diameter} mm × ${currentParams.length} mm |\n` +
             `| **Structural Mechanics Analysis** | ✅ Complete | Von Mises stress evaluated, FoS confirmed |\n` +
             `| **Technical 2D Drawing (ISO 5457)** | ${hasDrawing ? '✅ Up-to-date' : '⚠️ Pending / Outdated'} | ${hasDrawing ? 'Drawing generated' : 'Run "Generate the complete engineering drawing"'} |\n` +

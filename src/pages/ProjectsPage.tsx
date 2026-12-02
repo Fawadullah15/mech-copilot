@@ -1,20 +1,36 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import {
   Plus,
   Search,
   Clock,
   ArrowUpRight,
-  FolderOpen,
-  Box,
-  Layers,
-  Sparkles,
+  Trash2,
+  RotateCcw,
+  AlertTriangle,
+  Copy,
+  Archive,
+  ArchiveRestore,
+  Pencil,
+  X,
+  Check,
 } from 'lucide-react';
 import { Project } from '../types';
+import { fetchPermanentDeleteImpact } from '../services/projectApi';
 
 export default function ProjectsPage() {
   const {
+    authUser,
     allProjects,
+    deletedProjects,
+    loadDeletedProjects,
+    softDeleteProjectRecord,
+    restoreDeletedProjectRecord,
+    permanentlyDeleteProjectRecord,
+    updateProjectMeta,
+    duplicateProjectRecord,
+    archiveProjectRecord,
+    unarchiveProjectRecord,
     setActiveProject,
     setActivePage,
     allMaterials,
@@ -22,9 +38,126 @@ export default function ProjectsPage() {
   } = useApp();
 
   const [search, setSearch] = useState('');
-  const [selectedFilter, setSelectedFilter] = useState<'All' | 'Shafts' | 'Gears' | 'In Progress' | 'Review'>('All');
+  const [selectedFilter, setSelectedFilter] = useState<'All' | 'Shafts' | 'Gears' | 'In Progress' | 'Review' | 'Archived'>('All');
+  const [viewMode, setViewMode] = useState<'active' | 'deleted'>('active');
+  const [actionBusyId, setActionBusyId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [editingProjId, setEditingProjId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editDesc, setEditDesc] = useState('');
+  const canMutate = authUser?.role !== 'viewer';
+  const canPermanentDelete = authUser?.role === 'owner' || authUser?.role === 'administrator';
+
+  useEffect(() => {
+    if (viewMode === 'deleted') {
+      loadDeletedProjects().catch((err: any) => setActionError(err.message || 'Failed to load deleted items'));
+    }
+  }, [viewMode, loadDeletedProjects]);
+
+  const handleSoftDelete = async (e: React.MouseEvent, project: Project) => {
+    e.stopPropagation();
+    if (!canMutate) return;
+    if (!window.confirm(`Move "${project.name}" to Deleted Items? Files and version history will remain recoverable.`)) {
+      return;
+    }
+    setActionError(null);
+    setActionBusyId(project.id);
+    try {
+      await softDeleteProjectRecord(project.id);
+    } catch (err: any) {
+      setActionError(err.message || 'Failed to delete project');
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handleRestore = async (projectId: string) => {
+    setActionError(null);
+    setActionBusyId(projectId);
+    try {
+      await restoreDeletedProjectRecord(projectId);
+    } catch (err: any) {
+      setActionError(err.message || 'Failed to restore project');
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handlePermanentDelete = async (projectId: string, projectName: string) => {
+    if (!canPermanentDelete) return;
+    setActionError(null);
+    setActionBusyId(projectId);
+    try {
+      const impact = await fetchPermanentDeleteImpact(projectId);
+      const summary = `Permanently delete "${projectName}"?\n\nThis irreversibly removes:\n- ${impact.counts.versions} design versions\n- ${impact.counts.files} stored files\n- ${impact.counts.reports} reports\n- ${impact.counts.analyses} analysis runs\n- ${impact.counts.conversations} conversations`;
+      if (!window.confirm(summary)) {
+        setActionBusyId(null);
+        return;
+      }
+      await permanentlyDeleteProjectRecord(projectId);
+    } catch (err: any) {
+      setActionError(err.message || 'Failed to permanently delete project');
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handleDuplicate = async (e: React.MouseEvent, project: Project) => {
+    e.stopPropagation();
+    if (!canMutate) return;
+    setActionError(null);
+    setActionBusyId(project.id);
+    try {
+      await duplicateProjectRecord(project.id);
+    } catch (err: any) {
+      setActionError(err.message || 'Failed to duplicate project');
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handleToggleArchive = async (e: React.MouseEvent, project: Project) => {
+    e.stopPropagation();
+    if (!canMutate) return;
+    setActionError(null);
+    setActionBusyId(project.id);
+    try {
+      if (project.status === 'Archived') {
+        await unarchiveProjectRecord(project.id);
+      } else {
+        await archiveProjectRecord(project.id);
+      }
+    } catch (err: any) {
+      setActionError(err.message || 'Failed to update archive status');
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const startEditProject = (e: React.MouseEvent, project: Project) => {
+    e.stopPropagation();
+    setEditingProjId(project.id);
+    setEditName(project.name);
+    setEditDesc(project.description || '');
+  };
+
+  const saveEditProject = async (e: React.MouseEvent, projectId: string) => {
+    e.stopPropagation();
+    if (!editName.trim()) return;
+    setActionError(null);
+    setActionBusyId(projectId);
+    try {
+      await updateProjectMeta(projectId, { name: editName.trim(), description: editDesc.trim() });
+      setEditingProjId(null);
+    } catch (err: any) {
+      setActionError(err.message || 'Failed to rename or update project');
+    } finally {
+      setActionBusyId(null);
+    }
+  };
 
   const handleProjectClick = (project: Project) => {
+    if (editingProjId === project.id) return;
     setActiveProject(project);
     setActivePage('workspace');
   };
@@ -32,15 +165,17 @@ export default function ProjectsPage() {
   const filteredProjects = allProjects.filter((p) => {
     const matchesSearch =
       p.name.toLowerCase().includes(search.toLowerCase()) ||
+      (p.projectCode || '').toLowerCase().includes(search.toLowerCase()) ||
       p.description.toLowerCase().includes(search.toLowerCase()) ||
       p.tags.some((tag) => tag.toLowerCase().includes(search.toLowerCase()));
 
     if (!matchesSearch) return false;
-    if (selectedFilter === 'All') return true;
-    if (selectedFilter === 'Shafts') return p.type.toLowerCase().includes('shaft');
-    if (selectedFilter === 'Gears') return p.type.toLowerCase().includes('gear');
+    if (selectedFilter === 'All') return p.status !== 'Archived';
+    if (selectedFilter === 'Shafts') return p.type.toLowerCase().includes('shaft') && p.status !== 'Archived';
+    if (selectedFilter === 'Gears') return p.type.toLowerCase().includes('gear') && p.status !== 'Archived';
     if (selectedFilter === 'In Progress') return p.status === 'In Progress';
     if (selectedFilter === 'Review') return p.status === 'Review';
+    if (selectedFilter === 'Archived') return p.status === 'Archived';
     return true;
   });
 
@@ -60,14 +195,51 @@ export default function ProjectsPage() {
           </p>
         </div>
 
-        <button
-          onClick={() => setIsProblemModalOpen(true)}
-          className="btn-primary text-xs font-semibold py-2 px-4 rounded-[8px] shadow-blueGlow flex items-center gap-2"
-        >
-          <Plus className="w-4 h-4" />
-          <span>New Project Specification</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <div className="flex rounded-[8px] border border-[#D9DFED] dark:border-[#28344E] bg-[#FFFFFF] dark:bg-[#172033] p-0.5">
+            <button
+              type="button"
+              onClick={() => setViewMode('active')}
+              className={`px-3 py-1.5 rounded-[6px] text-xs font-semibold transition-colors ${
+                viewMode === 'active'
+                  ? 'bg-[#315EDE] text-white'
+                  : 'text-[#64708A] hover:text-[#172033] dark:hover:text-white'
+              }`}
+            >
+              Active ({allProjects.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('deleted')}
+              className={`px-3 py-1.5 rounded-[6px] text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                viewMode === 'deleted'
+                  ? 'bg-[#315EDE] text-white'
+                  : 'text-[#64708A] hover:text-[#172033] dark:hover:text-white'
+              }`}
+            >
+              <Trash2 size={12} />
+              Deleted Items
+            </button>
+          </div>
+
+          {canMutate && (
+            <button
+              onClick={() => setIsProblemModalOpen(true)}
+              className="btn-primary text-xs font-semibold py-2 px-4 rounded-[8px] shadow-blueGlow flex items-center gap-2"
+            >
+              <Plus className="w-4 h-4" />
+              <span>New Project Specification</span>
+            </button>
+          )}
+        </div>
       </div>
+
+      {actionError && (
+        <div className="p-3 rounded-[8px] bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
+          <AlertTriangle size={14} />
+          <span>{actionError}</span>
+        </div>
+      )}
 
       {/* Filter and Search Bar */}
       <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
@@ -84,7 +256,7 @@ export default function ProjectsPage() {
 
         {/* Filter Pills */}
         <div className="flex items-center gap-1.5 overflow-x-auto py-0.5">
-          {(['All', 'Shafts', 'Gears', 'In Progress', 'Review'] as const).map((filter) => (
+          {(['All', 'Shafts', 'Gears', 'In Progress', 'Review', 'Archived'] as const).map((filter) => (
             <button
               key={filter}
               onClick={() => setSelectedFilter(filter)}
@@ -100,7 +272,55 @@ export default function ProjectsPage() {
         </div>
       </div>
 
-      {/* Projects Grid */}
+      {/* Deleted Items View */}
+      {viewMode === 'deleted' ? (
+        <div className="space-y-3">
+          {deletedProjects.length === 0 ? (
+            <div className="py-16 text-center text-[#64708A] font-mono text-xs border border-dashed border-[#D9DFED] dark:border-[#28344E] rounded-[12px]">
+              No soft-deleted projects awaiting recovery.
+            </div>
+          ) : (
+            deletedProjects.map((proj) => (
+              <div
+                key={proj.id}
+                className="p-4 rounded-[12px] bg-[#FFFFFF] dark:bg-[#172033] border border-[#D9DFED] dark:border-[#28344E] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+              >
+                <div>
+                  <h3 className="text-sm font-bold">{proj.name}</h3>
+                  <p className="text-xs text-[#64708A] mt-0.5">
+                    Deleted {new Date(proj.deletedAt).toLocaleString()} · Recoverable until {new Date(proj.recoveryDeadline).toLocaleDateString()}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {canMutate && (
+                    <button
+                      type="button"
+                      disabled={actionBusyId === proj.id}
+                      onClick={() => handleRestore(proj.id)}
+                      className="px-3 py-1.5 rounded-[8px] bg-[#315EDE] text-white text-xs font-semibold flex items-center gap-1.5 hover:bg-[#244BC0] disabled:opacity-50"
+                    >
+                      <RotateCcw size={13} />
+                      Restore
+                    </button>
+                  )}
+                  {canPermanentDelete && (
+                    <button
+                      type="button"
+                      disabled={actionBusyId === proj.id}
+                      onClick={() => handlePermanentDelete(proj.id, proj.name)}
+                      className="px-3 py-1.5 rounded-[8px] border border-red-300 dark:border-red-800 text-red-600 dark:text-red-400 text-xs font-semibold flex items-center gap-1.5 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-50"
+                    >
+                      <Trash2 size={13} />
+                      Permanent Delete
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      ) : (
+      /* Projects Grid */
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
         {filteredProjects.map((project) => {
           const material = allMaterials.find((m) => m.id === project.parameters.materialId);
@@ -143,19 +363,59 @@ export default function ProjectsPage() {
                 </div>
 
                 {/* Title & Type */}
-                <div className="mb-2">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-bold text-[#172033] dark:text-[#FFFFFF] group-hover:text-[#315EDE] transition-colors truncate">
-                      {project.name}
-                    </h3>
-                    <ArrowUpRight size={14} className="text-[#315EDE] opacity-0 group-hover:opacity-100 transition-opacity" />
+                {editingProjId === project.id ? (
+                  <div className="mb-3 space-y-2" onClick={(e) => e.stopPropagation()}>
+                    <input
+                      type="text"
+                      value={editName}
+                      onChange={(e) => setEditName(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-[6px] border border-[#315EDE] bg-[#F8FAFC] dark:bg-[#101A2B] text-xs font-bold"
+                      placeholder="Project name"
+                    />
+                    <input
+                      type="text"
+                      value={editDesc}
+                      onChange={(e) => setEditDesc(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-[6px] border border-[#D9DFED] dark:border-[#28344E] bg-[#F8FAFC] dark:bg-[#101A2B] text-xs"
+                      placeholder="Engineering purpose / description"
+                    />
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={(e) => saveEditProject(e, project.id)}
+                        disabled={actionBusyId === project.id}
+                        className="px-2.5 py-1 rounded bg-[#315EDE] text-white text-[11px] font-semibold flex items-center gap-1"
+                      >
+                        <Check size={11} /> Save
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); setEditingProjId(null); }}
+                        className="px-2.5 py-1 rounded border border-[#D9DFED] dark:border-[#28344E] text-[11px] font-semibold flex items-center gap-1"
+                      >
+                        <X size={11} /> Cancel
+                      </button>
+                    </div>
                   </div>
-                  <span className="text-[11px] text-[#64708A]">{project.type}</span>
-                </div>
+                ) : (
+                  <>
+                    <div className="mb-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-sm font-bold text-[#172033] dark:text-[#FFFFFF] group-hover:text-[#315EDE] transition-colors truncate">
+                          {project.name}
+                        </h3>
+                        <ArrowUpRight size={14} className="text-[#315EDE] opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+                      </div>
+                      <span className="text-[11px] text-[#64708A] font-mono">
+                        {project.projectCode ? `${project.projectCode} · ` : ''}{project.type} · {project.currentVersion || 'v1.0'}
+                      </span>
+                    </div>
 
-                <p className="text-xs text-[#64708A] mb-4 line-clamp-2">
-                  {project.description}
-                </p>
+                    <p className="text-xs text-[#64708A] mb-4 line-clamp-2">
+                      {project.description}
+                    </p>
+                  </>
+                )}
 
                 {/* Key Parameters Grid */}
                 <div className="bg-[#F8FAFC] dark:bg-[#1A2234] p-2.5 rounded-[8px] grid grid-cols-2 gap-2 mb-4 border border-[#D9DFED] dark:border-[#28344E] font-mono text-xs">
@@ -205,8 +465,50 @@ export default function ProjectsPage() {
                     ))}
                   </div>
                   <span className="flex items-center gap-1 shrink-0">
-                    <Clock size={11} />
-                    {new Date(project.lastModified).toLocaleDateString()}
+                    <span className="flex items-center gap-1 mr-1">
+                      <Clock size={11} />
+                      {new Date(project.lastModified).toLocaleDateString()}
+                    </span>
+                    {canMutate && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={actionBusyId === project.id}
+                          onClick={(e) => startEditProject(e, project)}
+                          className="p-1 rounded hover:bg-[#EFF6FF] dark:hover:bg-[#1E3A5F] text-[#64708A] hover:text-[#315EDE] transition-colors"
+                          title="Rename or edit project purpose"
+                        >
+                          <Pencil size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={actionBusyId === project.id}
+                          onClick={(e) => handleDuplicate(e, project)}
+                          className="p-1 rounded hover:bg-[#EFF6FF] dark:hover:bg-[#1E3A5F] text-[#64708A] hover:text-[#315EDE] transition-colors"
+                          title="Duplicate project safely"
+                        >
+                          <Copy size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={actionBusyId === project.id}
+                          onClick={(e) => handleToggleArchive(e, project)}
+                          className="p-1 rounded hover:bg-[#FFFBEB] dark:hover:bg-[#451A03]/40 text-[#64708A] hover:text-[#D97706] transition-colors"
+                          title={project.status === 'Archived' ? 'Restore archived project' : 'Archive project'}
+                        >
+                          {project.status === 'Archived' ? <ArchiveRestore size={12} /> : <Archive size={12} />}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={actionBusyId === project.id}
+                          onClick={(e) => handleSoftDelete(e, project)}
+                          className="p-1 rounded hover:bg-red-50 dark:hover:bg-red-950/40 text-[#64708A] hover:text-red-600 transition-colors"
+                          title="Move project to Deleted Items"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </>
+                    )}
                   </span>
                 </div>
               </div>
@@ -220,6 +522,7 @@ export default function ProjectsPage() {
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }

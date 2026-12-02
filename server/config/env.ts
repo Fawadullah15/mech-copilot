@@ -12,7 +12,11 @@ const envSchema = z.object({
   GEMINI_MODEL: z.string().default('gemini-3.5-flash-lite'),
   OPENAI_API_KEY: z.string().optional(),
   OPENAI_MODEL: z.string().default('gpt-4o-mini'),
-  DATABASE_URL: z.string().optional().default('file:./data/mech-copilot.db'),
+  DATABASE_URL: z.string().optional(),
+  MECH_COPILOT_DATA_DIR: z.string().optional(),
+  MECH_COPILOT_BACKUP_DIR: z.string().optional(),
+  MECH_COPILOT_BACKUP_KEY: z.string().optional(),
+  REQUIRE_AUTH: z.string().optional(),
 });
 
 const _env = envSchema.safeParse(process.env);

@@ -4,17 +4,27 @@ import type { ProposedEngineeringChange } from '../types';
 
 interface ProposedChangeCardProps {
   proposedChange: ProposedEngineeringChange;
-  onApprove: (payload: any) => void;
-  onReject?: () => void;
+  onApprove: (payload: any) => Promise<void> | void;
+  onReject?: () => Promise<void> | void;
 }
 
 export default function ProposedChangeCard({ proposedChange, onApprove, onReject }: ProposedChangeCardProps) {
-  const [decision, setDecision] = useState<'approved' | 'rejected' | null>(null);
+  const initialDecision: 'approved' | 'rejected' | null =
+    proposedChange.status === 'executed' || proposedChange.status === 'approved' || proposedChange.approved
+      ? 'approved'
+      : proposedChange.status === 'rejected' || proposedChange.rejected
+      ? 'rejected'
+      : null;
+
+  const [decision, setDecision] = useState<'approved' | 'rejected' | null>(initialDecision);
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const isHighImpact = proposedChange.permission === 'HIGH_IMPACT';
 
-  const handleApprove = () => {
-    setDecision('approved');
+  const handleApprove = async () => {
+    if (submitting || decision !== null) return;
+    setErrorMsg(null);
     const derived: Record<string, any> = {};
     if (Array.isArray(proposedChange.changes)) {
       for (const ch of proposedChange.changes) {
@@ -29,12 +39,30 @@ export default function ProposedChangeCard({ proposedChange, onApprove, onReject
         : Object.keys(derived).length > 0
         ? derived
         : { [proposedChange.parameter || 'diameter']: proposedChange.proposedValue };
-    onApprove(basePayload);
+
+    setSubmitting(true);
+    try {
+      await onApprove(basePayload);
+      setDecision('approved');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to apply approved change');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  const handleReject = () => {
-    setDecision('rejected');
-    if (onReject) onReject();
+  const handleReject = async () => {
+    if (submitting || decision !== null) return;
+    setErrorMsg(null);
+    setSubmitting(true);
+    try {
+      if (onReject) await onReject();
+      setDecision('rejected');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to reject proposal');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -98,6 +126,12 @@ export default function ProposedChangeCard({ proposedChange, onApprove, onReject
         ) : null}
       </div>
 
+      {errorMsg && (
+        <div className="px-3 py-1.5 bg-[#FEF2F2] dark:bg-[#2A1215] border-t border-[#FECACA] text-[10.5px] font-mono text-[#DC2626]">
+          {errorMsg}
+        </div>
+      )}
+
       <div className="bg-[#F8FAFC] dark:bg-[#162236] px-3 py-2 border-t border-[#E2E8F0] dark:border-[#24344F] flex items-center justify-between gap-2">
         {decision === 'approved' ? (
           <div className="flex items-center gap-1.5 text-[11px] font-mono font-semibold text-[#16A34A]">
@@ -111,21 +145,25 @@ export default function ProposedChangeCard({ proposedChange, onApprove, onReject
           </div>
         ) : (
           <>
-            <span className="text-[10px] text-[#64748B] font-mono">Approval Required</span>
+            <span className="text-[10px] text-[#64748B] font-mono">
+              {submitting ? 'Executing on server...' : 'Approval Required'}
+            </span>
             <div className="flex items-center gap-1.5">
               <button
                 onClick={handleReject}
-                className="bg-white dark:bg-[#101A2B] border border-[#E2E8F0] dark:border-[#334155] text-[#DC2626] hover:border-[#DC2626] text-[10px] font-mono font-semibold py-1 px-2.5 rounded-[5px] flex items-center gap-1 transition-colors"
+                disabled={submitting}
+                className="bg-white dark:bg-[#101A2B] border border-[#E2E8F0] dark:border-[#334155] text-[#DC2626] hover:border-[#DC2626] disabled:opacity-50 text-[10px] font-mono font-semibold py-1 px-2.5 rounded-[5px] flex items-center gap-1 transition-colors"
               >
                 <X size={11} />
                 Reject
               </button>
               <button
                 onClick={handleApprove}
-                className="bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[10px] font-mono font-semibold py-1 px-2.5 rounded-[5px] flex items-center gap-1 transition-colors"
+                disabled={submitting}
+                className="bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-[10px] font-mono font-semibold py-1 px-2.5 rounded-[5px] flex items-center gap-1 transition-colors"
               >
                 <Check size={11} />
-                Approve & Apply
+                {submitting ? 'Applying...' : 'Approve & Apply'}
               </button>
             </div>
           </>

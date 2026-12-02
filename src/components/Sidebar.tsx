@@ -22,8 +22,15 @@ import {
   X,
   Plus,
   Cpu,
+  Factory,
+  ShieldCheck,
   MessageSquare,
   MessageSquarePlus,
+  Wrench,
+  Package,
+  ShoppingCart,
+  Briefcase,
+  ClipboardCheck,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { PageId } from '../types';
@@ -49,17 +56,35 @@ export default function Sidebar() {
   const [showModules, setShowModules] = useState(false);
 
   const workspaceNav: NavItem[] = [
-    { id: 'dashboard', label: 'Dashboard', icon: LayoutGrid },
+    { id: 'dashboard', label: 'Overview', icon: LayoutGrid },
     { id: 'projects', label: 'Projects', icon: FolderOpen },
-    { id: 'workspace', label: 'CAD Workspace', icon: Box },
+    { id: 'workspace', label: 'CAD / CAM Studio', icon: Box },
+    { id: 'files', label: 'CAD / CAM Files', icon: FileText },
     { id: 'products', label: 'Components', icon: Cpu },
+    { id: 'analysis', label: 'Engineering Analysis', icon: BarChart3 },
+  ];
+
+  const operationsNav: NavItem[] = [
+    { id: 'process-planning', label: 'Manufacturing Plans', icon: BarChart3 },
+    { id: 'cnc-simulation', label: 'CNC Simulation', icon: Activity },
+    { id: 'production', label: 'Production Ops', icon: Factory },
+    { id: 'quality', label: 'Quality & NCR', icon: ClipboardCheck },
+    { id: 'maintenance', label: 'Maintenance', icon: Wrench },
+  ];
+
+  const supplyChainNav: NavItem[] = [
+    { id: 'inventory', label: 'Materials & Inventory', icon: Package },
+    { id: 'procurement', label: 'Procurement', icon: ShoppingCart },
+    { id: 'sales', label: 'Sales & Orders', icon: Briefcase },
   ];
 
   const engineeringNav: NavItem[] = [
-    { id: 'materials', label: 'Materials', icon: Layers },
+    { id: 'materials', label: 'Materials Catalog', icon: Layers },
+    { id: 'resources', label: 'Resource Library', icon: Factory },
+    { id: 'reports', label: 'Reports & Analytics', icon: FileText },
+    { id: 'industrial-pilot', label: 'Industrial Pilot', icon: ShieldCheck },
+    { id: 'benchmark-validation', label: '5-Part Benchmark', icon: BookOpen },
     { id: 'calculations', label: 'Standards', icon: BookOpen },
-    { id: 'analysis', label: 'Analysis', icon: BarChart3 },
-    { id: 'reports', label: 'Reports', icon: FileText },
   ];
 
   const moduleNavItems: NavItem[] = [
@@ -169,11 +194,39 @@ export default function Sidebar() {
             </div>
           </div>
 
-          {/* ENGINEERING TOOLS */}
+          {/* ENGINEERING & OPERATIONS */}
           <div>
             <div className="px-2 mb-1">
               <span className="text-[10px] font-semibold text-[#64748B] uppercase tracking-[0.08em] font-mono">
-                Engineering Tools
+                Production & Quality
+              </span>
+            </div>
+            <div className="space-y-0.5">
+              {operationsNav.map((item) => (
+                <NavButton key={item.id} item={item} />
+              ))}
+            </div>
+          </div>
+
+          {/* SUPPLY CHAIN & COMMERCIAL */}
+          <div>
+            <div className="px-2 mb-1">
+              <span className="text-[10px] font-semibold text-[#64748B] uppercase tracking-[0.08em] font-mono">
+                Supply Chain & Sales
+              </span>
+            </div>
+            <div className="space-y-0.5">
+              {supplyChainNav.map((item) => (
+                <NavButton key={item.id} item={item} />
+              ))}
+            </div>
+          </div>
+
+          {/* RESOURCE LIBRARY & GOVERNANCE */}
+          <div>
+            <div className="px-2 mb-1">
+              <span className="text-[10px] font-semibold text-[#64748B] uppercase tracking-[0.08em] font-mono">
+                Resources & Reports
               </span>
             </div>
             <div className="space-y-0.5">

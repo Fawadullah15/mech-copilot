@@ -32,6 +32,8 @@ import {
 import { useApp } from '../context/AppContext';
 import { useTheme } from '../design-system/ThemeContext';
 import { PageId } from '../types';
+import { productionApi } from '../services/productionApi';
+import { supplyChainApi } from '../services/supplyChainApi';
 
 interface CommandItem {
   id: string;
@@ -66,6 +68,9 @@ export default function CommandPalette() {
   const { theme, toggleTheme } = useTheme();
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [liveJobs, setLiveJobs] = useState<any[]>([]);
+  const [liveInv, setLiveInv] = useState<any[]>([]);
+  const [liveCustomers, setLiveCustomers] = useState<any[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -73,6 +78,15 @@ export default function CommandPalette() {
       setQuery('');
       setSelectedIndex(0);
       setTimeout(() => inputRef.current?.focus(), 50);
+      Promise.all([
+        productionApi.listJobs().catch(() => ({ jobs: [] })),
+        supplyChainApi.listInventory().catch(() => ({ items: [] })),
+        supplyChainApi.listCustomers().catch(() => ({ customers: [] })),
+      ]).then(([j, inv, c]) => {
+        setLiveJobs(j.jobs || []);
+        setLiveInv(inv.items || []);
+        setLiveCustomers(c.customers || []);
+      });
     }
   }, [isCommandPaletteOpen]);
 
@@ -290,6 +304,78 @@ export default function CommandPalette() {
         setActivePage('connections');
       },
     },
+    {
+      id: 'nav-production',
+      category: 'Navigation',
+      title: 'Go to Production Operations',
+      subtitle: 'Manufacturing jobs, production routing, operation cards & execution logs',
+      icon: <Cog size={16} className="text-blue-600" />,
+      perform: () => { close(); setActivePage('production'); },
+    },
+    {
+      id: 'nav-quality',
+      category: 'Navigation',
+      title: 'Go to Quality & NCR / CAPA',
+      subtitle: 'FAI, in-process, final inspections and nonconformance management',
+      icon: <Activity size={16} className="text-blue-600" />,
+      perform: () => { close(); setActivePage('quality'); },
+    },
+    {
+      id: 'nav-inventory',
+      category: 'Navigation',
+      title: 'Go to Materials & Inventory',
+      subtitle: 'Stock ledger, warehouses, cycle counts, reservations & MRP',
+      icon: <Package size={16} className="text-blue-600" />,
+      perform: () => { close(); setActivePage('inventory'); },
+    },
+    {
+      id: 'nav-procurement',
+      category: 'Navigation',
+      title: 'Go to Procurement & Receiving',
+      subtitle: 'Suppliers, purchase requisitions, POs, GRNs & incoming QC',
+      icon: <Package size={16} className="text-blue-600" />,
+      perform: () => { close(); setActivePage('procurement'); },
+    },
+    {
+      id: 'nav-sales',
+      category: 'Navigation',
+      title: 'Go to Sales & Customer Orders',
+      subtitle: 'Customers, RFQs, quotations, sales orders & order fulfillment',
+      icon: <FileText size={16} className="text-blue-600" />,
+      perform: () => { close(); setActivePage('sales'); },
+    },
+    {
+      id: 'nav-maintenance',
+      category: 'Navigation',
+      title: 'Go to Maintenance & Tooling',
+      subtitle: 'Machine calibration, preventive maintenance & cutting tool life logs',
+      icon: <Cog size={16} className="text-blue-600" />,
+      perform: () => { close(); setActivePage('maintenance'); },
+    },
+    ...liveJobs.slice(0, 6).map((j) => ({
+      id: `job-${j.id}`,
+      category: 'Actions' as const,
+      title: `Job ${j.job_number} (${j.status})`,
+      subtitle: `Batch Qty: ${j.batch_quantity} · Project: ${j.project_id}`,
+      icon: <Cog size={15} className="text-slate-600" />,
+      perform: () => { close(); setActivePage('production'); },
+    })),
+    ...liveInv.slice(0, 6).map((i) => ({
+      id: `inv-${i.id}`,
+      category: 'Actions' as const,
+      title: `Inventory ${i.sku} (${i.available_qty} ${i.unit})`,
+      subtitle: `${i.category} · ${i.description}`,
+      icon: <Package size={15} className="text-slate-600" />,
+      perform: () => { close(); setActivePage('inventory'); },
+    })),
+    ...liveCustomers.slice(0, 5).map((c) => ({
+      id: `cust-${c.id}`,
+      category: 'Actions' as const,
+      title: `Customer ${c.company_name}`,
+      subtitle: `${c.customer_code} · ${c.status}`,
+      icon: <FileText size={15} className="text-slate-600" />,
+      perform: () => { close(); setActivePage('sales'); },
+    })),
     {
       id: 'nav-gears',
       category: 'Navigation',

@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
-import { db as defaultDb } from '../db/client.js';
+import { db as defaultDb, runInTransaction } from '../db/client.js';
+import { fileStorageService } from './fileStorageService.js';
 import { getProjectById, updateProject } from './projectService.js';
 
 export interface DesignVersionRecord {
@@ -144,7 +145,7 @@ export function createDesignVersion(
   database: DatabaseSync = defaultDb
 ): DesignVersionRecord {
   // 1. Verify project exists
-  const project = getProjectById(input.projectId);
+  const project = getProjectById(input.projectId, false, database);
   if (!project) {
     throw new Error('Project not found');
   }
@@ -152,14 +153,27 @@ export function createDesignVersion(
   // 2. Generate unique ID if missing
   const id = input.id || `ver-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
-  // 3. Determine version label (e.g., v1.1, v1.2) if not specified
+  // 3. Determine monotonically increasing version label (e.g., v1.0, v1.1, v1.2)
   let version = input.version;
   if (!version) {
-    const countRow = database
-      .prepare('SELECT COUNT(*) as count FROM design_versions WHERE projectId = ?;')
-      .get(input.projectId) as { count: number };
-    const count = countRow?.count ?? 0;
-    version = `v1.${count + 1}`;
+    const existingRows = database
+      .prepare('SELECT version FROM design_versions WHERE projectId = ?;')
+      .all(input.projectId) as { version: string }[];
+    if (existingRows.length === 0) {
+      version = 'v1.0';
+    } else {
+      let maxMinor = -1;
+      for (const r of existingRows) {
+        const match = /^v?1\.(\d+)$/i.exec(String(r.version || '').trim());
+        if (match) {
+          const minor = Number(match[1]);
+          if (Number.isFinite(minor) && minor > maxMinor) {
+            maxMinor = minor;
+          }
+        }
+      }
+      version = maxMinor >= 0 ? `v1.${maxMinor + 1}` : `v1.${existingRows.length}`;
+    }
   }
 
   const createdAt = input.createdAt || new Date().toISOString();
@@ -255,15 +269,13 @@ export function restoreDesignVersion(
   versionId: string,
   database: DatabaseSync = defaultDb
 ): { project: any; restoredVersion: DesignVersionRecord; newVersion?: DesignVersionRecord } {
-  // Transactional restore
-  database.exec('BEGIN IMMEDIATE;');
-  try {
+  const result = runInTransaction(database, () => {
     const version = getVersionById(projectId, versionId, database);
     if (!version) {
       throw new Error('Version not found or does not belong to project');
     }
 
-    const project = getProjectById(projectId);
+    const project = getProjectById(projectId, false, database);
     if (!project) {
       throw new Error('Project not found');
     }
@@ -275,9 +287,14 @@ export function restoreDesignVersion(
       materialId: version.materialId || version.parameters.materialId || project.parameters.materialId,
     };
 
-    const updatedProject = updateProject(projectId, {
-      parameters: updatedParameters,
-    });
+    const updatedProject = updateProject(
+      projectId,
+      {
+        parameters: updatedParameters,
+      },
+      'user-default-owner',
+      database
+    );
 
     // Create a new non-destructive version record to preserve history
     const newVersion = createDesignVersion(
@@ -297,16 +314,18 @@ export function restoreDesignVersion(
       database
     );
 
-    database.exec('COMMIT;');
     return { project: updatedProject, restoredVersion: version, newVersion };
-  } catch (err) {
-    try {
-      database.exec('ROLLBACK;');
-    } catch {
-      // rollback catch
+  });
+
+  try {
+    if (result.project) {
+      fileStorageService.saveProjectJsonSnapshot(result.project);
     }
-    throw err;
+  } catch {
+    // Snapshot sync is secondary to committed SQLite state
   }
+
+  return result;
 }
 
 /**

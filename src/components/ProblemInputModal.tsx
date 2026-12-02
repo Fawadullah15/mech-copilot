@@ -16,34 +16,57 @@ const EXAMPLE_PROBLEMS = [
 ];
 
 export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModalProps) {
-  const { updateDesignParam, applyRecommendation, runAnalysis, sendCopilotMessage, setActivePage, setCopilotOpen } = useApp();
+  const { createNewProject, applyRecommendation, runAnalysis, sendCopilotMessage, setActivePage, setCopilotOpen, updateDesignParam } = useApp();
+  const [projectName, setProjectName] = useState('');
+  const [engineeringPurpose, setEngineeringPurpose] = useState('');
   const [inputProblem, setInputProblem] = useState(
     'Design a shaft for 500 Nm torque at 1500 RPM with a safety factor of 2.'
   );
   const [isEditing, setIsEditing] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   if (!isOpen) return null;
 
   const parsed = parseEngineeringProblem(inputProblem);
 
-  const handleApplyAndAnalyze = () => {
-    const patch: Record<string, any> = {};
-    if (parsed.torque) patch.torque = parsed.torque;
-    if (parsed.rpm) patch.rpm = parsed.rpm;
-    if (parsed.safetyFactor) patch.safetyFactor = parsed.safetyFactor;
-    if (parsed.diameter) patch.diameter = parsed.diameter;
-    if (parsed.length) patch.length = parsed.length;
-    if (parsed.material) patch.material = parsed.material;
+  const handleApplyAndAnalyze = async () => {
+    setSubmitting(true);
+    try {
+      const patch: Record<string, any> = {};
+      if (parsed.torque) patch.torque = parsed.torque;
+      if (parsed.rpm) patch.rpm = parsed.rpm;
+      if (parsed.safetyFactor) patch.safetyFactor = parsed.safetyFactor;
+      if (parsed.diameter) patch.diameter = parsed.diameter;
+      if (parsed.length) patch.length = parsed.length;
+      if (parsed.material) patch.material = parsed.material;
 
-    if (Object.keys(patch).length > 0) {
-      applyRecommendation(patch);
+      if (projectName.trim()) {
+        await createNewProject({
+          name: projectName.trim(),
+          description: engineeringPurpose.trim() || inputProblem.trim(),
+          type: projectName.toLowerCase().includes('gear') ? 'Gearbox Design' : 'Shaft Design',
+          parameters: {
+            ...(parsed.torque ? { torque: parsed.torque } : {}),
+            ...(parsed.rpm ? { rpm: parsed.rpm } : {}),
+            ...(parsed.safetyFactor ? { safetyFactor: parsed.safetyFactor } : {}),
+            ...(parsed.diameter ? { diameter: parsed.diameter } : {}),
+            ...(parsed.length ? { length: parsed.length } : {}),
+          },
+        });
+      } else if (Object.keys(patch).length > 0) {
+        applyRecommendation(patch);
+      }
+
+      setActivePage('workspace');
+      setCopilotOpen(true);
+      if (inputProblem.trim()) {
+        sendCopilotMessage(inputProblem);
+      }
+      onClose();
+      runAnalysis();
+    } finally {
+      setSubmitting(false);
     }
-
-    setActivePage('workspace');
-    setCopilotOpen(true);
-    sendCopilotMessage(inputProblem);
-    onClose();
-    runAnalysis();
   };
 
   return (
@@ -75,6 +98,34 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
 
         {/* Content */}
         <div className="p-4 space-y-4 max-h-[75vh] overflow-y-auto">
+          {/* Optional Named Project & Engineering Purpose */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label className="text-[10px] font-mono font-semibold text-[#64748B] dark:text-[#94A3B8] uppercase tracking-wider">
+                Project Name
+              </label>
+              <input
+                type="text"
+                value={projectName}
+                onChange={(e) => setProjectName(e.target.value)}
+                placeholder="e.g. Industrial Gearbox Shaft"
+                className="w-full px-2.5 py-2 bg-[#F8FAFC] dark:bg-[#162236] border border-[#E2E8F0] dark:border-[#334155] rounded-[6px] text-xs text-[#172033] dark:text-white placeholder-[#94A3B8] focus:outline-none focus:border-[#2563EB]"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[10px] font-mono font-semibold text-[#64748B] dark:text-[#94A3B8] uppercase tracking-wider">
+                Engineering Purpose
+              </label>
+              <input
+                type="text"
+                value={engineeringPurpose}
+                onChange={(e) => setEngineeringPurpose(e.target.value)}
+                placeholder="e.g. Heavy-duty conveyor reduction drive"
+                className="w-full px-2.5 py-2 bg-[#F8FAFC] dark:bg-[#162236] border border-[#E2E8F0] dark:border-[#334155] rounded-[6px] text-xs text-[#172033] dark:text-white placeholder-[#94A3B8] focus:outline-none focus:border-[#2563EB]"
+              />
+            </div>
+          </div>
+
           {/* Textarea */}
           <div className="space-y-1.5">
             <div className="flex justify-between items-center">
@@ -227,10 +278,11 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
             </button>
             <button
               type="button"
+              disabled={submitting}
               onClick={handleApplyAndAnalyze}
-              className="bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-mono text-xs font-semibold flex items-center gap-1.5 py-1.5 px-3.5 rounded-[6px] shadow-xs transition-colors"
+              className="bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white font-mono text-xs font-semibold flex items-center gap-1.5 py-1.5 px-3.5 rounded-[6px] shadow-xs transition-colors"
             >
-              <span>Apply & Analyze</span>
+              <span>{submitting ? 'Creating Project...' : projectName.trim() ? 'Create Project & Analyze' : 'Apply & Analyze'}</span>
               <ArrowRight size={13} />
             </button>
           </div>

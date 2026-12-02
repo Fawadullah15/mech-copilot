@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { getStoragePaths } from '../config/storageConfig.js';
 
 export interface EngineeringReportData {
   projectId: string;
@@ -416,9 +417,42 @@ class PDFWriter {
     lines.push(`BT /F2 8 Tf 490 32 Td (Page ${page} of ${total}) Tj ET`);
   }
 
+  private sanitizeWinAnsi(str: string): string {
+    return str
+      .replace(/\u2300/g, 'Dia. ')
+      .replace(/\u00d8/g, 'Dia. ')
+      .replace(/\u03c3/g, 'sigma')
+      .replace(/\u03c4/g, 'tau')
+      .replace(/\u03b4/g, 'delta')
+      .replace(/\u0394/g, 'Delta')
+      .replace(/\u03c0/g, 'pi')
+      .replace(/\u03bc|\u00b5/g, 'u')
+      .replace(/\u03c1/g, 'rho')
+      .replace(/\u03a9/g, 'ohm')
+      .replace(/\u00d7/g, 'x')
+      .replace(/\u00b7/g, '*')
+      .replace(/\u00b0/g, ' deg')
+      .replace(/\u2265/g, '>=')
+      .replace(/\u2264/g, '<=')
+      .replace(/\u2260/g, '!=')
+      .replace(/\u2248/g, '~=')
+      .replace(/\u00b1/g, '+/-')
+      .replace(/\u221a/g, 'sqrt')
+      .replace(/[\u2014\u2013]/g, '-')
+      .replace(/[\u2018\u2019]/g, "'")
+      .replace(/[\u201c\u201d]/g, '"')
+      .replace(/\u2022/g, '-')
+      .replace(/\u00b2/g, '^2')
+      .replace(/\u00b3/g, '^3')
+      .replace(/\u2074/g, '^4')
+      .replace(/\u207b/g, '^-')
+      .replace(/\u00b9/g, '^1')
+      .replace(/[^\x20-\x7E\xA0-\xFF]/g, '?');
+  }
+
   private escape(str: string): string {
     if (!str) return '';
-    return str
+    return this.sanitizeWinAnsi(str)
       .replace(/\\/g, '\\\\')
       .replace(/\(/g, '\\(')
       .replace(/\)/g, '\\)');
@@ -431,7 +465,7 @@ export class PdfService {
 
   constructor(reportsDir?: string) {
     this.writer = new PDFWriter();
-    this.reportsDir = reportsDir || path.resolve(process.cwd(), 'artifacts', 'reports');
+    this.reportsDir = reportsDir || path.join(getStoragePaths().exportsDir, 'reports');
     if (!fs.existsSync(this.reportsDir)) {
       fs.mkdirSync(this.reportsDir, { recursive: true });
     }

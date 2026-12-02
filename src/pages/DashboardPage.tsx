@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useMemo, useEffect, useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { recentActivity, designWarnings, aiRecommendations } from '../data/dashboard';
+import { computeAnalysis } from '../data/analysisResults';
+import { fetchAuditLogsApi, type AuditLogItemDTO } from '../services/workspaceApi';
 import {
   Activity,
   AlertTriangle,
@@ -11,10 +12,16 @@ import {
   Cpu,
   Gauge,
   GitCompare,
-  Layers,
-  Box,
 } from 'lucide-react';
 import EngineeringStatusSymbol from '../components/brand/EngineeringStatusSymbol';
+
+interface ComputedHealthMetric {
+  name: string;
+  score: number | null;
+  status: 'pass' | 'warning' | 'critical';
+  badge: string;
+  label: string;
+}
 
 export default function DashboardPage() {
   const {
@@ -24,6 +31,8 @@ export default function DashboardPage() {
     setActivePage,
     designParams,
     selectedMaterial,
+    analysisResults,
+    saveStatus,
     engineeringWarnings,
     setIsProblemModalOpen,
     setIsOptimizationModalOpen,
@@ -32,19 +41,126 @@ export default function DashboardPage() {
     sendCopilotMessage,
   } = useApp();
 
+  const [auditTimeline, setAuditTimeline] = useState<AuditLogItemDTO[]>([]);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadAuditTimeline() {
+      setAuditLoading(true);
+      setAuditError(null);
+      try {
+        const items = await fetchAuditLogsApi({
+          projectId: activeProject?.id,
+          limit: 8,
+        });
+        if (!cancelled) setAuditTimeline(items);
+      } catch (err: any) {
+        if (!cancelled) setAuditError(err.message || 'Unable to load audit timeline');
+      } finally {
+        if (!cancelled) setAuditLoading(false);
+      }
+    }
+    loadAuditTimeline();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeProject?.id, saveStatus]);
+
   const handleProjectClick = (project: any) => {
     setActiveProject(project);
     setActivePage('workspace');
   };
 
-  const healthScores = [
-    { name: 'Structural Stress', score: 88, status: 'pass' as const, label: 'Von Mises < Yield' },
-    { name: 'Factor of Safety', score: 94, status: 'pass' as const, label: `${designParams.safetyFactor.toFixed(1)}x Target Met` },
-    { name: 'Shaft Deflection', score: 92, status: 'pass' as const, label: '< 0.05 mm Span Limit' },
-    { name: 'Fatigue Endurance', score: 86, status: 'pass' as const, label: 'Infinite Life Target' },
-    { name: 'Mass Efficiency', score: 76, status: 'warning' as const, label: 'Solid Bar Profile' },
-    { name: 'Thermal Envelope', score: 95, status: 'pass' as const, label: 'Ambient Standard' },
-  ];
+  const healthScores: ComputedHealthMetric[] = useMemo(() => {
+    if (!activeProject) {
+      return [
+        { name: 'Structural Stress', score: null, status: 'warning', badge: 'unavailable', label: 'No active project' },
+        { name: 'Factor of Safety', score: null, status: 'warning', badge: 'unavailable', label: 'No active project' },
+        { name: 'Shaft Deflection', score: null, status: 'warning', badge: 'unavailable', label: 'No active project' },
+        { name: 'Fatigue Endurance', score: null, status: 'warning', badge: 'unavailable', label: 'No active project' },
+        { name: 'Mass Estimate', score: null, status: 'warning', badge: 'unavailable', label: 'No active project' },
+        { name: 'Thermal Envelope', score: null, status: 'warning', badge: 'unavailable', label: 'No active project' },
+      ];
+    }
+
+    const res = analysisResults || computeAnalysis(designParams);
+    const yieldStrength = Math.max(1, selectedMaterial.yieldStrength);
+    const allowableStress = yieldStrength / Math.max(0.1, designParams.safetyFactor);
+    const stressPct = Math.round(Math.max(0, Math.min(100, (1 - res.vonMisesStress / (allowableStress * 1.4)) * 100)));
+    const stressStatus: 'pass' | 'warning' | 'critical' =
+      res.vonMisesStress <= allowableStress ? 'pass' : res.vonMisesStress <= yieldStrength ? 'warning' : 'critical';
+
+    const fosRatioPct = Math.round(Math.max(0, Math.min(100, (res.factorOfSafety / Math.max(0.1, designParams.safetyFactor)) * 100)));
+    const fosStatus: 'pass' | 'warning' | 'critical' =
+      res.factorOfSafety >= designParams.safetyFactor ? 'pass' : res.factorOfSafety >= 1.0 ? 'warning' : 'critical';
+
+    const deflLimit = designParams.length / (designParams.deflectionLimitRatio || 1000);
+    const deflPct = Math.round(Math.max(0, Math.min(100, (1 - res.maxDeflection / (deflLimit * 1.5)) * 100)));
+    const deflStatus: 'pass' | 'warning' | 'critical' =
+      res.maxDeflection <= deflLimit ? 'pass' : res.maxDeflection <= deflLimit * 1.2 ? 'warning' : 'critical';
+
+    const fatigueCycles = res.fatigueLife;
+    const fatiguePct = fatigueCycles >= 1e7 ? 100 : Math.round(Math.max(5, Math.min(95, (Math.log10(Math.max(1, fatigueCycles)) / 7) * 100)));
+    const fatigueStatus: 'pass' | 'warning' | 'critical' =
+      fatigueCycles >= 1e6 ? 'pass' : fatigueCycles >= 1e5 ? 'warning' : 'critical';
+
+    const radiusM = (designParams.diameter / 1000) / 2;
+    const lengthM = designParams.length / 1000;
+    const massKg = (selectedMaterial.density || 7850) * Math.PI * radiusM * radiusM * lengthM;
+    const utilizationPct = Math.round(Math.min(100, (res.vonMisesStress / allowableStress) * 100));
+
+    const maxTempC = selectedMaterial.maxOperatingTempC;
+    const thermalPct = maxTempC ? Math.round(Math.max(0, Math.min(100, (1 - Math.max(0, designParams.temperature) / maxTempC) * 100))) : null;
+    const thermalStatus: 'pass' | 'warning' | 'critical' =
+      !maxTempC ? 'pass' : designParams.temperature <= maxTempC * 0.8 ? 'pass' : designParams.temperature <= maxTempC ? 'warning' : 'critical';
+
+    return [
+      {
+        name: 'Structural Stress',
+        score: stressPct,
+        status: stressStatus,
+        badge: stressStatus,
+        label: `${res.vonMisesStress.toFixed(1)} / ${allowableStress.toFixed(1)} MPa allow`,
+      },
+      {
+        name: 'Factor of Safety',
+        score: fosRatioPct,
+        status: fosStatus,
+        badge: fosStatus,
+        label: `${res.factorOfSafety.toFixed(2)}x vs ${designParams.safetyFactor.toFixed(1)}x target`,
+      },
+      {
+        name: 'Shaft Deflection',
+        score: deflPct,
+        status: deflStatus,
+        badge: deflStatus,
+        label: `${res.maxDeflection.toFixed(4)} / ${deflLimit.toFixed(3)} mm`,
+      },
+      {
+        name: 'Fatigue Endurance',
+        score: fatiguePct,
+        status: fatigueStatus,
+        badge: fatigueStatus,
+        label: fatigueCycles >= 1e7 ? 'Infinite (>= 1e7 cycles)' : `${fatigueCycles.toExponential(1)} cycles`,
+      },
+      {
+        name: 'Mass & Utilization',
+        score: utilizationPct,
+        status: utilizationPct <= 95 ? 'pass' : 'warning',
+        badge: 'computed',
+        label: `${massKg.toFixed(2)} kg · ${utilizationPct}% stress util`,
+      },
+      {
+        name: 'Thermal Envelope',
+        score: thermalPct,
+        status: thermalStatus,
+        badge: maxTempC ? thermalStatus : 'unrated',
+        label: maxTempC ? `${designParams.temperature} C / ${maxTempC} C max` : `${designParams.temperature} C (limit N/A)`,
+      },
+    ];
+  }, [activeProject, analysisResults, designParams, selectedMaterial]);
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 space-y-6 animate-fade-in text-[#172033] dark:text-[#FFFFFF] max-w-7xl mx-auto font-sans">
@@ -192,13 +308,27 @@ export default function DashboardPage() {
                 <EngineeringStatusSymbol status={h.status} size={13} />
               </div>
               <div className="flex items-baseline gap-1 my-1">
-                <span className="text-xl font-bold font-mono text-[#172033] dark:text-[#FFFFFF]">{h.score}%</span>
-                <span className="text-xs text-[#39866B] font-mono font-bold">pass</span>
+                <span className="text-xl font-bold font-mono text-[#172033] dark:text-[#FFFFFF]">
+                  {h.score !== null ? `${h.score}%` : 'N/A'}
+                </span>
+                <span className={`text-xs font-mono font-bold ${
+                  h.status === 'pass' ? 'text-[#39866B]' : h.status === 'warning' ? 'text-[#C78B3B]' : 'text-[#DC2626]'
+                }`}>
+                  {h.badge}
+                </span>
               </div>
               <div className="w-full bg-[#E9EDF7] dark:bg-[#1E2436] h-1.5 rounded-full overflow-hidden mb-1.5">
                 <div
-                  className={`h-full rounded-full ${h.score >= 90 ? 'bg-[#39866B]' : h.score >= 80 ? 'bg-[#315EDE]' : 'bg-[#C78B3B]'}`}
-                  style={{ width: `${h.score}%` }}
+                  className={`h-full rounded-full ${
+                    h.score === null
+                      ? 'bg-[#94A3B8]'
+                      : h.status === 'pass'
+                      ? 'bg-[#39866B]'
+                      : h.status === 'warning'
+                      ? 'bg-[#C78B3B]'
+                      : 'bg-[#DC2626]'
+                  }`}
+                  style={{ width: `${h.score ?? 0}%` }}
                 />
               </div>
               <span className="text-[10px] text-[#64708A] font-mono truncate">{h.label}</span>
@@ -295,33 +425,52 @@ export default function DashboardPage() {
           </div>
 
           <div className="bg-[#FFFFFF] dark:bg-[#172033] border border-[#D9DFED] dark:border-[#28344E] shadow-panel rounded-[10px] overflow-hidden divide-y divide-[#D9DFED] dark:divide-[#28344E]">
-            {recentActivity.length > 0 ? (
-              recentActivity.map((activity) => (
+            {auditLoading ? (
+              <div className="p-8 text-center text-[#64708A] font-mono text-xs">
+                Loading persisted audit events...
+              </div>
+            ) : auditError ? (
+              <div className="p-8 text-center text-[#C4515C] font-mono text-xs">
+                {auditError}
+              </div>
+            ) : auditTimeline.length > 0 ? (
+              auditTimeline.map((entry) => (
                 <div
-                  key={activity.id}
+                  key={entry.id}
                   className="p-3.5 flex items-start gap-3 hover:bg-[#F8FAFC] dark:hover:bg-[#1E2436] transition-colors"
                 >
                   <div className="mt-0.5">
-                    <EngineeringStatusSymbol status={activity.status as any} size={14} />
+                    <EngineeringStatusSymbol
+                      status={
+                        entry.actionType.includes('failed') || entry.actionType.includes('rejected') || entry.actionType.includes('deleted')
+                          ? 'warning'
+                          : 'pass'
+                      }
+                      size={14}
+                    />
                   </div>
-                  <div className="flex-1">
-                    <div className="flex justify-between items-baseline">
-                      <h4 className="text-xs font-bold text-[#172033] dark:text-[#FFFFFF]">{activity.title}</h4>
-                      <span className="text-[11px] text-[#64708A] font-mono">{activity.timestamp}</span>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex justify-between items-baseline gap-2">
+                      <h4 className="text-xs font-bold text-[#172033] dark:text-[#FFFFFF] uppercase font-mono truncate">
+                        {entry.actionType.replace(/_/g, ' ')}
+                      </h4>
+                      <span className="text-[11px] text-[#64708A] font-mono shrink-0">
+                        {new Date(entry.timestamp).toLocaleString()}
+                      </span>
                     </div>
-                    <p className="text-xs text-[#64708A] mt-0.5">{activity.description}</p>
+                    <p className="text-xs text-[#64708A] mt-0.5">{entry.actionSummary}</p>
                   </div>
                 </div>
               ))
             ) : (
               <div className="p-8 text-center text-[#64708A] font-mono text-xs">
-                No recent activity records. Verified calculations and model revisions will appear here.
+                No recent audit events recorded for this workspace yet.
               </div>
             )}
           </div>
         </div>
 
-        {/* AI Recommendations (1 col) */}
+        {/* Live Engineering Advisories / Recommendations (1 col) */}
         <div className="space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-bold text-[#172033] dark:text-[#FFFFFF] uppercase tracking-wider font-mono flex items-center gap-1.5">
@@ -329,39 +478,41 @@ export default function DashboardPage() {
               Engineering Recommendations
             </h3>
             <span className="text-[10px] font-mono px-2 py-0.5 rounded-[4px] bg-[#7653C9]/10 text-[#7653C9] border border-[#7653C9]/25 font-bold">
-              Active
+              {engineeringWarnings.length > 0 ? `${engineeringWarnings.length} Advisories` : activeProject ? 'Verified' : 'Idle'}
             </span>
           </div>
 
           <div className="space-y-2.5">
-            {aiRecommendations.length > 0 ? (
-              aiRecommendations.map((rec) => (
+            {engineeringWarnings.length > 0 ? (
+              engineeringWarnings.slice(0, 4).map((w) => (
                 <div
-                  key={rec.id}
+                  key={w.id}
                   className="p-3.5 rounded-[10px] bg-[#FFFFFF] dark:bg-[#172033] border border-[#D9DFED] dark:border-[#28344E] hover:border-[#315EDE] shadow-panel transition-colors space-y-2"
                 >
-                  <div className="flex items-start justify-between">
-                    <h4 className="text-xs font-bold text-[#172033] dark:text-[#FFFFFF]">{rec.title}</h4>
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-[4px] bg-[#E9EDF7] dark:bg-[#1E2436] text-[#64708A]">
-                      {rec.project}
+                  <div className="flex items-start justify-between gap-2">
+                    <h4 className="text-xs font-bold text-[#172033] dark:text-[#FFFFFF]">{w.title}</h4>
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-[4px] bg-[#E9EDF7] dark:bg-[#1E2436] text-[#C78B3B] uppercase">
+                      {w.severity}
                     </span>
                   </div>
-                  <p className="text-xs text-[#64708A]">{rec.description}</p>
+                  <p className="text-xs text-[#64708A]">{w.reason}</p>
                   <button
                     onClick={() => {
                       setActivePage('workspace');
-                      sendCopilotMessage(rec.title);
+                      sendCopilotMessage(`Evaluate and propose a fix for engineering advisory: ${w.title}`);
                     }}
                     className="w-full text-left text-xs text-[#315EDE] hover:underline flex items-center justify-between pt-1 font-bold"
                   >
-                    <span>Evaluate in 3D Workspace</span>
+                    <span>Evaluate with Copilot</span>
                     <ArrowUpRight size={12} />
                   </button>
                 </div>
               ))
             ) : (
               <div className="p-8 text-center text-[#64708A] font-mono text-xs bg-[#FFFFFF] dark:bg-[#172033] rounded-[10px] border border-[#D9DFED] dark:border-[#28344E]">
-                No pending advisories. Active parameters satisfy verified solid mechanics criteria.
+                {activeProject
+                  ? 'No pending advisories. Active parameters satisfy verified solid mechanics criteria.'
+                  : 'Create or select a project to run automated engineering checks.'}
               </div>
             )}
           </div>

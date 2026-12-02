@@ -1,0 +1,173 @@
+import { describe, it, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { resetDatabase } from '../db/client.js';
+import { createProject } from '../services/projectService.js';
+import { reportService } from '../services/reportService.ts';
+import { executeEngineeringTool } from '../tools/engineeringTools.ts';
+import { EngineeringAgent } from '../services/engineeringAgent.ts';
+import { processOfflineChat } from '../services/providers/offlineProvider.ts';
+import { computeAnalysis, generateFatigueCurve } from '../../src/data/analysisResults.ts';
+import { calculateFullShaftAnalysis } from '../../src/engineering/index.ts';
+import { calculateMarinFactors, getMaterialFatigueData } from '../../src/engineering/fatigue/index.ts';
+import { getMaterialById } from '../../src/data/materials.ts';
+
+describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () => {
+  beforeEach(() => {
+    resetDatabase();
+  });
+
+  it('uses elasticModulus in GPa without 1000x division in reportService and run_design_verification', () => {
+    const project = createProject({
+      name: 'Modulus Consistency Shaft',
+      parameters: {
+        materialId: 'aisi-4140',
+        diameter: 45,
+        length: 320,
+        torque: 500,
+        force: 2500,
+        rpm: 1450,
+        safetyFactor: 2.0,
+        temperature: 60,
+        criterion: 'Von Mises',
+      },
+    });
+
+    const mat = getMaterialById('aisi-4140')!;
+    const expected = calculateFullShaftAnalysis({
+      torqueNm: 500,
+      radialForceN: 2500,
+      diameterMm: 45,
+      lengthMm: 320,
+      rpm: 1450,
+      yieldStrengthMPa: mat.yieldStrength,
+      tensileStrengthMPa: mat.tensileStrength,
+      elasticModulusGPa: mat.elasticModulus, // 205 GPa
+      targetSafetyFactor: 2.0,
+      operatingTempC: 60,
+      criterion: 'Von Mises',
+    });
+
+    const report = reportService.compileProjectReport(project.id);
+    assert.strictEqual(report.material.elasticModulusGPa, 205);
+    assert.ok(
+      Math.abs(report.calculations.maxDeflectionMm - expected.deflection.result.maxDeflectionMm) < 1e-6,
+      `Report deflection ${report.calculations.maxDeflectionMm} must equal direct engine ${expected.deflection.result.maxDeflectionMm}`
+    );
+    assert.ok(report.calculations.maxDeflectionMm < 0.05, 'Deflection must not be inflated 1000x');
+
+    const verRaw = executeEngineeringTool('run_design_verification', JSON.stringify({ projectId: project.id }));
+    const ver = JSON.parse(verRaw);
+    assert.strictEqual(ver.success, true);
+    assert.strictEqual(ver.overallStatus, 'Passed', 'Valid 45mm AISI 4140 shaft must pass deflection verification');
+  });
+
+  it('validate_design_results refuses to fabricate default stress/deflection when inputs are missing', () => {
+    const project = createProject({
+      name: 'Missing Results Validation Guard',
+      parameters: { materialId: 'aisi-4140', diameter: 45, length: 320 },
+    });
+
+    const resRaw = executeEngineeringTool('validate_design_results', JSON.stringify({ projectId: project.id }));
+    const res = JSON.parse(resRaw);
+    assert.strictEqual(res.success, false);
+    assert.strictEqual(res.overallStatus, 'UNAVAILABLE');
+    assert.ok(res.missingInputs.includes('equivalentStressMPa'));
+    assert.ok(res.missingInputs.includes('maxDeflectionMm'));
+  });
+
+  it('calculate_required_shaft_diameter combined sizing requires yieldStrengthMPa or project material', () => {
+    const resRaw = executeEngineeringTool(
+      'calculate_required_shaft_diameter',
+      JSON.stringify({ torqueNm: 500, radialForceN: 2500, lengthMm: 320, safetyFactor: 2.0 })
+    );
+    const res = JSON.parse(resRaw);
+    assert.strictEqual(res.success, false);
+    assert.match(res.error, /yieldStrengthMPa/i);
+  });
+
+  it('resolves non-4140 project materials (Aluminum 6061-T6, Sy=276 MPa) dynamically in offline agent & provider', () => {
+    const project = createProject({
+      name: 'Lightweight 6061-T6 Shaft',
+      parameters: {
+        materialId: 'al-6061-t6',
+        diameter: 45,
+        length: 320,
+        torque: 500,
+        force: 2500,
+        rpm: 1450,
+        safetyFactor: 2.0,
+      },
+    });
+
+    const agent = new EngineeringAgent({ projectId: project.id });
+    const audit = agent.executeWorkflow('What is still incomplete?');
+    assert.ok(audit.message.content.includes('276'), 'Audit summary must display Al 6061-T6 Sy=276 MPa');
+    assert.ok(!audit.message.content.includes('655'), 'Must not fall back to AISI 4140 Sy=655 MPa');
+
+    const offline = processOfflineChat(
+      [{ role: 'user', content: 'Verify this shaft design and calculate deflection.' }],
+      { id: project.id, ...project.parameters }
+    );
+    assert.ok(offline.message.content.includes('276 MPa'), 'Offline verification must report 276 MPa yield strength');
+    assert.ok(!offline.message.content.includes('655 MPa'), 'Offline verification must not substitute 655 MPa');
+    assert.strictEqual(offline.engineeringResult?.inputs?.yieldStrengthMPa, 276);
+    assert.strictEqual(offline.engineeringResult?.inputs?.elasticModulusGPa, 68.9);
+
+    const fosExplanation = processOfflineChat(
+      [{ role: 'user', content: 'Evaluate safety factor for this design.' }],
+      { id: project.id, ...project.parameters }
+    );
+    assert.ok(fosExplanation.message.content.includes('276'), 'Safety factor query must use active 276 MPa yield strength');
+  });
+
+  it('aligns frontend computeAnalysis and generateFatigueCurve with Marin factors and Basquin S-N model', () => {
+    const steelParams = {
+      materialId: 'aisi-4140',
+      diameter: 45,
+      length: 320,
+      torque: 500,
+      force: 2500,
+      rpm: 1450,
+      safetyFactor: 2.0,
+      temperature: 60,
+      criterion: 'Von Mises' as const,
+    };
+
+    const alParams = {
+      ...steelParams,
+      materialId: 'al-6061-t6',
+      diameter: 30,
+      torque: 650,
+      force: 5500,
+    };
+
+    const alCurve = generateFatigueCurve(alParams);
+    assert.ok(alCurve.length > 5);
+    // Aluminum has no endurance plateau so stress strictly decreases from 1e6 to 1e7
+    const pt1e6 = alCurve.find((p) => p.cycles === 1000000)!;
+    const pt1e7 = alCurve.find((p) => p.cycles === 10000000)!;
+    assert.ok(pt1e7.stress < pt1e6.stress, 'Aluminum S-N curve must continue descending past 1e6 cycles');
+
+    const steelCurve = generateFatigueCurve(steelParams);
+    const steelMat = getMaterialById('aisi-4140')!;
+    const steelFatigue = getMaterialFatigueData('aisi-4140')!;
+    const expectedMarin = calculateMarinFactors({
+      unmodifiedEnduranceLimitMpa: steelFatigue.unmodifiedEnduranceLimitMpa,
+      sutMpa: steelMat.tensileStrength,
+      diameterMm: steelParams.diameter,
+      surfaceFinish: 'machined',
+      loadingMode: 'combined',
+      operatingTempC: steelParams.temperature,
+      reliabilityPercent: 90,
+    });
+    const steel1e7 = steelCurve.find((p) => p.cycles === 10000000)!;
+    assert.strictEqual(
+      steel1e7.stress,
+      expectedMarin.modifiedEnduranceLimitMpa,
+      'Steel plateau on S-N chart must match Marin-derated endurance limit Se'
+    );
+
+    const alRes = computeAnalysis(alParams);
+    assert.ok(alRes.fatigueLife < 1e7, 'High-stress Aluminum shaft must evaluate finite fatigue life');
+  });
+});

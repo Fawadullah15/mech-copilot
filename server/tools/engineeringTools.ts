@@ -6,11 +6,41 @@ import { materials } from '../../src/data/materials.ts';
 import { computeShaftGeometryModel, computeDrawingLayout } from '../../src/engineering/drawing/drawingGeometry.ts';
 import { generateDrawingDimensions } from '../../src/engineering/drawing/dimensionGenerator.ts';
 import { runDesignVerification } from '../../src/engineering/drawing/drawingVerification.ts';
-import { getAllProjects, getProjectById, createProject, updateProject } from '../services/projectService.js';
+import {
+  getAllProjects,
+  queryProjects,
+  getProjectById,
+  createProject,
+  updateProject,
+  duplicateProject,
+  archiveProject,
+  unarchiveProject,
+  restoreDeletedProject,
+  findSimilarProjectsByName,
+  ProjectConflictError,
+} from '../services/projectService.js';
 import { createDesignVersion, getVersionsByProjectId } from '../services/versionService.js';
-import { createConversation } from '../services/conversationService.js';
-import { reportService } from '../services/reportService.ts';
+import { resolveEngineeringMaterial } from '../services/resourceService.js';
+import { componentService } from '../services/componentService.js';
+import { analysisService } from '../services/analysisService.js';
+import { projectHistoryService } from '../services/projectHistoryService.js';
+import { exportProjectDrawing } from '../services/drawingExportService.js';
+import { createConversation, updateConversationContext } from '../services/conversationService.js';
+import { checkProjectPermission, getUserById } from '../services/authService.js';
+import { reportService, toVerificationAnalysisResult } from '../services/reportService.ts';
 import { documentService } from '../services/documentService.ts';
+import { cadIngestionService } from '../services/cadIngestionService.js';
+import { camInspectionService } from '../services/cam/camInspectionService.js';
+import { manufacturingResourceService } from '../services/manufacturingResourceService.js';
+import { processPlanningService } from '../services/processPlanning/processPlanningService.js';
+import { benchmarkService } from '../services/benchmark/benchmarkService.js';
+import { benchmarkReportGenerator } from '../services/benchmark/benchmarkReportGenerator.js';
+import {
+  domainExtensionMetadata,
+  domainExtensionDeclarations,
+  hasDomainExtensionTool,
+  executeDomainExtensionTool,
+} from './domainToolsExtension.ts';
 
 // ============================================================================
 // 1. Tool Permission Classifications (Prompt 05 Section 6)
@@ -31,8 +61,13 @@ export interface ToolMetadata {
 
 // --- PROJECT TOOLS ---
 export const createProjectSchema = z.object({
-  name: z.string().min(1).describe('Descriptive project title (e.g. "Industrial Conveyor Drive Shaft")'),
-  description: z.string().optional().describe('Engineering specification or design intent'),
+  name: z.string().min(1).describe('Descriptive project title (e.g. "Industrial Gearbox Design")'),
+  description: z.string().optional().describe('Engineering specification, purpose, or design intent'),
+  type: z.string().optional().describe('Project category/type (e.g. "Gearbox Design", "Shaft Design")'),
+  engineeringCategory: z.string().optional().describe('Engineering discipline category'),
+  tags: z.array(z.string()).optional().describe('Classification tags'),
+  idempotencyKey: z.string().optional().describe('Optional idempotency key to avoid duplicate creation'),
+  reuseExisting: z.boolean().optional().describe('If true and an exact project name exists, return the existing project'),
   materialId: z.string().optional().describe('Initial material ID (e.g. "aisi-4140")'),
   diameter: z.number().positive().optional().describe('Initial shaft diameter in mm'),
   length: z.number().positive().optional().describe('Initial shaft span length in mm'),
@@ -47,11 +82,18 @@ export const createProjectSchema = z.object({
 
 export const getProjectSchema = z.object({
   projectId: z.string().optional().describe('Project identifier. Defaults to active or most recent project.'),
+  name: z.string().optional().describe('Optional project name lookup if ID is unknown.'),
 });
 
 export const updateProjectSchema = z.object({
   projectId: z.string().optional().describe('Project identifier to update.'),
   name: z.string().optional().describe('Updated project name'),
+  description: z.string().optional().describe('Updated engineering purpose / description'),
+  type: z.string().optional().describe('Updated project type'),
+  engineeringCategory: z.string().optional().describe('Updated engineering category'),
+  status: z.string().optional().describe('Updated lifecycle status (Draft, Active, In Progress, Review, Completed, Archived)'),
+  tags: z.array(z.string()).optional().describe('Updated project tags'),
+  expectedVersion: z.number().int().positive().optional().describe('Optional optimistic lock version'),
   materialId: z.string().optional().describe('Certified material identifier'),
   diameter: z.number().positive().optional().describe('Shaft outer diameter in mm'),
   length: z.number().positive().optional().describe('Shaft span length in mm'),
@@ -71,7 +113,47 @@ export const saveProjectSchema = z.object({
 });
 
 export const listProjectsSchema = z.object({
+  search: z.string().optional().describe('Search query by name, code, description, or tag'),
+  status: z.string().optional().describe('Filter by lifecycle status (e.g. Active, Archived, Draft)'),
+  category: z.string().optional().describe('Filter by project type/category'),
   limit: z.number().positive().optional().default(20).describe('Max number of projects to return'),
+});
+
+export const duplicateProjectSchema = z.object({
+  projectId: z.string().optional().describe('Source project ID to duplicate'),
+  newName: z.string().optional().describe('Name for the duplicated project'),
+});
+
+export const archiveProjectSchema = z.object({
+  projectId: z.string().optional().describe('Project ID to archive'),
+});
+
+export const restoreProjectSchema = z.object({
+  projectId: z.string().describe('Project ID to unarchive or restore from deleted items'),
+  targetStatus: z.string().optional().describe('Optional restored status when unarchiving (default: Active)'),
+});
+
+export const listProjectComponentsSchema = z.object({
+  projectId: z.string().optional().describe('Target project ID'),
+});
+
+export const getComponentDetailsSchema = z.object({
+  projectId: z.string().optional().describe('Target project ID'),
+  componentId: z.string().optional().describe('Component ID (or componentName if ID omitted)'),
+  componentName: z.string().optional().describe('Component name filter if componentId omitted'),
+});
+
+export const retrieveProjectHistorySchema = z.object({
+  projectId: z.string().optional().describe('Target project ID'),
+});
+
+export const listProjectFilesSchema = z.object({
+  projectId: z.string().optional().describe('Target project ID'),
+  formatCategory: z.string().optional().describe('Optional category filter'),
+});
+
+export const retrieveProjectReportsSchema = z.object({
+  projectId: z.string().optional().describe('Target project ID'),
 });
 
 // --- SHAFT DESIGN TOOLS ---
@@ -95,6 +177,7 @@ export const updateShaftSchema = z.object({
 });
 
 export const addShaftSectionSchema = z.object({
+  projectId: z.string().optional().describe('Target project identifier'),
   sectionType: z.enum(['journal', 'step', 'hub', 'seat']).describe('Type of stepped feature to add'),
   diameterMm: z.number().positive().describe('Section diameter in mm'),
   lengthMm: z.number().positive().describe('Section length in mm'),
@@ -102,6 +185,7 @@ export const addShaftSectionSchema = z.object({
 });
 
 export const removeShaftFeatureSchema = z.object({
+  projectId: z.string().optional().describe('Target project identifier'),
   featureType: z.enum(['keyway', 'chamfer', 'fillet', 'undercut']).describe('Shaft feature to remove'),
 });
 
@@ -276,15 +360,16 @@ export const runFullShaftAnalysisSchema = z.object({
 
 const shaftConfigSchema = z.object({
   name: z.string().default('Configuration'),
+  materialId: z.string().optional(),
   torqueNm: z.number(),
   radialForceN: z.number().default(0),
   diameterMm: z.number(),
   lengthMm: z.number(),
   rpm: z.number().default(1450),
-  yieldStrengthMPa: z.number().default(655),
-  tensileStrengthMPa: z.number().default(1020),
-  elasticModulusGPa: z.number().default(205),
-  densityKgM3: z.number().default(7850),
+  yieldStrengthMPa: z.number().positive().optional(),
+  tensileStrengthMPa: z.number().positive().optional(),
+  elasticModulusGPa: z.number().positive().optional(),
+  densityKgM3: z.number().positive().optional(),
   targetSafetyFactor: z.number().default(2.0),
   criterion: z.enum(['Tresca', 'Von Mises']).optional().default('Von Mises'),
 });
@@ -545,7 +630,63 @@ export const toolMetadataRegistry: Record<string, ToolMetadata> = {
   list_projects: {
     name: 'list_projects',
     category: 'Project',
-    description: 'Lists existing engineering projects stored in database.',
+    description: 'Lists or searches existing engineering projects stored in SQLite workspace database.',
+    permission: 'READ_ONLY',
+    requiresApproval: false,
+  },
+  duplicate_project: {
+    name: 'duplicate_project',
+    category: 'Project',
+    description: 'Duplicates an existing engineering project along with its components, revisions, and parameters.',
+    permission: 'REVERSIBLE',
+    requiresApproval: true,
+  },
+  archive_project: {
+    name: 'archive_project',
+    category: 'Project',
+    description: 'Archives a project safely while preserving all files, revisions, analyses, and reports.',
+    permission: 'REVERSIBLE',
+    requiresApproval: true,
+  },
+  restore_project: {
+    name: 'restore_project',
+    category: 'Project',
+    description: 'Restores an archived or soft-deleted project back to active workspace status.',
+    permission: 'REVERSIBLE',
+    requiresApproval: true,
+  },
+  list_project_components: {
+    name: 'list_project_components',
+    category: 'Project',
+    description: 'Lists mechanical components and active revisions belonging to the target project.',
+    permission: 'READ_ONLY',
+    requiresApproval: false,
+  },
+  get_component_details: {
+    name: 'get_component_details',
+    category: 'Project',
+    description: 'Retrieves detailed component metadata, revision history, linked CAD files, and analysis runs.',
+    permission: 'READ_ONLY',
+    requiresApproval: false,
+  },
+  retrieve_project_history: {
+    name: 'retrieve_project_history',
+    category: 'Project',
+    description: 'Retrieves the complete chronological engineering history (revisions, analyses, DFM, CAM, process plans, simulations, reports, audit logs).',
+    permission: 'READ_ONLY',
+    requiresApproval: false,
+  },
+  list_project_files: {
+    name: 'list_project_files',
+    category: 'Project',
+    description: 'Lists uploaded CAD, DXF, mesh, and G-code files attached to the project with processing status and SHA-256 checksums.',
+    permission: 'READ_ONLY',
+    requiresApproval: false,
+  },
+  retrieve_project_reports: {
+    name: 'retrieve_project_reports',
+    category: 'Drawing & Reporting',
+    description: 'Retrieves persisted PDF/JSON engineering reports and current verification summary for the project.',
     permission: 'READ_ONLY',
     requiresApproval: false,
   },
@@ -773,6 +914,41 @@ export const toolMetadataRegistry: Record<string, ToolMetadata> = {
     name: 'prepare_print_document',
     category: 'Drawing & Reporting',
     description: 'Prepares print-ready document layout and triggers browser print dialog for engineering report or drawing.',
+    permission: 'REVERSIBLE',
+    requiresApproval: false,
+  },
+  list_project_gcode_files: {
+    name: 'list_project_gcode_files',
+    category: 'CAD',
+    description: 'Lists uploaded CNC G-code programs in the active project along with available CNC machines for CAM inspection.',
+    permission: 'READ_ONLY',
+    requiresApproval: false,
+  },
+  inspect_gcode_program: {
+    name: 'inspect_gcode_program',
+    category: 'CAD',
+    description: 'Parses an uploaded CNC G-code program, checks machine compatibility, cutting physics, and risks, and saves a deterministic CAM inspection report without modifying the original file.',
+    permission: 'REVERSIBLE',
+    requiresApproval: false,
+  },
+  generate_manufacturing_process_plan: {
+    name: 'generate_manufacturing_process_plan',
+    category: 'CAD',
+    description: 'Generates a traceable manufacturing process plan from an inspected CAD part, selecting compatible machines and tools, sequencing operations, estimating batch production time, and evaluating optimizations.',
+    permission: 'REVERSIBLE',
+    requiresApproval: false,
+  },
+  approve_manufacturing_process_plan: {
+    name: 'approve_manufacturing_process_plan',
+    category: 'CAD',
+    description: 'Approves and locks a manufacturing process plan revision for production. Requires explicit user confirmation.',
+    permission: 'HIGH_IMPACT',
+    requiresApproval: true,
+  },
+  run_cnc_simulation: {
+    name: 'run_cnc_simulation',
+    category: 'CAD',
+    description: 'Executes high-fidelity CNC toolpath simulation, collision detection (tool/holder/fixture/overtravel), material removal calculation, and cutting stability analysis.',
     permission: 'REVERSIBLE',
     requiresApproval: false,
   },
@@ -1018,6 +1194,128 @@ export const toolMetadataRegistry: Record<string, ToolMetadata> = {
     permission: 'READ_ONLY',
     requiresApproval: false,
   },
+
+  // --- Industrial Pilot & Real Factory Validation Tools (Prompt 10) ---
+  create_pilot_project: {
+    name: 'create_pilot_project',
+    category: 'Project',
+    description: 'Registers an industrial pilot partner organization and primary manufacturing site profile.',
+    permission: 'REVERSIBLE',
+    requiresApproval: false,
+  },
+  register_pilot_machine: {
+    name: 'register_pilot_machine',
+    category: 'CAD',
+    description: 'Registers a physical on-site CNC machine profile with calibrated travels, spindle envelope, and provenance.',
+    permission: 'REVERSIBLE',
+    requiresApproval: false,
+  },
+  register_pilot_tooling: {
+    name: 'register_pilot_tooling',
+    category: 'CAD',
+    description: 'Registers physical cutting tool and toolholder assembly measurements including runout (TIR) and gauge length.',
+    permission: 'REVERSIBLE',
+    requiresApproval: false,
+  },
+  import_validation_dataset: {
+    name: 'import_validation_dataset',
+    category: 'CAD',
+    description: 'Bundles CAD model, CAM program, machine profile, tooling, and quotation into a traceable validation dataset with SHA-256 fingerprints.',
+    permission: 'REVERSIBLE',
+    requiresApproval: false,
+  },
+  compare_engineering_results: {
+    name: 'compare_engineering_results',
+    category: 'Drawing & Reporting',
+    description: 'Evaluates engineering predictions against empirical/CMM measurements across 7 engineering disciplines with discrete statuses.',
+    permission: 'READ_ONLY',
+    requiresApproval: false,
+  },
+  record_production_observation: {
+    name: 'record_production_observation',
+    category: 'Drawing & Reporting',
+    description: 'Records actual shop-floor observations (setup time, cycle time, scrap, chatter, tool wear) for a validation dataset.',
+    permission: 'REVERSIBLE',
+    requiresApproval: false,
+  },
+  submit_engineering_review: {
+    name: 'submit_engineering_review',
+    category: 'Drawing & Reporting',
+    description: 'Records licensed manufacturing engineer formal review, observations, and disposition while keeping engine results immutable.',
+    permission: 'HIGH_IMPACT',
+    requiresApproval: true,
+  },
+  generate_pilot_report: {
+    name: 'generate_pilot_report',
+    category: 'Drawing & Reporting',
+    description: 'Compiles the formal 22-section markdown validation report with SHA-256 digital fingerprint and pilot readiness decision.',
+    permission: 'HIGH_IMPACT',
+    requiresApproval: false,
+  },
+  create_benchmark_campaign: {
+    name: 'create_benchmark_campaign',
+    category: 'Drawing & Reporting',
+    description: 'Creates a five-component industrial benchmark validation campaign.',
+    permission: 'REVERSIBLE',
+    requiresApproval: true,
+  },
+  register_benchmark_component: {
+    name: 'register_benchmark_component',
+    category: 'CAD',
+    description: 'Registers a mechanical component in a five-component benchmark campaign.',
+    permission: 'REVERSIBLE',
+    requiresApproval: true,
+  },
+  import_reference_evidence: {
+    name: 'import_reference_evidence',
+    category: 'Drawing & Reporting',
+    description: 'Imports independent reference measurements from an external engineering source without modifying existing evidence.',
+    permission: 'REVERSIBLE',
+    requiresApproval: true,
+  },
+  run_component_validation: {
+    name: 'run_component_validation',
+    category: 'Engineering Calculations',
+    description: 'Executes Quantum MechAI deterministic analyses across geometry, mechanics, DFM, process planning, physics, CAM, simulation, stability, and cost.',
+    permission: 'READ_ONLY',
+    requiresApproval: false,
+  },
+  compare_engineering_reference: {
+    name: 'compare_engineering_reference',
+    category: 'Drawing & Reporting',
+    description: 'Compares Quantum MechAI results against independent reference evidence, preserving failed revisions.',
+    permission: 'READ_ONLY',
+    requiresApproval: false,
+  },
+  calculate_validation_metrics: {
+    name: 'calculate_validation_metrics',
+    category: 'Engineering Calculations',
+    description: 'Retrieves unit-segregated numerical error metrics (MAE, MAPE, RMSE, Max Error) and categorical agreement counts.',
+    permission: 'READ_ONLY',
+    requiresApproval: false,
+  },
+  record_engineer_assessment: {
+    name: 'record_engineer_assessment',
+    category: 'Drawing & Reporting',
+    description: 'Records an authorized human engineer assessment and disputed findings. Copilot cannot self-approve.',
+    permission: 'HIGH_IMPACT',
+    requiresApproval: true,
+  },
+  create_corrective_action: {
+    name: 'create_corrective_action',
+    category: 'Drawing & Reporting',
+    description: 'Creates a traceable corrective action tracking a failed engineering comparison.',
+    permission: 'REVERSIBLE',
+    requiresApproval: true,
+  },
+  regenerate_validation_report: {
+    name: 'regenerate_validation_report',
+    category: 'Drawing & Reporting',
+    description: 'Generates SHA-256 signed component validation report or 21-section five-component campaign report.',
+    permission: 'READ_ONLY',
+    requiresApproval: false,
+  },
+  ...domainExtensionMetadata,
 };
 
 // Aliases
@@ -1028,6 +1326,105 @@ toolMetadataRegistry.save_design_version = toolMetadataRegistry.save_project;
 // 4. OpenAI Function Definitions Array
 // ============================================================================
 export const engineeringTools = [
+  // 0a. list_project_gcode_files
+  {
+    type: 'function' as const,
+    function: {
+      name: 'list_project_gcode_files',
+      description: 'Lists uploaded G-code / NC files in the active project and available CNC machines from the Manufacturing Resource Database.',
+      parameters: {
+        type: 'object',
+        properties: {
+          projectId: { type: 'string', description: 'Optional project ID (defaults to active project)' },
+        },
+        required: [],
+      },
+    },
+  },
+  // 0b. inspect_gcode_program
+  {
+    type: 'function' as const,
+    function: {
+      name: 'inspect_gcode_program',
+      description: 'Deterministically parses an uploaded CNC G-code file, evaluates machine limits, cutting physics, toolpath risks, cycle time, and saves an inspection report to the project without modifying the original G-code.',
+      parameters: {
+        type: 'object',
+        properties: {
+          fileId: { type: 'string', description: 'Uploaded G-code file ID (e.g. file-...)' },
+          machineId: { type: 'string', description: 'Selected CNC machine ID from Manufacturing Resource Database' },
+          materialId: { type: 'string', description: 'Selected stock material ID' },
+          cadFileId: { type: 'string', description: 'Optional linked CAD part file ID for stock simulation' },
+          toolDiameterMm: { type: 'number', description: 'Active cutting tool diameter in mm' },
+          fluteCount: { type: 'number', description: 'Tool flute count' },
+          axialDepthMm: { type: 'number', description: 'Axial depth of cut ap in mm' },
+        },
+        required: ['fileId'],
+      },
+    },
+  },
+  // 0c. generate_manufacturing_process_plan
+  {
+    type: 'function' as const,
+    function: {
+      name: 'generate_manufacturing_process_plan',
+      description: 'Generates a deterministic manufacturing process plan for an inspected CAD part using Phase 2 machines, tools, and materials.',
+      parameters: {
+        type: 'object',
+        properties: {
+          fileId: { type: 'string', description: 'Inspected CAD file ID' },
+          materialId: { type: 'string', description: 'Selected material ID' },
+          machineId: { type: 'string', description: 'Optional preferred CNC machine ID' },
+          targetProcess: { type: 'string', enum: ['auto', '2_axis_turning', '3_axis_milling', 'turning_and_milling'] },
+          batchProfile: { type: 'string', enum: ['prototype', 'small_batch', 'medium_batch', 'large_batch'] },
+          quantity: { type: 'number', description: 'Production batch quantity' },
+        },
+        required: ['fileId'],
+      },
+    },
+  },
+  // 0d. approve_manufacturing_process_plan
+  {
+    type: 'function' as const,
+    function: {
+      name: 'approve_manufacturing_process_plan',
+      description: 'Approves a draft manufacturing process plan revision after explicit user confirmation.',
+      parameters: {
+        type: 'object',
+        properties: {
+          planId: { type: 'string', description: 'Process plan ID to approve' },
+          notes: { type: 'string', description: 'Approval notes' },
+        },
+        required: ['planId'],
+      },
+    },
+  },
+  // 0e. run_cnc_simulation
+  {
+    type: 'function' as const,
+    function: {
+      name: 'run_cnc_simulation',
+      description: 'Runs high-fidelity CNC toolpath simulation, collision checks, material removal, and chatter stability analysis.',
+      parameters: {
+        type: 'object',
+        properties: {
+          projectId: { type: 'string', description: 'Project ID' },
+          machineId: { type: 'string', description: 'Machine ID to simulate on' },
+          cadFileId: { type: 'string', description: 'Optional target CAD file ID' },
+          gcodeFileId: { type: 'string', description: 'Optional G-code file ID' },
+          stockDimensions: {
+            type: 'object',
+            properties: {
+              lengthX: { type: 'number' },
+              widthY: { type: 'number' },
+              heightZ: { type: 'number' },
+            },
+            required: ['lengthX', 'widthY', 'heightZ'],
+          },
+        },
+        required: ['projectId', 'machineId', 'stockDimensions'],
+      },
+    },
+  },
   // 1. calculate_required_shaft_diameter
   {
     type: 'function' as const,
@@ -1315,11 +1712,16 @@ export const engineeringTools = [
     type: 'function' as const,
     function: {
       name: 'update_project',
-      description: 'Updates active project engineering parameters (diameter, length, torque, force, material, speed, safety factor).',
+      description: 'Updates project metadata (name, description, status, type, tags) and/or engineering parameters.',
       parameters: {
         type: 'object',
         properties: {
           projectId: { type: 'string', description: 'Project ID' },
+          name: { type: 'string', description: 'Updated project name' },
+          description: { type: 'string', description: 'Updated engineering purpose / description' },
+          type: { type: 'string', description: 'Project type' },
+          engineeringCategory: { type: 'string', description: 'Engineering category' },
+          status: { type: 'string', description: 'Lifecycle status (Draft, Active, In Progress, Review, Completed, Archived)' },
           materialId: { type: 'string', description: 'Material ID' },
           diameter: { type: 'number', description: 'Shaft diameter in mm' },
           length: { type: 'number', description: 'Shaft length in mm' },
@@ -2168,6 +2570,276 @@ export const engineeringTools = [
       },
     },
   },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'create_benchmark_campaign',
+      description: 'Creates a five-component industrial benchmark validation campaign.',
+      parameters: {
+        type: 'object',
+        properties: {
+          organizationId: { type: 'string', description: 'Pilot organization ID' },
+          campaignCode: { type: 'string', description: 'Unique campaign code' },
+          title: { type: 'string', description: 'Campaign title' },
+          description: { type: 'string', description: 'Campaign description' },
+        },
+        required: ['organizationId', 'campaignCode', 'title'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'register_benchmark_component',
+      description: 'Registers a mechanical component in a five-component benchmark campaign.',
+      parameters: {
+        type: 'object',
+        properties: {
+          campaignId: { type: 'string', description: 'Campaign ID' },
+          componentCode: { type: 'string', description: 'Unique component code' },
+          componentCategory: {
+            type: 'string',
+            enum: ['rotating_shaft', 'mounting_bracket', 'bearing_housing', 'gear_component', 'machined_plate', 'other'],
+            description: 'Component category',
+          },
+          name: { type: 'string', description: 'Component name' },
+          partNumber: { type: 'string', description: 'Part number' },
+        },
+        required: ['campaignId', 'componentCode', 'componentCategory', 'name', 'partNumber'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'import_reference_evidence',
+      description: 'Records immutable independent reference evidence supplied by an external engineer or CMM report.',
+      parameters: {
+        type: 'object',
+        properties: {
+          componentId: { type: 'string', description: 'Component ID' },
+          domain: { type: 'string', description: 'Validation domain' },
+          metricKey: { type: 'string', description: 'Metric key' },
+          metricLabel: { type: 'string', description: 'Metric label' },
+          referenceValue: { type: 'number', description: 'Numeric reference value' },
+          referenceText: { type: 'string', description: 'Text/categorical reference' },
+          unit: { type: 'string', description: 'Measurement unit' },
+          sourceType: { type: 'string', description: 'Independent source type' },
+          sourceDetail: { type: 'string', description: 'Source document or lab' },
+          measurementMethod: { type: 'string', description: 'Measurement method' },
+          responsibleReviewer: { type: 'string', description: 'Responsible human engineer' },
+          measurementDate: { type: 'string', description: 'ISO date' },
+        },
+        required: ['componentId', 'domain', 'metricKey', 'metricLabel', 'unit', 'sourceType', 'sourceDetail', 'measurementMethod', 'responsibleReviewer', 'measurementDate'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'run_component_validation',
+      description: 'Executes Quantum MechAI deterministic validation analysis across 9 engineering domains for a benchmark component.',
+      parameters: {
+        type: 'object',
+        properties: {
+          componentId: { type: 'string', description: 'Benchmark component ID' },
+        },
+        required: ['componentId'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'compare_engineering_reference',
+      description: 'Compares component analysis results against independent reference evidence preserving revision history.',
+      parameters: {
+        type: 'object',
+        properties: {
+          componentId: { type: 'string', description: 'Benchmark component ID' },
+        },
+        required: ['componentId'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'calculate_validation_metrics',
+      description: 'Computes/fetches unit-segregated MAE, MAPE, Max Error, RMSE, and categorical agreement metrics.',
+      parameters: {
+        type: 'object',
+        properties: {
+          campaignId: { type: 'string', description: 'Campaign ID' },
+          componentId: { type: 'string', description: 'Optional component ID' },
+        },
+        required: ['campaignId'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'record_engineer_assessment',
+      description: 'Records an authorized human engineer assessment (Accepted/Disputed/Rejected). Never self-approved by Copilot.',
+      parameters: {
+        type: 'object',
+        properties: {
+          componentId: { type: 'string', description: 'Component ID' },
+          reviewerName: { type: 'string', description: 'Engineer name' },
+          reviewerRole: { type: 'string', description: 'Engineer role' },
+          decision: { type: 'string', description: 'Assessment decision' },
+          comments: { type: 'string', description: 'Technical justification' },
+        },
+        required: ['componentId', 'reviewerName', 'reviewerRole', 'decision', 'comments'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'create_corrective_action',
+      description: 'Logs an engineering discrepancy corrective action on a failed or disputed benchmark comparison.',
+      parameters: {
+        type: 'object',
+        properties: {
+          componentId: { type: 'string', description: 'Component ID' },
+          comparisonResultId: { type: 'string', description: 'Failed comparison ID' },
+          affectedSubsystem: { type: 'string', description: 'Affected engineering subsystem' },
+          issueCategory: { type: 'string', description: 'Issue category' },
+          title: { type: 'string', description: 'Action title' },
+          description: { type: 'string', description: 'Discrepancy details' },
+        },
+        required: ['componentId', 'affectedSubsystem', 'issueCategory', 'title', 'description'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'regenerate_validation_report',
+      description: 'Generates SHA-256 signed component or 21-section five-component campaign report.',
+      parameters: {
+        type: 'object',
+        properties: {
+          campaignId: { type: 'string', description: 'Campaign ID' },
+          componentId: { type: 'string', description: 'Optional component ID for single-component report' },
+        },
+        required: ['campaignId'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'duplicate_project',
+      description: 'Duplicates an existing engineering project including its components, revisions, and parameters.',
+      parameters: {
+        type: 'object',
+        properties: {
+          projectId: { type: 'string', description: 'Source project ID' },
+          newName: { type: 'string', description: 'Name for duplicated project' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'archive_project',
+      description: 'Archives a project without deleting any files, versions, or history.',
+      parameters: {
+        type: 'object',
+        properties: {
+          projectId: { type: 'string', description: 'Project ID to archive' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'restore_project',
+      description: 'Restores an archived or soft-deleted project back to Active status.',
+      parameters: {
+        type: 'object',
+        properties: {
+          projectId: { type: 'string', description: 'Project ID to restore' },
+          targetStatus: { type: 'string', description: 'Restored lifecycle status (default: Active)' },
+        },
+        required: ['projectId'],
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'list_project_components',
+      description: 'Lists mechanical components and active revisions for the active or specified project.',
+      parameters: {
+        type: 'object',
+        properties: {
+          projectId: { type: 'string', description: 'Target project ID' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'get_component_details',
+      description: 'Gets component parameters, revisions, linked files, and analysis history.',
+      parameters: {
+        type: 'object',
+        properties: {
+          projectId: { type: 'string', description: 'Target project ID' },
+          componentId: { type: 'string', description: 'Component ID' },
+          componentName: { type: 'string', description: 'Component name if ID unknown' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'retrieve_project_history',
+      description: 'Retrieves complete engineering history (revisions, analyses, DFM, CAM, process plans, simulations, reports, audit logs) for a project.',
+      parameters: {
+        type: 'object',
+        properties: {
+          projectId: { type: 'string', description: 'Target project ID' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'list_project_files',
+      description: 'Lists all CAD, DXF, STL, and G-code files uploaded to the project.',
+      parameters: {
+        type: 'object',
+        properties: {
+          projectId: { type: 'string', description: 'Target project ID' },
+          formatCategory: { type: 'string', description: 'Optional format filter (cad_part, drawing, cam_gcode, etc.)' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'retrieve_project_reports',
+      description: 'Retrieves saved certified reports and current verification summary for the project.',
+      parameters: {
+        type: 'object',
+        properties: {
+          projectId: { type: 'string', description: 'Target project ID' },
+        },
+      },
+    },
+  },
+  ...domainExtensionDeclarations,
 ];
 
 // Aliases for backward compatibility
@@ -2253,6 +2925,11 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     }
 
     const meta = getToolMetadata(name);
+    const listScopedProjects = () =>
+      getAllProjects({
+        workspaceIds: context?.workspaceIds,
+        userId: context?.userId,
+      });
 
     // ------------------------------------------------------------------------
     // TOOL: calculate_required_shaft_diameter / calculate_required_diameter
@@ -2261,7 +2938,20 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const parsed = calculateRequiredDiameterSchema.parse(args);
 
       if (parsed.radialForceN && parsed.lengthMm) {
-        const yieldStrength = parsed.yieldStrengthMPa || 655;
+        const activeProj = context?.projectId ? getProjectById(context.projectId) : null;
+        const projMat = activeProj?.parameters?.materialId
+          ? resolveEngineeringMaterial(activeProj.parameters.materialId)
+          : null;
+        const yieldStrength = parsed.yieldStrengthMPa ?? projMat?.yieldStrength;
+        const elasticModulusGPa = parsed.elasticModulusGPa ?? projMat?.elasticModulus;
+
+        if (!yieldStrength || !elasticModulusGPa) {
+          return JSON.stringify({
+            success: false,
+            error: 'yieldStrengthMPa (or an assigned project material with valid mechanical properties) is required for combined shaft sizing.',
+          }, null, 2);
+        }
+
         const targetFoS = parsed.safetyFactor || 2.0;
         const sizingResult = solveMinimumShaftDiameterCombined({
           torqueNm: parsed.torqueNm,
@@ -2271,7 +2961,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           yieldStrengthMPa: yieldStrength,
           targetSafetyFactor: targetFoS,
           criterion: (parsed.criterion as YieldCriterion) || 'Von Mises',
-          elasticModulusGPa: parsed.elasticModulusGPa || 205,
+          elasticModulusGPa,
           deflectionLimitRatio: parsed.deflectionLimitRatio || 1000,
         });
         const roundedDia = Math.round(sizingResult.requiredDiameterMm * 10) / 10;
@@ -2490,7 +3180,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const parsed = validateDesignSchema.parse(args);
       let targetProj = parsed.projectId ? getProjectById(parsed.projectId) : null;
       if (!targetProj) {
-        const all = getAllProjects();
+        const all = listScopedProjects();
         if (all.length > 0) targetProj = all[all.length - 1];
       }
 
@@ -2665,7 +3355,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
 
       let targetId = parsed.projectId;
       if (!targetId) {
-        const all = getAllProjects();
+        const all = listScopedProjects();
         if (all.length > 0) targetId = all[all.length - 1].id;
       }
 
@@ -2695,6 +3385,30 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'create_project') {
       const parsed = createProjectSchema.parse(args);
+      const similar = findSimilarProjectsByName(parsed.name, {
+        workspaceIds: context?.workspaceIds,
+        userId: context?.userId,
+      });
+      const exactExisting = similar.find(
+        (p) => p.name.trim().toLowerCase() === parsed.name.trim().toLowerCase()
+      );
+      if (exactExisting && parsed.reuseExisting) {
+        return JSON.stringify({
+          success: true,
+          alreadyExists: true,
+          tool: name,
+          permission: meta.permission,
+          projectId: exactExisting.id,
+          project: exactExisting,
+          action: {
+            type: 'project_opened',
+            projectId: exactExisting.id,
+            project: exactExisting,
+          },
+          message: `Existing project "${exactExisting.name}" (${exactExisting.id}) found and opened.`,
+        }, null, 2);
+      }
+
       const projId = `proj-${Date.now()}`;
       const defaultParams = {
         materialId: parsed.materialId || 'aisi-4140',
@@ -2712,22 +3426,29 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const newProj = createProject({
         id: projId,
         name: parsed.name,
-        description: parsed.description || 'Parametric Mechanical Shaft System',
+        description: parsed.description || 'Parametric Mechanical Engineering System',
+        type: parsed.type || parsed.engineeringCategory || 'Shaft Design',
+        engineeringCategory: parsed.engineeringCategory || parsed.type || 'Shaft Design',
+        tags: parsed.tags || [],
+        idempotencyKey: parsed.idempotencyKey,
         parameters: defaultParams,
+        ownerId: context?.userId,
+        workspaceId: context?.workspaceId,
       });
 
       return JSON.stringify({
         success: true,
         tool: name,
         permission: meta.permission,
-        projectId: projId,
+        projectId: newProj.id,
         project: newProj,
+        similarProjectsFound: similar.map((s) => ({ id: s.id, name: s.name, status: s.status })),
         action: {
           type: 'project_created',
-          projectId: projId,
+          projectId: newProj.id,
           project: newProj,
         },
-        message: `Project "${newProj.name}" created with ID ${projId}.`,
+        message: `Project "${newProj.name}" created with ID ${newProj.id} (Status: ${newProj.status}).`,
       }, null, 2);
     }
 
@@ -2737,9 +3458,19 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     if (name === 'get_project') {
       const parsed = getProjectSchema.parse(args);
       let targetId = parsed.projectId;
+      if (!targetId && parsed.name) {
+        const matched = findSimilarProjectsByName(parsed.name, {
+          workspaceIds: context?.workspaceIds,
+          userId: context?.userId,
+        });
+        if (matched.length > 0) targetId = matched[0].id;
+      }
       if (!targetId) {
-        const all = getAllProjects();
-        if (all.length > 0) targetId = all[all.length - 1].id;
+        targetId = context?.projectId;
+      }
+      if (!targetId) {
+        const all = listScopedProjects();
+        if (all.length > 0) targetId = all[0].id;
       }
       if (!targetId) {
         return JSON.stringify({ success: false, error: 'No active project found in database.' });
@@ -2749,12 +3480,17 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       if (!proj) {
         return JSON.stringify({ success: false, error: `Project ${targetId} not found.` });
       }
+      const components = componentService.getComponentsByProject(proj.id);
+      const analyses = analysisService.getAnalysisRunsByProject(proj.id).slice(0, 5);
 
       return JSON.stringify({
         success: true,
         tool: name,
         permission: meta.permission,
         project: proj,
+        componentsCount: components.length,
+        components: components.slice(0, 12),
+        recentAnalyses: analyses,
       }, null, 2);
     }
 
@@ -2763,34 +3499,58 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'update_project' || name === 'update_project_parameters') {
       const parsed = updateProjectSchema.parse(args);
-      let targetId = parsed.projectId;
+      let targetId = parsed.projectId || context?.projectId;
       if (!targetId) {
-        const all = getAllProjects();
-        if (all.length > 0) targetId = all[all.length - 1].id;
+        const all = listScopedProjects();
+        if (all.length > 0) targetId = all[0].id;
       }
       if (!targetId) {
         return JSON.stringify({ success: false, error: 'No project found to update.' });
       }
 
+      const paramKeys = new Set([
+        'materialId',
+        'diameter',
+        'length',
+        'torque',
+        'force',
+        'rpm',
+        'safetyFactor',
+        'temperature',
+        'criterion',
+        'deflectionLimitRatio',
+      ]);
       const cleanParams: any = {};
+      const topUpdates: any = {};
       for (const [k, v] of Object.entries(parsed)) {
-        if (k !== 'projectId' && v !== undefined) cleanParams[k] = v;
+        if (k === 'projectId' || v === undefined) continue;
+        if (paramKeys.has(k)) {
+          cleanParams[k] = v;
+        } else {
+          topUpdates[k] = v;
+        }
+      }
+      if (Object.keys(cleanParams).length > 0) {
+        topUpdates.parameters = cleanParams;
       }
 
-      const updated = updateProject(targetId, { parameters: cleanParams });
+      const updated = updateProject(targetId, topUpdates, context?.userId || 'user-default-owner');
+      const hasMetaUpdates = Boolean(parsed.name || parsed.description || parsed.status || parsed.type || parsed.engineeringCategory || parsed.tags);
 
       return JSON.stringify({
         success: true,
         tool: name,
         permission: meta.permission,
         projectId: targetId,
+        project: updated,
         parameters: updated.parameters,
         action: {
-          type: 'parameters_updated',
+          type: hasMetaUpdates ? 'project_updated' : 'parameters_updated',
           projectId: targetId,
+          project: updated,
           parameters: updated.parameters,
         },
-        message: `Project parameters updated for ${targetId}.`,
+        message: `Project "${updated.name}" (${targetId}) updated cleanly (optimistic v${updated.optimisticVersion}).`,
       }, null, 2);
     }
 
@@ -2801,7 +3561,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const parsed = saveProjectSchema.parse(args);
       let targetId = parsed.projectId;
       if (!targetId) {
-        const all = getAllProjects();
+        const all = listScopedProjects();
         if (all.length > 0) targetId = all[all.length - 1].id;
       }
       if (!targetId) {
@@ -2856,15 +3616,29 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // TOOL: list_projects
     // ------------------------------------------------------------------------
     if (name === 'list_projects') {
-      const all = getAllProjects();
+      const parsed = listProjectsSchema.parse(args || {});
+      const paged = queryProjects({
+        search: parsed.search,
+        status: parsed.status,
+        category: parsed.category,
+        limit: parsed.limit ?? 20,
+        workspaceIds: context?.workspaceIds,
+        userId: context?.userId,
+      });
       return JSON.stringify({
         success: true,
         tool: name,
         permission: meta.permission,
-        total: all.length,
-        projects: all.map((p) => ({
+        total: paged.total,
+        projects: paged.items.map((p) => ({
           id: p.id,
+          projectCode: p.projectCode,
           name: p.name,
+          status: p.status,
+          type: p.type,
+          currentVersion: p.currentVersion,
+          componentCount: p.componentCount,
+          fileCount: p.fileCount,
           diameterMm: p.parameters?.diameter,
           lengthMm: p.parameters?.length,
           lastModified: p.lastModified,
@@ -2908,7 +3682,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       if (!d || !L) {
         let p = parsed.projectId ? getProjectById(parsed.projectId) : null;
         if (!p) {
-          const all = getAllProjects();
+          const all = listScopedProjects();
           if (all.length > 0) p = all[all.length - 1];
         }
         if (p) {
@@ -2931,17 +3705,84 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     // TOOL: add_shaft_section / remove_shaft_feature
     // ------------------------------------------------------------------------
-    if (name === 'add_shaft_section' || name === 'remove_shaft_feature') {
+    if (name === 'add_shaft_section') {
+      const parsed = addShaftSectionSchema.parse(args);
+      let targetProj = parsed.projectId || context?.projectId ? getProjectById(parsed.projectId || context?.projectId || '') : null;
+      if (!targetProj) {
+        const all = listScopedProjects();
+        if (all.length > 0) targetProj = all[all.length - 1];
+      }
+      if (!targetProj) {
+        return JSON.stringify({
+          success: false,
+          tool: name,
+          error: 'No active project found in database to add shaft section.',
+        }, null, 2);
+      }
+
+      const added = componentService.addShaftSectionComponent(targetProj.id, {
+        sectionType: parsed.sectionType,
+        diameterMm: parsed.diameterMm,
+        lengthMm: parsed.lengthMm,
+        position: parsed.position,
+      });
+
       return JSON.stringify({
         success: true,
         tool: name,
         permission: meta.permission,
+        projectId: targetProj.id,
+        component: added,
         action: {
-          type: 'feature_modified',
-          permission: 'REVERSIBLE',
-          details: args,
+          type: 'feature_added',
+          permission: meta.permission,
+          projectId: targetProj.id,
+          component: added,
         },
-        message: `Feature operation ${name} staged.`,
+        message: `Persisted new ${parsed.sectionType} section (${parsed.diameterMm} mm x ${parsed.lengthMm} mm at ${parsed.position}) to project components.`,
+      }, null, 2);
+    }
+
+    if (name === 'remove_shaft_feature') {
+      const parsed = removeShaftFeatureSchema.parse(args);
+      let targetProj = parsed.projectId || context?.projectId ? getProjectById(parsed.projectId || context?.projectId || '') : null;
+      if (!targetProj) {
+        const all = listScopedProjects();
+        if (all.length > 0) targetProj = all[all.length - 1];
+      }
+      if (!targetProj) {
+        return JSON.stringify({
+          success: false,
+          tool: name,
+          error: 'No active project found in database to remove feature.',
+        }, null, 2);
+      }
+
+      const outcome = componentService.removeShaftFeatureComponent(targetProj.id, parsed.featureType);
+      if (!outcome.removed) {
+        return JSON.stringify({
+          success: false,
+          status: 'NOT_FOUND',
+          tool: name,
+          permission: meta.permission,
+          projectId: targetProj.id,
+          message: outcome.reason || `Feature '${parsed.featureType}' is not modeled on this project.`,
+        }, null, 2);
+      }
+
+      return JSON.stringify({
+        success: true,
+        tool: name,
+        permission: meta.permission,
+        projectId: targetProj.id,
+        removedComponent: outcome.removedComponent,
+        action: {
+          type: 'feature_removed',
+          permission: meta.permission,
+          projectId: targetProj.id,
+          featureType: parsed.featureType,
+        },
+        message: `Removed feature '${outcome.removedComponent?.componentName}' from project components.`,
       }, null, 2);
     }
 
@@ -3025,7 +3866,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const parsed = generateOrthographicDrawingSchema.parse(args);
       let targetProj = parsed.projectId ? getProjectById(parsed.projectId) : null;
       if (!targetProj) {
-        const all = getAllProjects();
+        const all = listScopedProjects();
         if (all.length > 0) targetProj = all[all.length - 1];
       }
       const params = {
@@ -3059,14 +3900,17 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       let targetId = parsed.projectId;
       let proj = targetId ? getProjectById(targetId) : null;
       if (!proj) {
-        const all = getAllProjects();
+        const all = listScopedProjects();
         if (all.length > 0) {
           proj = all[all.length - 1];
           targetId = proj.id;
         }
       }
       targetId = targetId || 'default-proj';
-      const docBundle = reportService.generateAndSaveReportDocuments(targetId);
+      const docBundle = reportService.generateAndSaveReportDocuments(targetId, {
+        generatedBy: context?.userId,
+        aiAssisted: true,
+      });
 
       return JSON.stringify({
         success: true,
@@ -3074,6 +3918,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         permission: meta.permission,
         projectId: docBundle.reportData.projectId,
         projectName: docBundle.reportData.projectName,
+        reportId: docBundle.reportId,
         reportReady: true,
         totalSections: 18,
         executiveSummary: docBundle.reportData.executiveSummary,
@@ -3082,13 +3927,16 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         overallStatus: docBundle.reportData.verification.overallStatus,
         pdfDownloadUrl: docBundle.pdfDownloadUrl,
         pdfFilePath: docBundle.pdfFilePath,
+        pdfFileId: docBundle.pdfFileId,
         jsonDocumentId: docBundle.jsonDocumentId,
         pdfDocumentId: docBundle.pdfDocumentId,
         action: {
           type: 'report_generated',
           projectId: docBundle.reportData.projectId,
           projectName: docBundle.reportData.projectName,
+          reportId: docBundle.reportId,
           pdfDownloadUrl: docBundle.pdfDownloadUrl,
+          pdfFilePath: docBundle.pdfFilePath,
         },
         message: `Engineering design calculation report compiled and certified PDF generated for ${docBundle.reportData.projectName}.`,
       }, null, 2);
@@ -3101,24 +3949,31 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const parsed = exportPdfReportSchema.parse(args);
       let targetId = parsed.projectId;
       if (!targetId) {
-        const all = getAllProjects();
+        const all = listScopedProjects();
         if (all.length > 0) targetId = all[all.length - 1].id;
       }
       targetId = targetId || 'default-proj';
-      const docBundle = reportService.generateAndSaveReportDocuments(targetId);
+      const docBundle = reportService.generateAndSaveReportDocuments(targetId, {
+        generatedBy: context?.userId,
+        aiAssisted: true,
+      });
 
       return JSON.stringify({
         success: true,
         tool: name,
         permission: meta.permission,
-        projectId: targetId,
+        projectId: docBundle.reportData.projectId,
+        reportId: docBundle.reportId,
         pdfDownloadUrl: docBundle.pdfDownloadUrl,
         pdfFilePath: docBundle.pdfFilePath,
+        pdfFileId: docBundle.pdfFileId,
         pdfDocumentId: docBundle.pdfDocumentId,
         action: {
           type: 'pdf_exported',
-          projectId: targetId,
+          projectId: docBundle.reportData.projectId,
+          reportId: docBundle.reportId,
           pdfDownloadUrl: docBundle.pdfDownloadUrl,
+          pdfFilePath: docBundle.pdfFilePath,
         },
         message: `PDF engineering report successfully exported and ready for download: ${docBundle.pdfDownloadUrl}`,
       }, null, 2);
@@ -3131,11 +3986,14 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const parsed = preparePrintDocumentSchema.parse(args);
       let targetId = parsed.projectId;
       if (!targetId) {
-        const all = getAllProjects();
+        const all = listScopedProjects();
         if (all.length > 0) targetId = all[all.length - 1].id;
       }
       targetId = targetId || 'default-proj';
-      const docBundle = reportService.generateAndSaveReportDocuments(targetId);
+      const docBundle = reportService.generateAndSaveReportDocuments(targetId, {
+        generatedBy: context?.userId,
+        aiAssisted: true,
+      });
 
       return JSON.stringify({
         success: true,
@@ -3170,7 +4028,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       let targetId = parsed.projectId;
       let proj = targetId ? getProjectById(targetId) : null;
       if (!proj) {
-        const all = getAllProjects();
+        const all = listScopedProjects();
         if (all.length > 0) {
           proj = all[all.length - 1];
           targetId = proj.id;
@@ -3188,7 +4046,14 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         criterion: 'Von Mises',
         ...(proj?.parameters || {}),
       };
-      const mat = materials.find((m) => m.id === params.materialId) || materials[0];
+      const mat = resolveEngineeringMaterial(params.materialId || 'aisi-4140');
+      if (!mat) {
+        return JSON.stringify({
+          success: false,
+          tool: name,
+          error: `Material '${params.materialId}' was not found in the certified materials catalog.`,
+        }, null, 2);
+      }
       const analysis = calculateFullShaftAnalysis({
         torqueNm: params.torque,
         radialForceN: params.force,
@@ -3197,12 +4062,18 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         rpm: params.rpm,
         yieldStrengthMPa: mat.yieldStrength,
         tensileStrengthMPa: mat.tensileStrength,
-        elasticModulusGPa: (mat.elasticModulus || 205000) / 1000,
+        elasticModulusGPa: mat.elasticModulus,
         targetSafetyFactor: params.safetyFactor || 2.0,
         operatingTempC: params.temperature || 60,
         criterion: (params.criterion as any) || 'Von Mises',
       });
-      const verReport = runDesignVerification(params as any, mat, analysis as any);
+      const verificationAnalysis = toVerificationAnalysisResult(
+        analysis,
+        mat.yieldStrength,
+        params.diameter,
+        params.safetyFactor || 2.0
+      );
+      const verReport = runDesignVerification(params as any, mat, verificationAnalysis);
 
       return JSON.stringify({
         success: true,
@@ -3238,7 +4109,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       let targetId = parsed.projectId;
       let proj = targetId ? getProjectById(targetId) : null;
       if (!proj) {
-        const all = getAllProjects();
+        const all = listScopedProjects();
         if (all.length > 0) {
           proj = all[all.length - 1];
           targetId = proj.id;
@@ -3281,26 +4152,51 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'export_drawing') {
       const parsed = exportDrawingSchema.parse(args);
-      let targetId = parsed.projectId;
+      let targetId = parsed.projectId || context?.projectId;
       if (!targetId) {
-        const all = getAllProjects();
+        const all = listScopedProjects();
         if (all.length > 0) targetId = all[all.length - 1].id;
       }
-      targetId = targetId || 'default-proj';
+      if (!targetId) {
+        return JSON.stringify({
+          success: false,
+          tool: name,
+          error: 'No target project available for drawing export.',
+        }, null, 2);
+      }
+
+      const exported = exportProjectDrawing(targetId, parsed.format);
+      if (!exported.success) {
+        return JSON.stringify({
+          success: false,
+          status: exported.status || 'ERROR',
+          tool: name,
+          permission: meta.permission,
+          projectId: targetId,
+          format: parsed.format,
+          message: exported.message,
+        }, null, 2);
+      }
 
       return JSON.stringify({
         success: true,
         tool: name,
         permission: meta.permission,
-        projectId: targetId,
-        format: parsed.format,
-        filename: `shaft-drawing.${parsed.format}`,
-        downloadUrl: `/api/projects/${targetId}/drawing/export?format=${parsed.format}`,
+        projectId: exported.projectId,
+        format: exported.format,
+        filename: exported.filename,
+        fileId: exported.file?.id,
+        checksum: exported.file?.checksum,
+        fileSize: exported.file?.fileSize,
+        downloadUrl: exported.downloadUrl,
         action: {
           type: 'drawing_exported',
-          format: parsed.format,
-          projectId: targetId,
+          format: exported.format,
+          projectId: exported.projectId,
+          fileId: exported.file?.id,
+          downloadUrl: exported.downloadUrl,
         },
+        message: exported.message,
       }, null, 2);
     }
 
@@ -3311,7 +4207,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const parsed = getProjectRevisionHistorySchema.parse(args);
       let targetId = parsed.projectId;
       if (!targetId) {
-        const all = getAllProjects();
+        const all = listScopedProjects();
         if (all.length > 0) targetId = all[all.length - 1].id;
       }
       if (!targetId) {
@@ -3341,19 +4237,78 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'compare_shaft_designs') {
       const parsed = compareShaftDesignsSchema.parse(args);
-      const a = parsed.designA;
-      const b = parsed.designB;
 
-      const deltaD = b.diameterMm - a.diameterMm;
-      const deltaT = b.torqueNm - a.torqueNm;
+      const evaluateConfig = (cfg: typeof parsed.designA) => {
+        const mat = cfg.materialId ? resolveEngineeringMaterial(cfg.materialId) : null;
+        if (cfg.materialId && !mat) {
+          throw new Error(`Unknown materialId '${cfg.materialId}' in design comparison.`);
+        }
+        const yieldStrengthMPa = cfg.yieldStrengthMPa ?? mat?.yieldStrength;
+        const tensileStrengthMPa = cfg.tensileStrengthMPa ?? mat?.tensileStrength ?? (yieldStrengthMPa ? yieldStrengthMPa * 1.35 : undefined);
+        const elasticModulusGPa = cfg.elasticModulusGPa ?? mat?.elasticModulus ?? 205;
+        const densityKgM3 = cfg.densityKgM3 ?? mat?.density ?? 7850;
+        if (!yieldStrengthMPa || !tensileStrengthMPa) {
+          throw new Error(`Design '${cfg.name}' requires either yieldStrengthMPa or a valid materialId.`);
+        }
+
+        const analysis = calculateFullShaftAnalysis({
+          torqueNm: cfg.torqueNm,
+          radialForceN: cfg.radialForceN,
+          diameterMm: cfg.diameterMm,
+          lengthMm: cfg.lengthMm,
+          rpm: cfg.rpm,
+          yieldStrengthMPa,
+          tensileStrengthMPa,
+          elasticModulusGPa,
+          targetSafetyFactor: cfg.targetSafetyFactor,
+          operatingTempC: 20,
+          criterion: cfg.criterion,
+        });
+        const volumeM3 = Math.PI * Math.pow(cfg.diameterMm / 2000, 2) * (cfg.lengthMm / 1000);
+        const massKg = Math.round(volumeM3 * densityKgM3 * 1000) / 1000;
+
+        return {
+          name: cfg.name,
+          diameterMm: cfg.diameterMm,
+          lengthMm: cfg.lengthMm,
+          torqueNm: cfg.torqueNm,
+          yieldStrengthMPa,
+          equivalentStressMPa: analysis.combinedStress.result.equivalentStressMPa,
+          factorOfSafety: analysis.safetyFactor.result.factorOfSafety,
+          maxDeflectionMm: analysis.deflection.result.maxDeflectionMm,
+          massKg,
+          overallStatus: analysis.overallStatus,
+        };
+      };
+
+      const evalA = evaluateConfig(parsed.designA);
+      const evalB = evaluateConfig(parsed.designB);
+      const fosDelta = Math.round((evalB.factorOfSafety - evalA.factorOfSafety) * 100) / 100;
+      const stressDelta = Math.round((evalB.equivalentStressMPa - evalA.equivalentStressMPa) * 100) / 100;
+      const massDelta = Math.round((evalB.massKg - evalA.massKg) * 1000) / 1000;
+      const deflectionDelta = Math.round((evalB.maxDeflectionMm - evalA.maxDeflectionMm) * 10000) / 10000;
+
+      let recommendedDesign = evalA.name;
+      if (evalB.overallStatus === 'pass' && evalA.overallStatus !== 'pass') {
+        recommendedDesign = evalB.name;
+      } else if (evalB.overallStatus === evalA.overallStatus) {
+        recommendedDesign = evalB.massKg < evalA.massKg ? evalB.name : evalB.factorOfSafety > evalA.factorOfSafety ? evalB.name : evalA.name;
+      }
 
       return JSON.stringify({
         success: true,
         tool: name,
         permission: meta.permission,
+        designA: evalA,
+        designB: evalB,
         comparison: {
-          diameterDeltaMm: deltaD,
-          torqueDeltaNm: deltaT,
+          diameterDeltaMm: Math.round((evalB.diameterMm - evalA.diameterMm) * 100) / 100,
+          torqueDeltaNm: Math.round((evalB.torqueNm - evalA.torqueNm) * 100) / 100,
+          stressDeltaMPa: stressDelta,
+          safetyFactorDelta: fosDelta,
+          deflectionDeltaMm: deflectionDelta,
+          massDeltaKg: massDelta,
+          recommendedDesign,
         },
       }, null, 2);
     }
@@ -3362,7 +4317,10 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     const resolveTargetProject = (overrideId?: string) => {
       let targetId = overrideId || args.projectId || context?.projectId;
       if (!targetId) {
-        const all = getAllProjects();
+        const all = getAllProjects({
+          workspaceIds: context?.workspaceIds,
+          userId: context?.userId,
+        });
         if (all.length > 0) targetId = all[all.length - 1].id;
       }
       if (!targetId) return null;
@@ -3987,15 +4945,45 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const d = parsed.diameterMm || p?.parameters?.diameter || 45;
       const L = parsed.lengthMm || p?.parameters?.length || 320;
       const geom = computeShaftGeometryModel({ diameter: d, length: L } as any);
+      const meshValid = d > 0 && L > 0 && geom.mainDia > 0 && geom.journalDia > 0;
+      const nowIso = new Date().toISOString();
+      const tessellationParams = {
+        radialSegments: 48,
+        axialSections: 5,
+        steppedCylinders: 3,
+      };
+
+      let cadModelId: string | null = null;
+      let checksum: string | null = null;
+      if (p) {
+        const artifact = componentService.saveCadExportArtifact({
+          projectId: p.id,
+          format: 'json',
+          filename: `shaft-cad-model-${d}x${L}.json`,
+          content: JSON.stringify({
+            projectId: p.id,
+            geometry: geom,
+            tessellation: tessellationParams,
+            regeneratedAt: nowIso,
+          }, null, 2),
+          geometrySpec: geom as any,
+          projectVersionId: p.currentVersion || 'v1.0',
+        });
+        cadModelId = artifact.cadModelId;
+        checksum = artifact.file.checksum;
+      }
 
       return JSON.stringify({
         success: true,
         tool: name,
         permission: meta.permission,
-        status: 'REGENERATED',
-        meshValid: true,
-        vertexCount: 384,
-        regeneratedAt: new Date().toISOString(),
+        projectId: p?.id || null,
+        cadModelId,
+        checksum,
+        status: meshValid ? 'REGENERATED' : 'INVALID_GEOMETRY',
+        meshValid,
+        tessellation: tessellationParams,
+        regeneratedAt: nowIso,
         dimensions: {
           diameterMm: d,
           lengthMm: L,
@@ -4003,7 +4991,8 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         },
         action: {
           type: 'model_regenerated',
-          timestamp: new Date().toISOString(),
+          cadModelId,
+          timestamp: nowIso,
         },
       }, null, 2);
     }
@@ -4068,14 +5057,36 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     }
 
     if (name === 'get_model_status') {
+      const p = resolveTargetProject(args?.projectId);
+      if (!p) {
+        return JSON.stringify({
+          success: false,
+          tool: name,
+          permission: meta.permission,
+          status: 'NO_PROJECT',
+          meshValid: false,
+          hasPendingChanges: false,
+        }, null, 2);
+      }
+
+      const cadModels = componentService.getCadModels(p.id);
+      const latestModel = cadModels[0] || null;
+      const d = Number(p.parameters?.diameter ?? 0);
+      const L = Number(p.parameters?.length ?? 0);
+      const meshValid = Number.isFinite(d) && d > 0 && Number.isFinite(L) && L > 0;
+      const hasPendingChanges = !latestModel || new Date(p.lastModified).getTime() > new Date(latestModel.updatedAt).getTime();
+
       return JSON.stringify({
         success: true,
         tool: name,
         permission: meta.permission,
-        status: 'READY',
-        meshValid: true,
-        hasPendingChanges: false,
-        lastRegenerated: new Date().toISOString(),
+        projectId: p.id,
+        cadModelId: latestModel?.id || null,
+        checksum: latestModel?.checksum || null,
+        status: latestModel ? (hasPendingChanges ? 'OUTDATED' : 'READY') : 'NOT_GENERATED',
+        meshValid,
+        hasPendingChanges,
+        lastRegenerated: latestModel?.updatedAt || null,
       }, null, 2);
     }
 
@@ -4199,9 +5210,40 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         deflectionLimitRatio: parsed.deflectionLimitRatio || 1000,
       });
 
+      let savedRunId: string | null = null;
+      if (p) {
+        try {
+          const comps = componentService.getComponentsByProject(p.id);
+          const activeComp = comps.find((c) => c.componentType === 'shaft') || comps[0];
+          const saved = analysisService.executeAndSaveAnalysis({
+            projectId: p.id,
+            componentId: activeComp?.id || null,
+            componentRevision: activeComp?.activeRevision || 'Rev A',
+            analysisType: 'shaft_structural',
+            calculationMethod: `Deterministic Solid Mechanics (${criterion})`,
+            source: 'copilot_tool',
+            parameters: {
+              diameter: d,
+              length: L,
+              torque: T,
+              force: F,
+              rpm,
+              materialId: mat.id,
+              safetyFactor: targetFoS,
+              temperature: 60,
+              criterion,
+            },
+            requestedBy: context?.userId || 'copilot-agent',
+          });
+          savedRunId = saved.id;
+        } catch {}
+      }
+
       return JSON.stringify({
         success: true,
         tool: name,
+        id: savedRunId,
+        analysisRunId: savedRunId,
         permission: meta.permission,
         status: analysis.overallStatus.toUpperCase(),
         summary: analysis.summary,
@@ -4224,17 +5266,41 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     if (name === 'validate_design_results') {
       const parsed = validateDesignResultsSchema.parse(args);
       const p = resolveTargetProject(parsed.projectId);
-      const Sy = parsed.yieldStrengthMPa || 655;
-      const targetFoS = parsed.targetSafetyFactor || p?.parameters?.safetyFactor || 2.0;
-      const sigmaEquiv = parsed.equivalentStressMPa || 103.3;
-      const achievedFoS = parsed.safetyFactor || (Sy / sigmaEquiv);
-      const L = parsed.lengthMm || p?.parameters?.length || 320;
-      const allowableDeflection = L / 1000;
-      const maxDeflection = parsed.maxDeflectionMm || 0.167;
+      const projMat = p?.parameters?.materialId ? resolveEngineeringMaterial(p.parameters.materialId) : null;
+      const Sy = parsed.yieldStrengthMPa ?? projMat?.yieldStrength;
+      const targetFoS = parsed.targetSafetyFactor ?? p?.parameters?.safetyFactor ?? 2.0;
+      const sigmaEquiv = parsed.equivalentStressMPa;
+      const L = parsed.lengthMm ?? p?.parameters?.length;
+      const maxDeflection = parsed.maxDeflectionMm;
 
-      const stressPass = sigmaEquiv <= Sy / targetFoS;
+      const missingInputs: string[] = [];
+      if (Sy === undefined || !Number.isFinite(Sy) || Sy <= 0) missingInputs.push('yieldStrengthMPa');
+      if (sigmaEquiv === undefined || !Number.isFinite(sigmaEquiv) || sigmaEquiv < 0) missingInputs.push('equivalentStressMPa');
+      if (maxDeflection === undefined || !Number.isFinite(maxDeflection) || maxDeflection < 0) missingInputs.push('maxDeflectionMm');
+      if (L === undefined || !Number.isFinite(L) || L <= 0) missingInputs.push('lengthMm');
+
+      if (missingInputs.length > 0) {
+        return JSON.stringify({
+          success: false,
+          tool: name,
+          permission: meta.permission,
+          overallStatus: 'UNAVAILABLE',
+          status: 'UNAVAILABLE',
+          missingInputs,
+          message: `Cannot validate design results without computed values: missing ${missingInputs.join(', ')}. Run structural analysis first.`,
+        }, null, 2);
+      }
+
+      const validSy = Sy as number;
+      const validSigma = sigmaEquiv as number;
+      const validMaxDefl = maxDeflection as number;
+      const validL = L as number;
+      const achievedFoS = parsed.safetyFactor ?? (validSigma > 0 ? validSy / validSigma : Infinity);
+      const allowableDeflection = validL / 1000;
+
+      const stressPass = validSigma <= validSy / targetFoS;
       const fosPass = achievedFoS >= targetFoS;
-      const deflectionPass = maxDeflection <= allowableDeflection;
+      const deflectionPass = validMaxDefl <= allowableDeflection;
       const allPass = stressPass && fosPass && deflectionPass;
 
       return JSON.stringify({
@@ -4245,22 +5311,499 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         checks: {
           stressCompliance: {
             status: stressPass ? 'PASS' : 'FAIL',
-            equivalentStressMPa: Math.round(sigmaEquiv * 100) / 100,
-            allowableStressMPa: Math.round((Sy / targetFoS) * 100) / 100,
+            equivalentStressMPa: Math.round(validSigma * 100) / 100,
+            allowableStressMPa: Math.round((validSy / targetFoS) * 100) / 100,
           },
           safetyFactorCompliance: {
             status: fosPass ? 'PASS' : 'FAIL',
-            achievedFoS: Math.round(achievedFoS * 100) / 100,
+            achievedFoS: Number.isFinite(achievedFoS) ? Math.round(achievedFoS * 100) / 100 : null,
             requiredFoS: targetFoS,
           },
           deflectionCompliance: {
             status: deflectionPass ? 'PASS' : 'FAIL',
-            maxDeflectionMm: Math.round(maxDeflection * 1000) / 1000,
+            maxDeflectionMm: Math.round(validMaxDefl * 1000) / 1000,
             allowableDeflectionMm: Math.round(allowableDeflection * 1000) / 1000,
           },
         },
         remediationAdvice: allPass ? 'Design meets all engineering stress and stiffness requirements.' : 'Increase outer shaft diameter to reduce peak stresses and flexural deflection.',
       }, null, 2);
+    }
+
+    if (name === 'list_project_gcode_files') {
+      const targetProjectId = args.projectId || context?.projectId;
+      if (!targetProjectId) {
+        return JSON.stringify({ error: 'No active projectId provided.' });
+      }
+      const gcodeFiles = cadIngestionService.listProjectFiles(targetProjectId, { formatCategory: 'cam_gcode' });
+      const machines = manufacturingResourceService.listMachines({ workspaceIds: context?.workspaceIds });
+      return JSON.stringify(
+        {
+          success: true,
+          projectId: targetProjectId,
+          gcodeFiles: gcodeFiles.map((f: any) => ({
+            id: f.id,
+            filename: f.originalFilename,
+            processingStatus: f.processingStatus,
+            createdAt: f.createdAt,
+          })),
+          availableMachines: machines.slice(0, 15).map((m: any) => ({
+            id: m.id,
+            name: `${m.manufacturer} ${m.model}`,
+            category: m.machineCategory,
+            spindleMaxRpm: m.spindleSpeedMaxRpm,
+          })),
+        },
+        null,
+        2
+      );
+    }
+
+    if (name === 'inspect_gcode_program') {
+      if (!args.fileId || typeof args.fileId !== 'string') {
+        return JSON.stringify({ error: 'fileId is required to inspect a G-code program.' });
+      }
+      const inspection = camInspectionService.runInspection({
+        fileId: args.fileId,
+        machineId: args.machineId ?? null,
+        materialId: args.materialId ?? null,
+        cadFileId: args.cadFileId ?? null,
+        toolDiameterMm: typeof args.toolDiameterMm === 'number' ? args.toolDiameterMm : null,
+        fluteCount: typeof args.fluteCount === 'number' ? args.fluteCount : null,
+        axialDepthMm: typeof args.axialDepthMm === 'number' ? args.axialDepthMm : null,
+        workspaceIds: context?.workspaceIds,
+        actorUserId: context?.userId || 'copilot-agent',
+      });
+      return JSON.stringify(
+        {
+          success: true,
+          inspectionId: inspection.id,
+          overallStatus: inspection.overallStatus,
+          dialect: inspection.dialect,
+          missingContextPrompt: !args.machineId
+            ? 'No CNC machine selected; ask the user to select a CNC machine (and material/stock dimensions if needed) for full compatibility and physics checks.'
+            : null,
+          toolpathSummary: inspection.toolpathSummary,
+          cycleTimeSummary: inspection.report?.cycleTimeSummary,
+          machineCompatibility: inspection.machineCompatibility,
+          cuttingPhysics: inspection.cuttingPhysics,
+          stockSimulation: inspection.stockSimulation,
+          findings: inspection.findings,
+        },
+        null,
+        2
+      );
+    }
+
+    if (name === 'generate_manufacturing_process_plan') {
+      const targetProjectId = args.projectId || context?.projectId;
+      if (!targetProjectId || !args.fileId) {
+        return JSON.stringify({ error: 'projectId and fileId are required to generate a process plan.' });
+      }
+      const plan = processPlanningService.generateProcessPlan({
+        projectId: targetProjectId,
+        fileId: args.fileId,
+        materialId: args.materialId ?? null,
+        machineId: args.machineId ?? null,
+        targetProcess: args.targetProcess ?? 'auto',
+        batchProfile: args.batchProfile ?? 'small_batch',
+        quantity: typeof args.quantity === 'number' ? args.quantity : null,
+        workspaceIds: context?.workspaceIds,
+        actorUserId: context?.userId || 'copilot-agent',
+      });
+      return JSON.stringify({ success: true, plan }, null, 2);
+    }
+
+    if (name === 'approve_manufacturing_process_plan') {
+      if (!args.planId) {
+        return JSON.stringify({ error: 'planId is required.' });
+      }
+      const plan = processPlanningService.approvePlan(
+        args.planId,
+        context?.userId || 'copilot-agent',
+        args.notes
+      );
+      return JSON.stringify({ success: true, plan }, null, 2);
+    }
+
+    if (name === 'run_cnc_simulation') {
+      const { cncSimulationService } = require('../services/simulation/cncSimulationService.js');
+      const config = cncSimulationService.createConfiguration({
+        projectId: args.projectId,
+        name: 'Copilot CNC Simulation',
+        cadFileId: args.cadFileId || null,
+        gcodeFileId: args.gcodeFileId || null,
+        machineId: args.machineId,
+        stockDimensions: args.stockDimensions,
+        createdBy: context?.userId || 'copilot-agent',
+      });
+      const result = cncSimulationService.runSimulation(config.id, context?.userId || 'copilot-agent');
+      return JSON.stringify({ success: true, configuration: config, result }, null, 2);
+    }
+
+    if (name === 'create_benchmark_campaign') {
+      const campaign = benchmarkService.createCampaign({
+        organizationId: args.organizationId,
+        workspaceId: args.workspaceId || context?.workspaceIds?.[0],
+        campaignCode: args.campaignCode,
+        title: args.title,
+        description: args.description,
+        targetComponentCount: args.targetComponentCount ?? 5,
+        acceptanceThresholds: args.acceptanceThresholds,
+        thresholdApprovedBy: context?.userId || 'copilot-requested',
+        createdBy: context?.userId || 'copilot-agent',
+      });
+      return JSON.stringify({ success: true, campaign }, null, 2);
+    }
+
+    if (name === 'register_benchmark_component') {
+      const component = benchmarkService.registerComponent({
+        campaignId: args.campaignId,
+        projectId: args.projectId || context?.projectId || null,
+        componentCode: args.componentCode,
+        componentCategory: args.componentCategory || 'other',
+        name: args.name,
+        partNumber: args.partNumber,
+        revision: args.revision || 'Rev A',
+        cadFileId: args.cadFileId || null,
+        drawingFileId: args.drawingFileId || null,
+        camFileId: args.camFileId || null,
+        materialId: args.materialId || null,
+        materialSpec: args.materialSpec || null,
+        stockDimensions: args.stockDimensions || null,
+        manufacturingRequirements: args.manufacturingRequirements || null,
+        applicableProcess: args.applicableProcess || null,
+        pilotMachineId: args.pilotMachineId || null,
+        pilotToolingIds: args.pilotToolingIds || [],
+        pilotWorkholdingId: args.pilotWorkholdingId || null,
+        pilotQuotationId: args.pilotQuotationId || null,
+        evidenceSources: args.evidenceSources || [],
+        createdBy: context?.userId || 'copilot-agent',
+      });
+      return JSON.stringify({ success: true, component }, null, 2);
+    }
+
+    if (name === 'import_reference_evidence') {
+      if (args.modifyExistingId) {
+        benchmarkService.modifyReferenceEvidence(args.modifyExistingId);
+      }
+      const evidence = benchmarkService.addReferenceEvidence({
+        referenceDatasetId: args.referenceDatasetId,
+        componentId: args.componentId,
+        domain: args.domain,
+        metricKey: args.metricKey,
+        metricLabel: args.metricLabel,
+        referenceValue: args.referenceValue ?? null,
+        referenceText: args.referenceText ?? null,
+        unit: args.unit,
+        uncertainty: args.uncertainty ?? null,
+        acceptanceTolerancePct: args.acceptanceTolerancePct ?? null,
+        acceptanceToleranceAbs: args.acceptanceToleranceAbs ?? null,
+        sourceType: args.sourceType,
+        sourceDetail: args.sourceDetail,
+        measurementMethod: args.measurementMethod,
+        responsibleReviewer: args.responsibleReviewer,
+        measurementDate: args.measurementDate,
+        evidenceFileId: args.evidenceFileId || null,
+        createdBy: context?.userId || 'copilot-agent',
+        isCopilotAutonomous: Boolean(args.isCopilotAutonomous),
+      });
+      return JSON.stringify({ success: true, evidence }, null, 2);
+    }
+
+    if (name === 'run_component_validation') {
+      const analysis = benchmarkService.runComponentAnalysisSync(
+        args.componentId,
+        context?.userId || 'copilot-agent',
+        context?.workspaceIds
+      );
+      return JSON.stringify({ success: true, ...analysis }, null, 2);
+    }
+
+    if (name === 'compare_engineering_reference') {
+      const comparison = benchmarkService.compareComponentAgainstReference({
+        componentId: args.componentId,
+        actorUserId: context?.userId || 'copilot-agent',
+        explicitPredictions: args.explicitPredictions,
+      });
+      return JSON.stringify({ success: true, ...comparison }, null, 2);
+    }
+
+    if (name === 'calculate_validation_metrics') {
+      const errorMetrics = benchmarkService.listNumericalErrorMetrics(args.campaignId, args.componentId);
+      return JSON.stringify({ success: true, errorMetrics }, null, 2);
+    }
+
+    if (name === 'record_engineer_assessment') {
+      const actorId = context?.userId || 'copilot-agent';
+      const assessment = benchmarkService.recordEngineerAssessment({
+        componentId: args.componentId,
+        domain: args.domain || 'OVERALL',
+        reviewerId: actorId,
+        reviewerName: args.reviewerName,
+        reviewerRole: args.reviewerRole,
+        decision: args.decision,
+        acceptedFindings: args.acceptedFindings,
+        rejectedFindings: args.rejectedFindings,
+        disputedFindings: args.disputedFindings,
+        comments: args.comments,
+        supportingEvidenceRefs: args.supportingEvidenceRefs,
+        isCopilotAutonomous: actorId === 'copilot-agent',
+      });
+      return JSON.stringify({ success: true, assessment }, null, 2);
+    }
+
+    if (name === 'create_corrective_action') {
+      const correctiveAction = benchmarkService.createCorrectiveAction({
+        componentId: args.componentId,
+        comparisonResultId: args.comparisonResultId,
+        affectedSubsystem: args.affectedSubsystem,
+        issueCategory: args.issueCategory,
+        severity: args.severity || 'HIGH',
+        title: args.title,
+        description: args.description,
+        linkedCodeModule: args.linkedCodeModule,
+        assignedTo: args.assignedTo,
+        createdBy: context?.userId || 'copilot-agent',
+      });
+      return JSON.stringify({ success: true, correctiveAction }, null, 2);
+    }
+
+    if (name === 'regenerate_validation_report') {
+      const report = args.componentId
+        ? benchmarkReportGenerator.generateComponentReport(args.componentId, context?.userId || 'copilot-agent')
+        : benchmarkReportGenerator.generateCampaignReport(args.campaignId, context?.userId || 'copilot-agent');
+      return JSON.stringify({ success: true, report }, null, 2);
+    }
+
+    // ------------------------------------------------------------------------
+    // PROMPT 13 PROJECT LIFECYCLE & PERSISTENT CONTEXT TOOLS
+    // ------------------------------------------------------------------------
+    const resolveAuthorizedProjectId = (explicitId?: string, writeRequired = false): string => {
+      const candidateId = explicitId || context?.projectId || listScopedProjects()[0]?.id;
+      if (!candidateId) {
+        throw new Error('No accessible project found in workspace.');
+      }
+      if (context?.userId) {
+        const u = getUserById(context.userId);
+        if (u) {
+          const access = checkProjectPermission(u, candidateId, writeRequired ? 'write' : 'read');
+          if (!access.allowed) {
+            throw new Error(access.reason || `Access denied to project ${candidateId}`);
+          }
+        }
+      }
+      return candidateId;
+    };
+
+    if (name === 'duplicate_project') {
+      const parsed = duplicateProjectSchema.parse(args || {});
+      const sourceId = resolveAuthorizedProjectId(parsed.projectId, true);
+      const cloned = duplicateProject(sourceId, context?.userId || 'user-default-owner', parsed.newName);
+      if (!cloned) throw new Error('Failed to load duplicated project');
+      return JSON.stringify({
+        success: true,
+        tool: name,
+        permission: meta.permission,
+        sourceProjectId: sourceId,
+        projectId: cloned.id,
+        project: cloned,
+        action: {
+          type: 'project_created',
+          projectId: cloned.id,
+          project: cloned,
+        },
+        message: `Duplicated project ${sourceId} into "${cloned.name}" (${cloned.id}).`,
+      }, null, 2);
+    }
+
+    if (name === 'archive_project') {
+      const parsed = archiveProjectSchema.parse(args || {});
+      const targetId = resolveAuthorizedProjectId(parsed.projectId, true);
+      const archived = archiveProject(targetId, context?.userId || 'user-default-owner');
+      if (!archived) throw new Error('Project not found after archiving');
+      return JSON.stringify({
+        success: true,
+        tool: name,
+        permission: meta.permission,
+        projectId: targetId,
+        project: archived,
+        action: {
+          type: 'project_archived',
+          projectId: targetId,
+          project: archived,
+        },
+        message: `Project "${archived.name}" (${targetId}) archived safely with all engineering records preserved.`,
+      }, null, 2);
+    }
+
+    if (name === 'restore_project') {
+      const parsed = restoreProjectSchema.parse(args || {});
+      const anyProj = getProjectById(parsed.projectId, true);
+      if (!anyProj) {
+        return JSON.stringify({ success: false, error: `Project ${parsed.projectId} not found.` });
+      }
+      if (context?.userId) {
+        const u = getUserById(context.userId);
+        if (u) {
+          const access = checkProjectPermission(u, parsed.projectId, 'write', undefined, true);
+          if (!access.allowed) {
+            return JSON.stringify({ success: false, error: access.reason || 'Access denied to restore project.' });
+          }
+        }
+      }
+      if (anyProj.deletedAt) {
+        const restored = restoreDeletedProject(parsed.projectId, context?.userId || 'user-default-owner');
+        if (!restored.project) throw new Error('Restored project record could not be loaded');
+        return JSON.stringify({
+          success: true,
+          tool: name,
+          permission: meta.permission,
+          projectId: restored.project.id,
+          project: restored.project,
+          verifiedFilesCount: restored.verifiedFilesCount,
+          brokenFiles: restored.brokenFiles,
+          action: {
+            type: 'project_restored',
+            projectId: restored.project.id,
+            project: restored.project,
+          },
+          message: `Restored soft-deleted project "${restored.project.name}" (${restored.project.id}).`,
+        }, null, 2);
+      }
+      const unarchived = unarchiveProject(
+        parsed.projectId,
+        context?.userId || 'user-default-owner',
+        parsed.targetStatus || 'Active'
+      );
+      if (!unarchived) throw new Error('Unarchived project record could not be loaded');
+      return JSON.stringify({
+        success: true,
+        tool: name,
+        permission: meta.permission,
+        projectId: unarchived.id,
+        project: unarchived,
+        action: {
+          type: 'project_restored',
+          projectId: unarchived.id,
+          project: unarchived,
+        },
+        message: `Restored project "${unarchived.name}" (${unarchived.id}) to status ${unarchived.status}.`,
+      }, null, 2);
+    }
+
+    if (name === 'list_project_components') {
+      const parsed = listProjectComponentsSchema.parse(args || {});
+      const targetId = resolveAuthorizedProjectId(parsed.projectId, false);
+      const components = componentService.getComponentsByProject(targetId);
+      return JSON.stringify({
+        success: true,
+        tool: name,
+        permission: meta.permission,
+        projectId: targetId,
+        count: components.length,
+        components,
+      }, null, 2);
+    }
+
+    if (name === 'get_component_details') {
+      const parsed = getComponentDetailsSchema.parse(args || {});
+      const targetId = resolveAuthorizedProjectId(parsed.projectId, false);
+      const allComps = componentService.getComponentsByProject(targetId);
+      let targetCompId = parsed.componentId;
+      if (!targetCompId && parsed.componentName) {
+        const needle = parsed.componentName.toLowerCase();
+        const found = allComps.find((c) => c.componentName.toLowerCase().includes(needle) || c.componentType.toLowerCase().includes(needle));
+        if (found) targetCompId = found.id;
+      }
+      if (!targetCompId && allComps.length > 0) {
+        targetCompId = allComps[0].id;
+      }
+      if (!targetCompId) {
+        return JSON.stringify({ success: false, error: 'No components exist on this project.' });
+      }
+      const details = componentService.getComponentDetails(targetId, targetCompId);
+      if (!details) {
+        return JSON.stringify({ success: false, error: `Component ${targetCompId} not found in project ${targetId}.` });
+      }
+      if (context?.conversationId) {
+        try {
+          updateConversationContext(context.conversationId, {
+            activeComponentId: details.component.id,
+            componentRevision: details.component.activeRevision,
+          });
+        } catch {}
+      }
+      return JSON.stringify({
+        success: true,
+        tool: name,
+        permission: meta.permission,
+        projectId: targetId,
+        ...details,
+      }, null, 2);
+    }
+
+    if (name === 'retrieve_project_history') {
+      const parsed = retrieveProjectHistorySchema.parse(args || {});
+      const targetId = resolveAuthorizedProjectId(parsed.projectId, false);
+      const history = projectHistoryService.getCompleteProjectHistory(targetId);
+      if (!history) {
+        return JSON.stringify({ success: false, error: `Project ${targetId} not found.` });
+      }
+      return JSON.stringify({
+        success: true,
+        tool: name,
+        permission: meta.permission,
+        projectId: targetId,
+        project: {
+          id: history.project.id,
+          name: history.project.name,
+          status: history.project.status,
+          currentVersion: history.project.currentVersion,
+          optimisticVersion: history.project.optimisticVersion,
+        },
+        summaryCounts: history.summaryCounts,
+        recentVersions: history.designVersions.slice(0, 10),
+        recentAnalyses: history.analysisRuns.slice(0, 10),
+        recentFiles: history.files.slice(0, 10),
+        recentProcessPlans: history.processPlans.slice(0, 5),
+        recentReports: history.reports.slice(0, 10),
+        recentAuditLogs: history.auditLogs.slice(0, 20),
+      }, null, 2);
+    }
+
+    if (name === 'list_project_files') {
+      const parsed = listProjectFilesSchema.parse(args || {});
+      const targetId = resolveAuthorizedProjectId(parsed.projectId, false);
+      const files = cadIngestionService.listProjectFiles(targetId, {
+        formatCategory: parsed.formatCategory,
+      });
+      return JSON.stringify({
+        success: true,
+        tool: name,
+        permission: meta.permission,
+        projectId: targetId,
+        count: files.length,
+        files,
+      }, null, 2);
+    }
+
+    if (name === 'retrieve_project_reports') {
+      const parsed = retrieveProjectReportsSchema.parse(args || {});
+      const targetId = resolveAuthorizedProjectId(parsed.projectId, false);
+      const reports = reportService.getReportsByProject(targetId);
+      return JSON.stringify({
+        success: true,
+        tool: name,
+        permission: meta.permission,
+        projectId: targetId,
+        count: reports.length,
+        reports,
+      }, null, 2);
+    }
+
+    if (hasDomainExtensionTool(name)) {
+      const domainResult = executeDomainExtensionTool(name, args, context);
+      return JSON.stringify(domainResult, null, 2);
     }
 
     return JSON.stringify({ error: `Tool ${name} not found.` });

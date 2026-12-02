@@ -1,4 +1,4 @@
-import { db } from '../db/client.js';
+import { db, runInTransaction } from '../db/client.js';
 import { randomUUID } from 'node:crypto';
 import type {
   Product,
@@ -92,48 +92,44 @@ export function createProduct(input: CreateProductInput): ProductWithRevisions {
   const revCode = input.initial_revision_code || 'A';
   const revNotes = input.initial_revision_notes || 'Initial engineering release baseline';
 
-  db.exec('BEGIN IMMEDIATE;');
   try {
-    const insertProd = db.prepare(`
-      INSERT INTO products (
-        id, item_code, name, description, item_type, base_unit,
-        lifecycle_status, is_archived, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?);
-    `);
+    runInTransaction(db, () => {
+      const insertProd = db.prepare(`
+        INSERT INTO products (
+          id, item_code, name, description, item_type, base_unit,
+          lifecycle_status, is_archived, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?);
+      `);
 
-    insertProd.run(
-      productId,
-      input.item_code.trim(),
-      input.name.trim(),
-      (input.description || '').trim(),
-      input.item_type,
-      input.base_unit.trim().toUpperCase(),
-      input.lifecycle_status || 'ACTIVE',
-      now,
-      now
-    );
+      insertProd.run(
+        productId,
+        input.item_code.trim(),
+        input.name.trim(),
+        (input.description || '').trim(),
+        input.item_type,
+        input.base_unit.trim().toUpperCase(),
+        input.lifecycle_status || 'ACTIVE',
+        now,
+        now
+      );
 
-    const insertRev = db.prepare(`
-      INSERT INTO product_revisions (
-        id, product_id, revision_code, revision_status, notes,
-        effective_date, released_at, created_at
-      ) VALUES (?, ?, ?, 'DRAFT', ?, ?, NULL, ?);
-    `);
+      const insertRev = db.prepare(`
+        INSERT INTO product_revisions (
+          id, product_id, revision_code, revision_status, notes,
+          effective_date, released_at, created_at
+        ) VALUES (?, ?, ?, 'DRAFT', ?, ?, NULL, ?);
+      `);
 
-    insertRev.run(
-      revisionId,
-      productId,
-      revCode.trim().toUpperCase(),
-      revNotes,
-      now,
-      now
-    );
-
-    db.exec('COMMIT;');
+      insertRev.run(
+        revisionId,
+        productId,
+        revCode.trim().toUpperCase(),
+        revNotes,
+        now,
+        now
+      );
+    });
   } catch (err: any) {
-    try {
-      db.exec('ROLLBACK;');
-    } catch {}
     if (err.message && err.message.includes('UNIQUE constraint failed: products.item_code')) {
       throw new DuplicateProductCodeError(input.item_code);
     }
@@ -293,17 +289,10 @@ export function deleteProduct(id: string): void {
     throw new ProductInUseError(current.item_code, 'Contains one or more released engineering revisions. Archive the product instead of deleting.');
   }
 
-  db.exec('BEGIN IMMEDIATE;');
-  try {
+  runInTransaction(db, () => {
     db.prepare('DELETE FROM product_revisions WHERE product_id = ?;').run(id);
     db.prepare('DELETE FROM products WHERE id = ?;').run(id);
-    db.exec('COMMIT;');
-  } catch (err) {
-    try {
-      db.exec('ROLLBACK;');
-    } catch {}
-    throw err;
-  }
+  });
 }
 
 /**

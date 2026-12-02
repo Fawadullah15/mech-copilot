@@ -45,6 +45,7 @@ type DockTab =
   | 'Safety Check'
   | 'Manufacturing'
   | 'Simulation View'
+  | 'Components & History'
   | 'Report';
 type InspectorTab = 'Properties' | 'Materials' | 'Standards';
 
@@ -112,6 +113,13 @@ export default function DesignWorkspacePage() {
     saveDesignVersion,
     selectedFit,
     setSelectedFit,
+    projectComponents,
+    activeProjectComponent,
+    setActiveProjectComponent,
+    addProjectComponentRecord,
+    createComponentRevisionRecord,
+    persistedAnalyses,
+    authUser,
   } = useApp();
 
   const { theme } = useTheme();
@@ -122,6 +130,9 @@ export default function DesignWorkspacePage() {
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('Properties');
   const [mobileTab, setMobileTab] = useState<'canvas' | 'inspector' | 'dock'>('canvas');
   const [snapshotSaving, setSnapshotSaving] = useState(false);
+  const [newCompName, setNewCompName] = useState('');
+  const [newCompType, setNewCompType] = useState('shaft');
+  const [compBusy, setCompBusy] = useState(false);
 
   // ─── Deterministic Engineering Physics Calculations ──────────────────────
   const safeDiameter = Math.max(designParams.diameter || 0.1, 0.1);
@@ -800,6 +811,7 @@ export default function DesignWorkspacePage() {
                 'Safety Check',
                 'Manufacturing',
                 'Simulation View',
+                'Components & History',
                 'Report',
               ] as DockTab[]
             ).map((tab) => (
@@ -1051,6 +1063,169 @@ export default function DesignWorkspacePage() {
                 <span className="text-[10px] text-[#64748B] block truncate">
                   {fitCalculation ? fitCalculation.fitType : 'ISO 286'}
                 </span>
+              </div>
+            </div>
+          )}
+
+          {/* TAB: COMPONENTS & HISTORY */}
+          {dockTab === 'Components & History' && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-[11px]">
+              <div className="p-3 rounded-[8px] bg-[#F8FAFC] dark:bg-[#162236] border border-[#E2E8F0] dark:border-[#24344F] space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-bold text-[#172033] dark:text-white flex items-center gap-1.5">
+                    <Layers size={13} className="text-[#2563EB]" />
+                    <span>Project Components ({projectComponents.length})</span>
+                  </div>
+                  {activeProject && (
+                    <span className="font-mono text-[10px] text-[#64708A]">
+                      {activeProject.projectCode} · Rev {activeProject.currentVersion || 'v1.0'}
+                    </span>
+                  )}
+                </div>
+
+                {authUser?.role !== 'viewer' && activeProject && (
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={newCompName}
+                      onChange={(e) => setNewCompName(e.target.value)}
+                      placeholder="New component name (e.g. Input Pinion)"
+                      className="flex-1 px-2 py-1 rounded-[5px] bg-white dark:bg-[#101A2B] border border-[#E2E8F0] dark:border-[#334155] text-[11px]"
+                    />
+                    <select
+                      value={newCompType}
+                      onChange={(e) => setNewCompType(e.target.value)}
+                      className="px-2 py-1 rounded-[5px] bg-white dark:bg-[#101A2B] border border-[#E2E8F0] dark:border-[#334155] text-[11px] font-mono"
+                    >
+                      <option value="shaft">shaft</option>
+                      <option value="gear">gear</option>
+                      <option value="bearing">bearing</option>
+                      <option value="housing">housing</option>
+                      <option value="bracket">bracket</option>
+                      <option value="custom">custom</option>
+                    </select>
+                    <button
+                      type="button"
+                      disabled={compBusy || !newCompName.trim()}
+                      onClick={async () => {
+                        setCompBusy(true);
+                        try {
+                          await addProjectComponentRecord({
+                            componentName: newCompName.trim(),
+                            componentType: newCompType,
+                            materialId: selectedMaterial.id,
+                            dimensions: { diameterMm: designParams.diameter, lengthMm: designParams.length },
+                          });
+                          setNewCompName('');
+                        } finally {
+                          setCompBusy(false);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-[5px] bg-[#2563EB] text-white font-semibold disabled:opacity-50"
+                    >
+                      Add
+                    </button>
+                  </div>
+                )}
+
+                <div className="max-h-24 overflow-y-auto space-y-1">
+                  {projectComponents.map((comp) => (
+                    <div
+                      key={comp.id}
+                      onClick={() => setActiveProjectComponent(comp)}
+                      className={`px-2 py-1 rounded-[5px] border flex items-center justify-between gap-2 cursor-pointer ${
+                        activeProjectComponent?.id === comp.id
+                          ? 'bg-[#EFF6FF] dark:bg-[#1B2942] border-[#2563EB]/40 text-[#2563EB]'
+                          : 'bg-white dark:bg-[#101A2B] border-[#E2E8F0] dark:border-[#24344F] text-[#172033] dark:text-white'
+                      }`}
+                    >
+                      <span className="font-medium truncate">
+                        {comp.componentName} <span className="font-mono text-[10px] text-[#64748B]">({comp.componentType})</span>
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0 font-mono text-[10px]">
+                        <span className="px-1.5 py-0.5 rounded bg-[#F1F5F9] dark:bg-[#162236]">{comp.activeRevision}</span>
+                        {authUser?.role !== 'viewer' && (
+                          <button
+                            type="button"
+                            disabled={compBusy}
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              setCompBusy(true);
+                              try {
+                                await createComponentRevisionRecord(comp.id, { notes: 'Revision incremented from workspace' });
+                              } finally {
+                                setCompBusy(false);
+                              }
+                            }}
+                            className="px-1.5 py-0.5 rounded bg-[#2563EB]/10 text-[#2563EB] hover:bg-[#2563EB]/20"
+                            title="Create next immutable component revision"
+                          >
+                            +Rev
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                  {projectComponents.length === 0 && (
+                    <div className="text-[#64748B] font-mono text-[10px]">No components created yet.</div>
+                  )}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-[8px] bg-[#F8FAFC] dark:bg-[#162236] border border-[#E2E8F0] dark:border-[#24344F] space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-bold text-[#172033] dark:text-white flex items-center gap-1.5">
+                    <History size={13} className="text-[#16A34A]" />
+                    <span>Persisted Analysis History ({persistedAnalyses.length})</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setActivePage('files')}
+                      className="text-[10px] font-mono text-[#2563EB] hover:underline"
+                    >
+                      Files ({activeProject?.fileCount ?? 0})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActivePage('reports')}
+                      className="text-[10px] font-mono text-[#2563EB] hover:underline"
+                    >
+                      Reports ({activeProject?.reportCount ?? 0})
+                    </button>
+                  </div>
+                </div>
+                <div className="max-h-28 overflow-y-auto space-y-1 font-mono text-[10px]">
+                  {persistedAnalyses.map((run) => (
+                    <div
+                      key={run.id}
+                      className="px-2 py-1.5 rounded-[5px] bg-white dark:bg-[#101A2B] border border-[#E2E8F0] dark:border-[#24344F] flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-semibold text-[#172033] dark:text-white">
+                          {run.overallSummary || run.analysisType}
+                        </div>
+                        <div className="text-[#64748B]">
+                          {run.id} · {run.componentRevision || run.projectVersionId || 'v1.0'} · {new Date(run.startedAt).toLocaleString()}
+                        </div>
+                      </div>
+                      <span
+                        className={`px-1.5 py-0.5 rounded uppercase font-bold shrink-0 ${
+                          run.isOutdated
+                            ? 'bg-[#FFFBEB] text-[#D97706]'
+                            : run.status === 'pass'
+                            ? 'bg-[#F0FDF4] text-[#16A34A]'
+                            : 'bg-[#FEF2F2] text-[#DC2626]'
+                        }`}
+                      >
+                        {run.isOutdated ? 'OUTDATED' : run.status}
+                      </span>
+                    </div>
+                  ))}
+                  {persistedAnalyses.length === 0 && (
+                    <div className="text-[#64748B]">Click &ldquo;Run Analysis&rdquo; to persist an immutable calculation snapshot to SQLite.</div>
+                  )}
+                </div>
               </div>
             </div>
           )}

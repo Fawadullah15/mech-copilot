@@ -3,13 +3,63 @@ import type {
   DesignParameters,
   StressDistributionPoint,
   FatigueCurvePoint,
+  Material,
 } from '../types';
 import { getMaterialById } from './materials';
 import { calculateFullShaftAnalysis } from '../engineering';
+import {
+  calculateMarinFactors,
+  evaluateFatigueLife,
+  evaluateStressLife,
+  getMaterialFatigueData,
+  type MaterialFatigueData,
+} from '../engineering/fatigue';
+
+/**
+ * Resolves authoritative fatigue material parameters from the certified S-N database
+ * or derives a Shigley empirical screening curve for custom/user-defined materials.
+ */
+function buildFatigueMaterialProfile(mat: Material): MaterialFatigueData {
+  const catalogEntry = getMaterialFatigueData(mat.id);
+  if (catalogEntry) {
+    return catalogEntry;
+  }
+
+  const categoryLower = (mat.category || '').toLowerCase();
+  const isFerrous = categoryLower.includes('steel') || categoryLower.includes('iron');
+  const sut = Math.max(100, mat.tensileStrength);
+  const sy = Math.max(50, mat.yieldStrength);
+  const enduranceCycles = isFerrous ? 1e6 : 5e8;
+  const unmodifiedEndurance = isFerrous ? Math.min(0.5 * sut, 700) : 0.4 * sut;
+  const sm1e3 = 0.9 * sut;
+  const expSpan = Math.log10(enduranceCycles / 1e3);
+  const basquinB = -Math.log10(sm1e3 / Math.max(10, unmodifiedEndurance)) / expSpan;
+  const basquinA = sm1e3 / Math.pow(1e3, basquinB);
+
+  return {
+    materialId: mat.id,
+    materialName: mat.name,
+    condition: mat.condition || 'Standard',
+    tensileStrengthMpa: sut,
+    yieldStrengthMpa: sy,
+    unmodifiedEnduranceLimitMpa: Math.round(unmodifiedEndurance * 10) / 10,
+    hasEndurancePlateau: isFerrous,
+    enduranceCycles,
+    basquinA: Math.round(basquinA * 10) / 10,
+    basquinB: Math.round(basquinB * 10000) / 10000,
+    validCycleRange: { min: 1e3, max: isFerrous ? 1e7 : 5e8 },
+    snPoints: [
+      { cycles: 1e3, stressMpa: Math.round(sm1e3 * 10) / 10, source: '0.9 Sut empirical baseline' },
+      { cycles: enduranceCycles, stressMpa: Math.round(unmodifiedEndurance * 10) / 10, source: 'Empirical endurance limit' },
+    ],
+    dataSource: 'empirical_screening',
+    provenanceCitation: "Shigley's Mechanical Engineering Design (11th Ed., Section 6-7)",
+  };
+}
 
 /**
  * Compute analysis results from design parameters by delegating to the
- * dedicated engineering calculation layer.
+ * dedicated engineering calculation and Marin fatigue engines.
  */
 export function computeAnalysis(params: DesignParameters): AnalysisResult {
   const mat = getMaterialById(params.materialId);
@@ -44,14 +94,36 @@ export function computeAnalysis(params: DesignParameters): AnalysisResult {
   const d_m = params.diameter / 1000;
   const torqueCapacity = (tauAllow * 1e6 * Math.PI * Math.pow(d_m, 3)) / 16;
 
-  // Fatigue life estimate (simplified Basquin S-N approach)
-  const enduranceLimit = mat.tensileStrength * 0.5;
-  const stressRatio = eqStress / enduranceLimit;
+  // Rotating bending produces fully reversed alternating stress (sigma_a = sigma_b),
+  // while steady transmitted torque contributes steady von Mises mean stress (sigma_m = sqrt(3)*tau).
+  const fatigueMat = buildFatigueMaterialProfile(mat);
+  const marin = calculateMarinFactors({
+    unmodifiedEnduranceLimitMpa: fatigueMat.unmodifiedEnduranceLimitMpa,
+    sutMpa: mat.tensileStrength,
+    diameterMm: params.diameter,
+    surfaceFinish: 'machined',
+    loadingMode: 'combined',
+    operatingTempC: params.temperature,
+    reliabilityPercent: 90,
+  });
+
+  const fatigueEval = evaluateFatigueLife({
+    nominalAlternatingStressMpa: bendingStress,
+    nominalMeanStressMpa: Math.sqrt(3) * shearStress,
+    kf: 1.0,
+    modifiedEnduranceLimitMpa: marin.modifiedEnduranceLimitMpa,
+    material: fatigueMat,
+    criterion: 'goodman',
+    rpm: params.rpm,
+  });
+
   let fatigueLife: number;
-  if (stressRatio < 1) {
+  if (fatigueEval.estimatedCycles === 'infinite') {
     fatigueLife = 1e7;
+  } else if (fatigueEval.estimatedCycles === 'lcf_out_of_domain') {
+    fatigueLife = 500;
   } else {
-    fatigueLife = Math.pow(10, 7 - 3.5 * Math.log10(stressRatio));
+    fatigueLife = Math.max(1000, Math.round(fatigueEval.estimatedCycles));
   }
 
   let statusMessage = fullAnalysis.summary;
@@ -122,7 +194,7 @@ export function generateStressDistribution(
 }
 
 /**
- * Generate S-N fatigue curve data.
+ * Generate S-N fatigue curve data using Marin-derated endurance strength and Basquin power-law S-N evaluation.
  */
 export function generateFatigueCurve(
   params: DesignParameters
@@ -130,22 +202,38 @@ export function generateFatigueCurve(
   const mat = getMaterialById(params.materialId);
   if (!mat) return [];
 
-  const Se = mat.tensileStrength * 0.5; // endurance limit
-  const Su = mat.tensileStrength;
+  const fatigueMat = buildFatigueMaterialProfile(mat);
+  const marin = calculateMarinFactors({
+    unmodifiedEnduranceLimitMpa: fatigueMat.unmodifiedEnduranceLimitMpa,
+    sutMpa: mat.tensileStrength,
+    diameterMm: params.diameter,
+    surfaceFinish: 'machined',
+    loadingMode: 'combined',
+    operatingTempC: params.temperature,
+    reliabilityPercent: 90,
+  });
+
+  const Se = marin.modifiedEnduranceLimitMpa;
+  const sm1e3 = Math.max(Se * 1.05, 0.9 * mat.tensileStrength);
+  const ne = fatigueMat.enduranceCycles;
+  const expSpan = Math.max(1, Math.log10(ne / 1e3));
+  const marinBasquinB = -Math.log10(sm1e3 / Math.max(10, Se)) / expSpan;
+  const marinBasquinA = sm1e3 / Math.pow(1e3, marinBasquinB);
   const points: FatigueCurvePoint[] = [];
 
-  // Generate points from 1e3 to 1e7 cycles
   for (let exp = 3; exp <= 7; exp += 0.25) {
     const N = Math.pow(10, exp);
-    // Simplified S-N: S = a × N^b
-    const a = 0.9 * Su;
-    const b = -(1 / 3) * Math.log10((0.9 * Su) / Se);
-    const S = a * Math.pow(N / 1000, -b / (7 - 3) * (exp - 3) > 0 ? b : 0);
-    const stress = Se + (a - Se) * Math.exp(-(exp - 3) * 0.7);
+    let stress: number;
+    if (fatigueMat.hasEndurancePlateau && N >= ne) {
+      stress = Se;
+    } else {
+      const evaluated = evaluateStressLife(N, marinBasquinA, marinBasquinB, { min: 1e3, max: ne });
+      stress = fatigueMat.hasEndurancePlateau ? Math.max(evaluated.stressMpa, Se) : evaluated.stressMpa;
+    }
 
     points.push({
       cycles: Math.round(N),
-      stress: Math.round(Math.max(stress, Se) * 10) / 10,
+      stress: Math.round(stress * 10) / 10,
     });
   }
 

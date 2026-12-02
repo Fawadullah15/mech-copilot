@@ -219,20 +219,10 @@ describe('Prompt 04 Acceptance Verification Suite (10 Real Criteria)', () => {
         parameters: baseParams,
       });
 
-      // Create v1.0
-      const v1 = createDesignVersion({
-        projectId: testProjectId,
-        version: 'v1.0',
-        label: 'Initial Baseline Design',
-        notes: 'Initial standard 45mm shaft',
-        parameters: { ...baseParams },
-        materialId: baseMaterial.id,
-        materialName: baseMaterial.name,
-        factorOfSafety: 2.67,
-        status: 'pass',
-        drawingStatus: 'DRAFT',
-      });
-      assert.strictEqual(v1.version, 'v1.0');
+      // Verify automatic initial v1.0 baseline snapshot exists
+      const initialVersions = getVersionsByProjectId(testProjectId);
+      assert.strictEqual(initialVersions.length, 1);
+      assert.strictEqual(initialVersions[0].version, 'v1.0');
 
       // Create v1.1 with modified diameter
       const updatedParams = { ...baseParams, diameter: 52 };
@@ -274,16 +264,8 @@ describe('Prompt 04 Acceptance Verification Suite (10 Real Criteria)', () => {
         parameters: baseParams,
       });
 
-      const v1 = createDesignVersion({
-        projectId: testProjectId,
-        version: 'v1.0',
-        label: 'Baseline 45mm',
-        parameters: { ...baseParams, diameter: 45 },
-        materialId: baseMaterial.id,
-        materialName: baseMaterial.name,
-        factorOfSafety: 2.5,
-        status: 'pass',
-      });
+      const v1 = getVersionsByProjectId(testProjectId).find((v) => v.version === 'v1.0')!;
+      assert.ok(v1, 'Project creation automatically records v1.0 baseline');
 
       const v2 = createDesignVersion({
         projectId: testProjectId,
@@ -300,6 +282,7 @@ describe('Prompt 04 Acceptance Verification Suite (10 Real Criteria)', () => {
       const restoreResult = restoreDesignVersion(testProjectId, v1.id);
       assert.ok(restoreResult.newVersion, 'Must generate a new version record when restoring');
       assert.strictEqual(restoreResult.newVersion.restoredFromVersion, 'v1.0');
+      assert.strictEqual(restoreResult.newVersion.version, 'v1.2');
       assert.strictEqual(restoreResult.newVersion.parameters.diameter, 45);
 
       // Check that total versions is now 3 (v1.0, v1.1, v1.2-restored)

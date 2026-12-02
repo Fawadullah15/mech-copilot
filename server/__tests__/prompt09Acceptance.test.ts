@@ -99,6 +99,7 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
 
       // Verify updated project parameters in SQLite
       const updatedProj = getProjectById(proj.id);
+      if (!updatedProj) throw new Error('Expected updated project');
       assert.equal(updatedProj.parameters.diameter, 50);
 
       // Verify previous document was marked OUTDATED per Phase 6 & Phase 9
@@ -141,7 +142,8 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
 
       // Verify diameter was increased in project parameters
       const updatedProj = getProjectById(proj.id);
-      assert.ok(updatedProj.parameters.diameter >= 40, `Expected diameter >= 40, got ${updatedProj.parameters.diameter}`);
+      if (!updatedProj) throw new Error('Expected updated project');
+      assert.ok((updatedProj.parameters.diameter ?? 0) >= 40, `Expected diameter >= 40, got ${updatedProj.parameters.diameter}`);
 
       // Verify output message documents initial deficit and revised compliance
       const content = result.message.content;
@@ -171,6 +173,7 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
 
       // Verify active material updated to AISI 4140 in SQLite
       const updatedProj = getProjectById(proj.id);
+      if (!updatedProj) throw new Error('Expected updated project');
       assert.equal(updatedProj.parameters.materialId, 'aisi-4140');
 
       // Verify comparative analysis in message
@@ -284,6 +287,7 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
       assert.ok(result.toolsUsed.includes('run_complete_shaft_analysis'));
 
       const updated = getProjectById(proj.id);
+      if (!updated) throw new Error('Expected updated project');
       assert.equal(updated.parameters.length, 320);
       assert.ok(result.message.content.includes('320 mm'));
     });
@@ -331,6 +335,7 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
       assert.ok(result.toolsUsed.includes('regenerate_model'));
 
       const updated = getProjectById(proj.id);
+      if (!updated) throw new Error('Expected updated project');
       assert.equal(updated.parameters.diameter, 50);
       assert.ok(result.message.content.includes('⌀50 mm'));
     });
@@ -456,6 +461,7 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
 
       // Project parameters remain intact in database
       const p = getProjectById(proj.id);
+      if (!p) throw new Error('Expected preserved project');
       assert.equal(p.parameters.diameter, 45);
       assert.equal(p.parameters.torque, 500);
     });

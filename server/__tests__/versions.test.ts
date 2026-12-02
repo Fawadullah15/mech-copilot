@@ -8,6 +8,7 @@ import {
   getProjectById,
   deleteProject,
 } from '../services/projectService.ts';
+import { authHeaders, ensureTestOwnerSession } from './testAuthHelper.ts';
 import {
   createDesignVersion,
   getVersionsByProjectId,
@@ -20,6 +21,7 @@ describe('Design Versions Persistence & API Tests', () => {
   let server: Server;
   const PORT = 3003;
   const BASE_URL = `http://localhost:${PORT}`;
+  let authToken = '';
 
   const sampleParams1 = {
     materialId: 'aisi-4140',
@@ -45,6 +47,7 @@ describe('Design Versions Persistence & API Tests', () => {
 
   before(async () => {
     resetDatabase();
+    authToken = ensureTestOwnerSession().token;
     return new Promise((resolve) => {
       server = app.listen(PORT, () => resolve(undefined));
     });
@@ -99,12 +102,13 @@ describe('Design Versions Persistence & API Tests', () => {
 
     assert.strictEqual(v2.version, 'v1.2');
 
-    // List all versions
+    // List all versions (includes initial v1.0 created on project initialization)
     const list = getVersionsByProjectId(proj.id);
-    assert.strictEqual(list.length, 2);
-    // Ordered createdAt DESC (v2 first, then v1)
+    assert.strictEqual(list.length, 3);
+    // Ordered createdAt DESC, rowid DESC (v2 -> v1 -> initial v1.0)
     assert.strictEqual(list[0].id, v2.id);
     assert.strictEqual(list[1].id, v1.id);
+    assert.strictEqual(list[2].version, 'v1.0');
 
     // Retrieve single version
     const retrieved = getVersionById(proj.id, v1.id);
@@ -204,7 +208,7 @@ describe('Design Versions Persistence & API Tests', () => {
     });
 
     const beforeDelete = getVersionsByProjectId(proj.id);
-    assert.strictEqual(beforeDelete.length, 1);
+    assert.strictEqual(beforeDelete.length, 2);
 
     // Delete project
     deleteProject(proj.id);
@@ -230,17 +234,20 @@ describe('Design Versions Persistence & API Tests', () => {
       tags: [],
     });
 
-    const res = await fetch(`${BASE_URL}/api/projects/${proj.id}/versions`);
+    const res = await fetch(`${BASE_URL}/api/projects/${proj.id}/versions`, {
+      headers: authHeaders(authToken),
+    });
     assert.strictEqual(res.status, 200);
     const data = await res.json();
     assert.ok(Array.isArray(data));
-    assert.strictEqual(data.length, 0);
+    assert.strictEqual(data.length, 1);
+    assert.strictEqual(data[0].version, 'v1.0');
   });
 
   it('HTTP API: POST /api/projects/:id/versions validates body and persists snapshot', async () => {
     const res = await fetch(`${BASE_URL}/api/projects/proj-api-test/versions`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         label: 'HTTP API Created Checkpoint',
         notes: 'Integration test checkpoint',
@@ -262,7 +269,7 @@ describe('Design Versions Persistence & API Tests', () => {
   it('HTTP API: POST /api/projects/:id/versions rejects malformed payload with 400', async () => {
     const res = await fetch(`${BASE_URL}/api/projects/proj-api-test/versions`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         label: '', // Blank label is invalid
         parameters: { diameter: -50 }, // Negative diameter is invalid
@@ -276,20 +283,21 @@ describe('Design Versions Persistence & API Tests', () => {
 
   it('HTTP API: POST /api/projects/:id/versions/:versionId/restore restores parameters', async () => {
     // 1. Get the created version
-    const listRes = await fetch(`${BASE_URL}/api/projects/proj-api-test/versions`);
+    const listRes = await fetch(`${BASE_URL}/api/projects/proj-api-test/versions`, { headers: authHeaders(authToken) });
     const versions = await listRes.json();
     const ver = versions[0];
 
     // 2. Change project diameter
     await fetch(`${BASE_URL}/api/projects/proj-api-test`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ parameters: { diameter: 99.9 } }),
     });
 
     // 3. Restore version
     const restoreRes = await fetch(`${BASE_URL}/api/projects/proj-api-test/versions/${ver.id}/restore`, {
       method: 'POST',
+      headers: authHeaders(authToken),
     });
 
     assert.strictEqual(restoreRes.status, 200);
@@ -299,17 +307,18 @@ describe('Design Versions Persistence & API Tests', () => {
   });
 
   it('HTTP API: DELETE /api/projects/:id/versions/:versionId deletes checkpoint', async () => {
-    const listRes = await fetch(`${BASE_URL}/api/projects/proj-api-test/versions`);
+    const listRes = await fetch(`${BASE_URL}/api/projects/proj-api-test/versions`, { headers: authHeaders(authToken) });
     const versions = await listRes.json();
     const ver = versions[0];
 
     const delRes = await fetch(`${BASE_URL}/api/projects/proj-api-test/versions/${ver.id}`, {
       method: 'DELETE',
+      headers: authHeaders(authToken),
     });
     assert.strictEqual(delRes.status, 204);
 
     // Verify gone
-    const verifyRes = await fetch(`${BASE_URL}/api/projects/proj-api-test/versions/${ver.id}`);
+    const verifyRes = await fetch(`${BASE_URL}/api/projects/proj-api-test/versions/${ver.id}`, { headers: authHeaders(authToken) });
     assert.strictEqual(verifyRes.status, 404);
   });
 });

@@ -1,0 +1,270 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+
+export interface OcpFaceRange {
+  faceIndex: number;
+  surfaceType: string;
+  triangleStart: number;
+  triangleCount: number;
+  centroid: [number, number, number];
+}
+
+export interface OcpRecognizedFeature {
+  id: string;
+  featureType:
+    | 'through_hole'
+    | 'blind_hole'
+    | 'counterbore'
+    | 'countersink'
+    | 'cylindrical_bore'
+    | 'slot'
+    | 'pocket'
+    | 'recess'
+    | 'boss'
+    | 'step'
+    | 'fillet'
+    | 'chamfer'
+    | 'planar_face'
+    | 'cylindrical_face'
+    | 'tapered_surface'
+    | 'thread_feature';
+  position: [number, number, number];
+  orientation: [number, number, number];
+  dimensions: Record<string, number | null>;
+  depthMm: number | null;
+  diameterMm: number | null;
+  radiusMm: number | null;
+  confidence: number;
+  recognitionMethod: string;
+  supportingFaceIndices: number[];
+  uncertainReason?: string | null;
+}
+
+export interface OcpWallThicknessSample {
+  faceIndex: number;
+  position: [number, number, number];
+  thicknessMm: number;
+}
+
+export interface OcpGeometricRisk {
+  riskType:
+    | 'thin_wall'
+    | 'sharp_internal_corner'
+    | 'small_internal_radius'
+    | 'deep_pocket'
+    | 'narrow_slot'
+    | 'potential_undercut'
+    | 'geometry_validity';
+  severity: 'info' | 'warning' | 'critical';
+  measuredValue: number | null;
+  unit: string | null;
+  location: [number, number, number] | null;
+  affectedFaceIndices: number[];
+  calculationMethod: string;
+  confidence: 'high' | 'medium' | 'low';
+  explanation: string;
+}
+
+export interface OcpAssemblyComponent {
+  id: string;
+  name: string;
+  occurrenceCount: number;
+  transformMatrix: number[] | null;
+  boundingBox: {
+    min: [number, number, number];
+    max: [number, number, number];
+    dimensions: [number, number, number];
+    center: [number, number, number];
+  } | null;
+  volumeMm3: number | null;
+  surfaceAreaMm2: number | null;
+}
+
+export interface OcpAnalysisResponse {
+  available: boolean;
+  ok?: boolean;
+  kernelVersion?: string;
+  error?: string;
+  reason?: string;
+  sourceUnits?: string;
+  unitScaleToMm?: number;
+  isValidBrep?: boolean;
+  validityIssues?: string[];
+  solidCount?: number;
+  shellCount?: number;
+  openShellCount?: number;
+  closedShellCount?: number;
+  faceCount?: number;
+  edgeCount?: number;
+  vertexCount?: number;
+  planarFaceCount?: number;
+  curvedFaceCount?: number;
+  surfaceTypeCounts?: Record<string, number>;
+  volume?: number | null;
+  surfaceArea?: number | null;
+  centerOfMass?: [number, number, number] | null;
+  principalAxes?: number[][] | null;
+  principalMoments?: number[] | null;
+  boundingBox?: {
+    min: [number, number, number];
+    max: [number, number, number];
+    dimensions: [number, number, number];
+    center: [number, number, number];
+  };
+  assemblyComponents?: OcpAssemblyComponent[];
+  interferencePairs?: Array<{ componentA: string; componentB: string; minDistanceMm: number }>;
+  features?: OcpRecognizedFeature[];
+  wallThickness?: {
+    minMm: number | null;
+    meanMm: number | null;
+    maxMm: number | null;
+    sampleCount: number;
+    method: string;
+    thinWallRegions: OcpWallThicknessSample[];
+  } | null;
+  geometricRisks?: OcpGeometricRisk[];
+  triangleCount?: number;
+  positions?: number[];
+  faceTriangleRanges?: OcpFaceRange[];
+}
+
+export function resolveCadWorkerPython(): string {
+  const explicit = process.env.CAD_WORKER_PYTHON?.trim();
+  if (explicit && fs.existsSync(explicit)) return explicit;
+
+  const winVenv = path.resolve(process.cwd(), 'server', 'workers', '.venv', 'Scripts', 'python.exe');
+  if (fs.existsSync(winVenv)) return winVenv;
+
+  const unixVenv = path.resolve(process.cwd(), 'server', 'workers', '.venv', 'bin', 'python');
+  if (fs.existsSync(unixVenv)) return unixVenv;
+
+  return process.platform === 'win32' ? 'python' : 'python3';
+}
+
+export function runOcpWorkerSync(
+  filePath: string,
+  format: 'STEP' | 'IGES',
+  options?: { timeoutMs?: number; maxTriangles?: number; deepInspect?: boolean }
+): OcpAnalysisResponse | null {
+  try {
+    const workerScript = path.resolve(process.cwd(), 'server', 'workers', 'cad_geometry_worker.py');
+    const pythonCmd = resolveCadWorkerPython();
+    const res = spawnSync(pythonCmd, ['-I', workerScript], {
+      input: JSON.stringify({
+        filePath,
+        format,
+        maxTriangles: options?.maxTriangles ?? 120000,
+        deepInspect: options?.deepInspect ?? true,
+      }),
+      encoding: 'utf8',
+      timeout: options?.timeoutMs ?? 25000,
+      maxBuffer: 50 * 1024 * 1024,
+      windowsHide: true,
+    });
+    if (res.error || !res.stdout) return null;
+    return JSON.parse(res.stdout.trim()) as OcpAnalysisResponse;
+  } catch {
+    return null;
+  }
+}
+
+export function runOcpWorkerAsync(
+  filePath: string,
+  format: 'STEP' | 'IGES',
+  options?: { timeoutMs?: number; maxTriangles?: number; deepInspect?: boolean; signal?: AbortSignal }
+): Promise<OcpAnalysisResponse> {
+  return new Promise((resolve, reject) => {
+    const workerScript = path.resolve(process.cwd(), 'server', 'workers', 'cad_geometry_worker.py');
+    const pythonCmd = resolveCadWorkerPython();
+    const timeoutMs = options?.timeoutMs ?? 30000;
+
+    const child = spawn(pythonCmd, ['-I', workerScript], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (options?.signal) {
+        options.signal.removeEventListener('abort', onAbort);
+      }
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      child.kill('SIGTERM');
+      reject(new Error('PROCESSING_CANCELLED: Geometry worker aborted'));
+    };
+
+    if (options?.signal) {
+      if (options.signal.aborted) {
+        onAbort();
+        return;
+      }
+      options.signal.addEventListener('abort', onAbort);
+    }
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      child.kill('SIGTERM');
+      reject(new Error(`PROCESSING_TIMEOUT: Geometry kernel exceeded ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString('utf8');
+      if (stdout.length > 50 * 1024 * 1024) {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          child.kill('SIGTERM');
+          reject(new Error('Geometry worker output exceeded 50 MB buffer limit'));
+        }
+      }
+    });
+
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString('utf8');
+    });
+
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    });
+
+    child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (!stdout.trim()) {
+        reject(new Error(stderr.trim() || `Geometry worker exited with code ${code}`));
+        return;
+      }
+      try {
+        resolve(JSON.parse(stdout.trim()) as OcpAnalysisResponse);
+      } catch {
+        reject(new Error(`Invalid JSON from geometry worker: ${stdout.slice(0, 200)}`));
+      }
+    });
+
+    child.stdin.write(
+      JSON.stringify({
+        filePath,
+        format,
+        maxTriangles: options?.maxTriangles ?? 120000,
+        deepInspect: options?.deepInspect ?? true,
+      })
+    );
+    child.stdin.end();
+  });
+}

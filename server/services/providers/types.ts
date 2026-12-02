@@ -14,13 +14,17 @@ export interface ToolExecutionLogEntry {
   tool: string;
   category?: string;
   permission: 'READ_ONLY' | 'REVERSIBLE' | 'HIGH_IMPACT';
-  status: 'success' | 'failed';
+  status: 'attempted' | 'awaiting_approval' | 'approved' | 'rejected' | 'executed' | 'success' | 'failed';
+  approvalRequestId?: string;
   timestamp: string;
   durationMs?: number;
 }
 
 export interface ProposedEngineeringChange {
   type: 'proposed_dimension_change' | 'proposed_material_change' | 'proposed_geometry_update' | 'high_impact_operation';
+  approvalRequestId?: string;
+  toolName?: string;
+  status?: 'pending' | 'approved' | 'rejected' | 'executed' | 'failed';
   title: string;
   description: string;
   permission: 'READ_ONLY' | 'REVERSIBLE' | 'HIGH_IMPACT';
@@ -52,16 +56,23 @@ export interface LLMProviderResult {
   toolExecutionLogs?: ToolExecutionLogEntry[];
   requirements?: EngineeringRequirementsSummary;
   proposedChange?: ProposedEngineeringChange;
+  workflowSnapshot?: any;
+  verificationSummary?: any;
+  deepLinks?: Array<{ label: string; page: string; tab?: string; entityId?: string }>;
   provider: ProviderType;
   providerStatus: string;
   model?: string;
 }
 
+export type NormalizedProviderStatus = 'connected' | 'failed' | 'offline' | 'unconfigured';
+
 export interface ProviderStatusInfo {
   provider: ProviderType;
-  status: 'Gemini Connected' | 'Gemini Connection Failed' | 'OpenAI Connected' | 'OpenAI Connection Failed' | 'Offline Mode';
+  status: NormalizedProviderStatus;
+  displayStatus: string;
   model: string;
   verified: boolean;
   details?: string;
+  error?: string;
   lastChecked?: string;
 }

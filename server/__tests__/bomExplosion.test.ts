@@ -9,6 +9,7 @@ import {
   explodeBOM,
   CircularBOMReferenceError,
 } from '../services/bomCalculationService.ts';
+import { authHeaders, ensureTestOwnerSession } from './testAuthHelper.ts';
 
 describe('Deterministic Multi-Level BOM Explosion & Quantity Calculation Engine', () => {
   let server: Server;
@@ -175,6 +176,8 @@ describe('Deterministic Multi-Level BOM Explosion & Quantity Calculation Engine'
     });
     releaseBOM(topBom.id);
     rootBomId = topBom.id;
+    const { token } = ensureTestOwnerSession();
+    (globalThis as any).__BOM_EXP_TEST_TOKEN__ = token;
 
     return new Promise((resolve) => {
       server = app.listen(PORT, () => resolve(undefined));
@@ -345,7 +348,9 @@ describe('Deterministic Multi-Level BOM Explosion & Quantity Calculation Engine'
   });
 
   it('HTTP API: GET /api/boms/:id/explode returns exploded hierarchy and rolled-up requirements', async () => {
-    const res = await fetch(`${BASE_URL}/api/boms/${rootBomId}/explode?quantity=5`);
+    const res = await fetch(`${BASE_URL}/api/boms/${rootBomId}/explode?quantity=5`, {
+      headers: authHeaders((globalThis as any).__BOM_EXP_TEST_TOKEN__),
+    });
     assert.strictEqual(res.status, 200);
 
     const body = await res.json();

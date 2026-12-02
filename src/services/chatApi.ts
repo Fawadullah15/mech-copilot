@@ -1,8 +1,7 @@
 import { CopilotMessage, MessageType, ProviderStatusInfo } from '../types';
+import { API_BASE_URL, authorizedFetch } from './authApi';
 
-export const API_BASE_URL =
-  (import.meta as any).env?.VITE_API_URL ||
-  (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1' ? '' : 'http://localhost:3001');
+export { API_BASE_URL };
 
 export interface ChatRequestPayload {
   projectId?: string;
@@ -28,6 +27,9 @@ export interface ChatResponsePayload {
   toolExecutionLogs?: any[];
   requirements?: any;
   proposedChange?: any;
+  workflowSnapshot?: any;
+  verificationSummary?: any;
+  deepLinks?: Array<{ label: string; page: string; tab?: string; entityId?: string }>;
   provider?: 'gemini' | 'openai' | 'offline';
   providerStatus?: string;
   model?: string;
@@ -37,7 +39,7 @@ export interface ChatResponsePayload {
 
 export async function fetchChatProviderStatus(force = false): Promise<ProviderStatusInfo> {
   try {
-    const res = await fetch(`${API_BASE_URL}/api/chat/status${force ? '?force=true' : ''}`);
+    const res = await authorizedFetch(`${API_BASE_URL}/api/chat/status${force ? '?force=true' : ''}`);
     if (!res.ok) {
       return {
         provider: 'offline',
@@ -78,7 +80,7 @@ export async function sendChatMessage(messages: CopilotMessage[], projectId?: st
   };
 
   try {
-    const response = await fetch(`${API_BASE_URL}/api/chat`, {
+    const response = await authorizedFetch(`${API_BASE_URL}/api/chat`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -133,6 +135,9 @@ export async function sendChatMessage(messages: CopilotMessage[], projectId?: st
       toolExecutionLogs: data.toolExecutionLogs,
       requirements: data.requirements,
       proposedChange: data.proposedChange || (data.action?.requiresApproval ? data.action : undefined),
+      workflowSnapshot: data.workflowSnapshot,
+      verificationSummary: data.verificationSummary,
+      deepLinks: data.deepLinks,
       provider: data.provider,
       providerStatus: data.providerStatus,
       model: data.model,
@@ -143,4 +148,44 @@ export async function sendChatMessage(messages: CopilotMessage[], projectId?: st
     }
     throw error;
   }
+}
+
+export interface ApprovalActionResponse {
+  approved?: boolean;
+  rejected?: boolean;
+  approval?: any;
+  execution?: {
+    executed: boolean;
+    error?: string;
+    parsedResult?: any;
+  };
+  action?: any;
+  project?: any;
+  error?: string;
+}
+
+export async function approveToolProposal(approvalId: string, reason?: string): Promise<ApprovalActionResponse> {
+  const res = await authorizedFetch(`${API_BASE_URL}/api/chat/approvals/${encodeURIComponent(approvalId)}/approve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(reason ? { reason } : {}),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || `Approval failed with status ${res.status}`);
+  }
+  return data;
+}
+
+export async function rejectToolProposal(approvalId: string, reason?: string): Promise<ApprovalActionResponse> {
+  const res = await authorizedFetch(`${API_BASE_URL}/api/chat/approvals/${encodeURIComponent(approvalId)}/reject`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(reason ? { reason } : {}),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || `Rejection failed with status ${res.status}`);
+  }
+  return data;
 }

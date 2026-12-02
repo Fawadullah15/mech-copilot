@@ -3,8 +3,12 @@ export type PageId =
   | 'dashboard'
   | 'projects'
   | 'workspace'
+  | 'files'
   | 'analysis'
   | 'materials'
+  | 'resources'
+  | 'process-planning'
+  | 'cnc-simulation'
   | 'calculations'
   | 'tolerances'
   | 'gdt'
@@ -16,38 +20,105 @@ export type PageId =
   | 'reports'
   | 'settings'
   | 'products'
-  | 'boms';
+  | 'boms'
+  | 'industrial-pilot'
+  | 'benchmark-validation'
+  | 'production'
+  | 'quality'
+  | 'inventory'
+  | 'procurement'
+  | 'sales'
+  | 'maintenance';
 
 // ─── Manufacturing & BOM ────────────────────────────────────────────
 export * from './manufacturing.js';
 
 // ─── Materials ──────────────────────────────────────────────────────
+export type IsoMaterialGroup = 'P' | 'M' | 'K' | 'N' | 'S' | 'H';
+
+export interface MaterialMachiningProfileDTO {
+  id: string;
+  materialId: string;
+  isoGroup: IsoMaterialGroup | null;
+  conditionLabel: string;
+  hardnessMinHb: number | null;
+  hardnessMaxHb: number | null;
+  machinabilityIndex: number | null;
+  machinabilityReferenceMethod: string | null;
+  specificCuttingForceKc11Nmm2: number | null;
+  kcMcExponent: number | null;
+  specificCuttingForceConditions: string | null;
+  recCuttingSpeedMinMMin: number | null;
+  recCuttingSpeedMaxMMin: number | null;
+  recFeedMinMmRev: number | null;
+  recFeedMaxMmRev: number | null;
+  recDocMinMm: number | null;
+  recDocMaxMm: number | null;
+  recommendedCoolant: string | null;
+  sourceId: string | null;
+  sourceType: string;
+  verificationStatus: string;
+  notes: string | null;
+}
+
+export interface ResourceSourceSummaryDTO {
+  id: string;
+  sourceName: string;
+  sourceType: string;
+  referenceUrl: string | null;
+  documentId: string | null;
+  publicationDate: string | null;
+  retrievalDate: string | null;
+  conditions: string | null;
+  verificationStatus: string;
+}
+
 export interface Material {
   id: string;
+  workspaceId?: string | null;
   name: string;
   category: string;
   yieldStrength: number;      // MPa
   tensileStrength: number;    // MPa
   density: number;            // kg/m³
   elasticModulus: number;     // GPa
-  poissonsRatio: number;
-  thermalExpansion: number;   // µm/(m·°C)
+  poissonsRatio: number | null;
+  thermalExpansion?: number | null;   // µm/(m·°C)
   costCategory: 'Low' | 'Medium' | 'High' | 'Very High';
   description: string;
 
-  // Metallurgical Intelligence & Traceability (Stage 04)
+  // Metallurgical Intelligence, Manufacturing Properties & Traceability (Phase 2)
+  grade?: string | null;
   designation?: string;           // UNS designation (e.g. 'G41400', 'A96061')
+  standardDesignation?: string | null;
+  manufacturerOrSupplier?: string | null;
   condition?: string;             // Heat treat/temper state (e.g. 'Normalized & Tempered')
+  heatTreatmentConditions?: string | null;
+  suitableProcesses?: string[];
   specification?: string;         // Standard specification (e.g. 'ASTM A29 / ASTM A322')
-  shearModulus?: number;          // GPa, isotropic relation G = E / [2*(1+ν)]
-  hardnessHB?: number;            // Brinell Hardness (HBW)
-  hardnessHRC?: number;           // Rockwell C Hardness
-  maxOperatingTempC?: number;     // Maximum continuous operating temperature (°C)
-  machinabilityPercent?: number;  // Machinability index (% relative to AISI 1212 at 100%)
-  verificationStatus?: 'verified' | 'draft';
-  sourceCitation?: string;        // Authoritative metallurgical source
-  assumptions?: string[];         // Standard testing/elastic assumptions
-  limitations?: string[];         // Operating limitations & de-rating factors
+  shearModulus?: number | null;   // GPa
+  hardnessHB?: number | null;     // Brinell Hardness (HBW)
+  hardnessHRC?: number | null;    // Rockwell C Hardness
+  hardnessHV?: number | null;     // Vickers Hardness
+  thermalConductivityWmK?: number | null;
+  specificHeatJKgK?: number | null;
+  maxOperatingTempC?: number | null;
+  isoMaterialGroup?: IsoMaterialGroup | null;
+  machinabilityPercent?: number | null;
+  machinabilityRating?: number | null;
+  machinabilityMethod?: string | null;
+  verificationStatus?: 'verified' | 'draft' | 'unverified' | 'unconfigured' | 'superseded' | 'archived' | 'user_defined';
+  sourceType?: string;
+  sourceId?: string | null;
+  source?: ResourceSourceSummaryDTO | null;
+  sourceCitation?: string;
+  machiningProfiles?: MaterialMachiningProfileDTO[];
+  assumptions?: string[];
+  limitations?: string[];
+  resourceOrigin?: 'system' | 'user';
+  isArchived?: boolean;
+  archivedAt?: string | null;
+  revisionCount?: number;
 }
 
 // ─── Design Parameters ─────────────────────────────────────────────
@@ -175,13 +246,17 @@ export interface ToolExecutionLogEntry {
   tool: string;
   category?: string;
   permission: 'READ_ONLY' | 'REVERSIBLE' | 'HIGH_IMPACT';
-  status: 'success' | 'failed';
+  status: 'attempted' | 'awaiting_approval' | 'approved' | 'rejected' | 'executed' | 'success' | 'failed';
+  approvalRequestId?: string;
   timestamp: string;
   durationMs?: number;
 }
 
 export interface ProposedEngineeringChange {
   type: 'proposed_dimension_change' | 'proposed_material_change' | 'proposed_geometry_update' | 'high_impact_operation';
+  approvalRequestId?: string;
+  toolName?: string;
+  status?: 'pending' | 'approved' | 'rejected' | 'executed' | 'failed';
   title: string;
   description: string;
   permission: 'READ_ONLY' | 'REVERSIBLE' | 'HIGH_IMPACT';
@@ -218,6 +293,9 @@ export interface CopilotMessage {
   reasoningChain?: ReasoningStep[];
   saved?: boolean;
   engineeringResult?: any;
+  workflowSnapshot?: any;
+  verificationSummary?: any;
+  deepLinks?: Array<{ label: string; page: string; tab?: string; entityId?: string }>;
   provider?: 'gemini' | 'openai' | 'offline';
   providerStatus?: string;
   model?: string;
@@ -228,7 +306,10 @@ export interface ProviderStatusInfo {
   status: 'connected' | 'failed' | 'offline' | 'unconfigured';
   displayStatus: string;
   model: string;
+  verified?: boolean;
+  details?: string;
   error?: string;
+  lastChecked?: string;
 }
 
 export interface CopilotAction {
@@ -277,18 +358,87 @@ export interface ParsedProblemRequirements {
   ready: boolean;
 }
 
+// ─── Project Components, Revisions & Persistent Analyses ──────────────
+export interface ProjectComponentDTO {
+  id: string;
+  projectId: string;
+  parentComponentId: string | null;
+  componentType: string;
+  componentName: string;
+  componentCode: string | null;
+  description: string;
+  activeRevision: string;
+  status: string;
+  geometryData: Record<string, any>;
+  materialId: string | null;
+  dimensions: Record<string, any>;
+  configuration: Record<string, any>;
+  sortOrder: number;
+  isVisible: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ComponentRevisionDTO {
+  id: string;
+  projectId: string;
+  componentId: string;
+  revisionCode: string;
+  revisionStatus: 'DRAFT' | 'RELEASED' | 'OBSOLETE';
+  parameters: Record<string, any>;
+  geometryData: Record<string, any>;
+  materialId: string | null;
+  notes: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface AnalysisRunDTO {
+  id: string;
+  projectId: string;
+  componentId: string | null;
+  componentRevision: string | null;
+  projectVersionId: string | null;
+  analysisType: string;
+  calculationEngineVersion: string;
+  calculationMethod: string | null;
+  source: string;
+  assumptions: string[];
+  materialSnapshot: Record<string, any>;
+  inputsSnapshot: Record<string, any>;
+  resultsSnapshot: Record<string, any>;
+  status: 'running' | 'pass' | 'warning' | 'fail' | 'error';
+  isOutdated: boolean;
+  overallSummary: string | null;
+  startedAt: string;
+  completedAt: string | null;
+  requestedBy: string | null;
+  metrics?: any[];
+}
+
 // ─── Project (with Memory) ──────────────────────────────────────────
 export interface Project {
   id: string;
   name: string;
   description: string;
   type: string;
-  status: 'In Progress' | 'Review' | 'Completed';
+  engineeringCategory?: string;
+  status: 'Draft' | 'Active' | 'In Progress' | 'Review' | 'Completed' | 'Approved' | 'Archived' | string;
   progress: number;           // 0-100
   lastModified: string;
   created: string;
   parameters: DesignParameters;
   tags: string[];
+  currentVersion?: string;
+  optimisticVersion?: number;
+  projectCode?: string;
+  lastOpenedAt?: string;
+  componentCount?: number;
+  fileCount?: number;
+  reportCount?: number;
+  lastAnalysisStatus?: string | null;
+  lastAnalysisAt?: string | null;
+  deletedAt?: string | null;
   conversations?: ConversationThread[];
   activeThreadId?: string;
   uploadedFiles?: UploadedEngineeringFile[];

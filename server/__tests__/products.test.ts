@@ -21,14 +21,17 @@ import {
   RevisionError,
 } from '../services/productService.ts';
 import { createBOM, addBOMLine } from '../services/bomService.ts';
+import { authHeaders, ensureTestOwnerSession } from './testAuthHelper.ts';
 
 describe('Manufacturing Product Master & Revision Engine Tests', () => {
   let server: Server;
   const PORT = 3004;
   const BASE_URL = `http://localhost:${PORT}`;
+  let authToken = '';
 
   before(async () => {
     resetDatabase();
+    authToken = ensureTestOwnerSession().token;
     return new Promise((resolve) => {
       server = app.listen(PORT, () => resolve(undefined));
     });
@@ -248,7 +251,9 @@ describe('Manufacturing Product Master & Revision Engine Tests', () => {
 
   // HTTP API Integration Tests
   it('HTTP API: GET /api/products returns products list', async () => {
-    const res = await fetch(`${BASE_URL}/api/products?search=CNC`);
+    const res = await fetch(`${BASE_URL}/api/products?search=CNC`, {
+      headers: authHeaders(authToken),
+    });
     assert.strictEqual(res.status, 200);
     const body = await res.json();
     assert.ok(body.products);
@@ -259,7 +264,7 @@ describe('Manufacturing Product Master & Revision Engine Tests', () => {
   it('HTTP API: POST /api/products creates product and handles duplicate 409', async () => {
     const postRes = await fetch(`${BASE_URL}/api/products`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         item_code: 'FAST-M8X25',
         name: 'Hex Bolt Grade 8.8 M8x25',
@@ -275,7 +280,7 @@ describe('Manufacturing Product Master & Revision Engine Tests', () => {
     // Duplicate check
     const dupRes = await fetch(`${BASE_URL}/api/products`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         item_code: 'FAST-M8X25',
         name: 'Duplicate Hex Bolt',
@@ -295,7 +300,7 @@ describe('Manufacturing Product Master & Revision Engine Tests', () => {
     // Create revision B via API
     const createRevRes = await fetch(`${BASE_URL}/api/products/${prod.id}/revisions`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         revision_code: 'B',
         notes: 'Zinc plated coating specification added',
@@ -309,7 +314,7 @@ describe('Manufacturing Product Master & Revision Engine Tests', () => {
     // Release revision B via API
     const releaseRes = await fetch(`${BASE_URL}/api/products/${prod.id}/revisions/${revB.id}/release`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ effective_date: '2026-11-06' }),
     });
 

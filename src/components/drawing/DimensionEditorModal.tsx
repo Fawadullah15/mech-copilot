@@ -17,10 +17,11 @@ export const DimensionEditorModal: React.FC<DimensionEditorModalProps> = ({
   designParams,
   onSaveDimension,
 }) => {
-  if (!isOpen || !dimension) return null;
-
-  const paramKey = dimension.parameterKey;
-  const currentVal = paramKey && designParams[paramKey] !== undefined ? Number(designParams[paramKey]) : dimension.nominalValue;
+  const paramKey = dimension?.parameterKey;
+  const currentVal =
+    paramKey && designParams[paramKey] !== undefined
+      ? Number(designParams[paramKey])
+      : dimension?.nominalValue ?? 0;
   const [valInput, setValInput] = useState<string>(currentVal.toString());
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -28,6 +29,8 @@ export const DimensionEditorModal: React.FC<DimensionEditorModalProps> = ({
     setValInput(currentVal.toString());
     setErrorMsg(null);
   }, [dimension, currentVal]);
+
+  if (!isOpen || !dimension) return null;
 
   const parsedVal = parseFloat(valInput);
   const isValidNumber = !isNaN(parsedVal) && isFinite(parsedVal);

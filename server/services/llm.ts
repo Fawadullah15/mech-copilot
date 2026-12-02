@@ -4,14 +4,20 @@ import { LLMProviderResult, ProviderStatusInfo } from './providers/types.ts';
 import { processGeminiChat, verifyGeminiConnection } from './providers/geminiProvider.ts';
 import { processOpenAIChat, verifyOpenAIConnection } from './providers/openaiProvider.ts';
 import { processOfflineChat, getOfflineProviderStatus } from './providers/offlineProvider.ts';
+import { tryExecuteWorkflowFromChat } from './copilotWorkflowRouter.js';
+import type { ToolExecutionContext } from './toolExecutionService.js';
 
 export * from './providers/types.ts';
 
 /**
  * Backward compatibility alias for offline chat requests
  */
-export function processOfflineChatRequest(messages: ChatMessage[], projectParams?: any): LLMProviderResult {
-  return processOfflineChat(messages, projectParams);
+export function processOfflineChatRequest(
+  messages: ChatMessage[],
+  projectParams?: any,
+  execCtx?: Partial<ToolExecutionContext>
+): LLMProviderResult {
+  return processOfflineChat(messages, projectParams, execCtx);
 }
 
 /**
@@ -27,10 +33,12 @@ export async function getAIProviderStatus(forceCheck = false): Promise<ProviderS
     }
     return {
       provider: 'offline',
-      status: 'Offline Mode',
+      status: 'offline',
+      displayStatus: 'Offline Mode (Deterministic Kernel)',
       model: 'Deterministic Physics Kernel v2.4',
       verified: true,
-      details: 'GEMINI_API_KEY not configured. Operating in Offline Mode.'
+      details: 'GEMINI_API_KEY not configured. Operating in Offline Mode.',
+      lastChecked: new Date().toISOString(),
     };
   }
 
@@ -40,10 +48,12 @@ export async function getAIProviderStatus(forceCheck = false): Promise<ProviderS
     }
     return {
       provider: 'offline',
-      status: 'Offline Mode',
+      status: 'offline',
+      displayStatus: 'Offline Mode (Deterministic Kernel)',
       model: 'Deterministic Physics Kernel v2.4',
       verified: true,
-      details: 'OPENAI_API_KEY not configured. Operating in Offline Mode.'
+      details: 'OPENAI_API_KEY not configured. Operating in Offline Mode.',
+      lastChecked: new Date().toISOString(),
     };
   }
 
@@ -58,24 +68,29 @@ export async function getAIProviderStatus(forceCheck = false): Promise<ProviderS
  */
 export async function processChatRequest(
   messages: ChatMessage[],
-  projectParams?: any
+  projectParams?: any,
+  execCtx?: Partial<ToolExecutionContext>
 ): Promise<LLMProviderResult> {
-  const provider = env.LLM_PROVIDER?.toLowerCase() || 'gemini';
+  const provider =
+    execCtx?.provider === 'offline' ? 'offline' : env.LLM_PROVIDER?.toLowerCase() || 'gemini';
 
   // 1. Gemini Cloud Mode
   if (provider === 'gemini') {
     if (!env.GEMINI_API_KEY || env.GEMINI_API_KEY.trim() === '') {
       console.log('[LLM Orchestrator] No GEMINI_API_KEY configured. Falling back to Offline Mode.');
-      return processOfflineChat(messages, projectParams);
+      const wfHandled = await tryExecuteWorkflowFromChat(messages, projectParams, execCtx);
+      if (wfHandled) return wfHandled;
+      return processOfflineChat(messages, projectParams, execCtx);
     }
 
     try {
-      return await processGeminiChat(messages, projectParams);
+      return await processGeminiChat(messages, projectParams, execCtx);
     } catch (geminiError: any) {
       console.error('[LLM Orchestrator] Gemini invocation failed. Falling back to Offline Mode. Error:', geminiError.message || geminiError);
       
-      // Execute offline fallback
-      const offlineResult = processOfflineChat(messages, projectParams);
+      // Execute offline fallback (checking central workflow router first)
+      const wfHandled = await tryExecuteWorkflowFromChat(messages, projectParams, execCtx);
+      const offlineResult = wfHandled || processOfflineChat(messages, projectParams, execCtx);
       
       // Annotate offline response so client knows Gemini connection failed
       const rawErr = geminiError.message || '';
@@ -99,14 +114,15 @@ export async function processChatRequest(
   if (provider === 'openai') {
     if (!env.OPENAI_API_KEY || env.OPENAI_API_KEY.trim() === '') {
       console.log('[LLM Orchestrator] No OPENAI_API_KEY configured. Falling back to Offline Mode.');
-      return processOfflineChat(messages, projectParams);
+      return processOfflineChat(messages, projectParams, execCtx);
     }
 
     try {
-      return await processOpenAIChat(messages, projectParams);
+      return await processOpenAIChat(messages, projectParams, execCtx);
     } catch (openaiError: any) {
       console.error('[LLM Orchestrator] OpenAI invocation failed. Falling back to Offline Mode. Error:', openaiError.message || openaiError);
-      const offlineResult = processOfflineChat(messages, projectParams);
+      const wfHandled = await tryExecuteWorkflowFromChat(messages, projectParams, execCtx);
+      const offlineResult = wfHandled || processOfflineChat(messages, projectParams, execCtx);
       return {
         ...offlineResult,
         providerStatus: 'OpenAI Connection Failed. Operating in Offline Mode.'
@@ -114,6 +130,8 @@ export async function processChatRequest(
     }
   }
 
-  // 3. Explicit Offline Mode
-  return processOfflineChat(messages, projectParams);
+  // 3. Explicit Offline / Deterministic Engineering OS Mode
+  const wfHandled = await tryExecuteWorkflowFromChat(messages, projectParams, execCtx);
+  if (wfHandled) return wfHandled;
+  return processOfflineChat(messages, projectParams, execCtx);
 }

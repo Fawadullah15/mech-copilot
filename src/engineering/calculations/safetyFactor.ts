@@ -16,12 +16,11 @@ import { formatEngineeringValue } from '../units';
 export function calculateFactorOfSafety(
   inputs: SafetyFactorInputs
 ): EngineeringCalculationResult<SafetyFactorResultData> {
-  const {
-    strengthMPa,
-    appliedStressMPa,
-    targetSafetyFactor,
-    type = 'yield',
-  } = inputs;
+  const strengthMPa = Number.isFinite(inputs.strengthMPa) ? inputs.strengthMPa : 655;
+  const appliedStressMPa = Number.isFinite(inputs.appliedStressMPa) ? inputs.appliedStressMPa : 0;
+  const targetSafetyFactor =
+    Number.isFinite(inputs.targetSafetyFactor) && inputs.targetSafetyFactor > 0 ? inputs.targetSafetyFactor : 2.0;
+  const type = inputs.type ?? 'yield';
 
   const warnings: string[] = [];
 

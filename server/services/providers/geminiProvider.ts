@@ -1,8 +1,20 @@
 import { GoogleGenAI } from '@google/genai';
 import { env } from '../../config/env.ts';
-import { geminiFunctionDeclarations, executeEngineeringTool, getToolMetadata } from '../../tools/engineeringTools.ts';
+import { geminiFunctionDeclarations, getToolMetadata } from '../../tools/engineeringTools.ts';
+import {
+  executeGuardedTool,
+  finishAgentExecution,
+  startAgentExecution,
+  type ToolExecutionContext,
+} from '../toolExecutionService.js';
+import { projectContextService } from '../projectContextService.js';
 import { ChatMessage } from '../../types/api.ts';
-import { LLMProviderResult, ProviderStatusInfo, ToolExecutionLogEntry } from './types.ts';
+import {
+  LLMProviderResult,
+  ProposedEngineeringChange,
+  ProviderStatusInfo,
+  ToolExecutionLogEntry,
+} from './types.ts';
 
 const SYSTEM_PROMPT = `You are a Mechanical Engineering Design Copilot specializing in solid circular shaft design and power transmission mechanics.
 
@@ -18,7 +30,9 @@ CORE BEHAVIORAL REQUIREMENTS:
 9. When the user asks to start, create, or initialize a project or design a new shaft, call create_project with the extracted parameters.
 10. When the user asks to update, modify, or change design parameters (e.g. increase torque, change diameter, change material), call update_project_parameters and recalculate.
 11. When the user asks to save a design version or create a milestone/checkpoint, call save_design_version.
-12. When the user asks to generate the engineering calculation report, call generate_engineering_report.`;
+12. When the user asks to generate the engineering calculation report, call generate_engineering_report or generate_complete_engineering_and_manufacturing_report.
+13. You now operate the complete Quantum MechAI Engineering OS across CAD geometry (analyze_cad_geometry, recognize_cad_features), DFM (inspect_manufacturability), CNC machines & cutting tools (list_cnc_machines, check_machine_compatibility, list_cutting_tools), regional pricing & costing (check_pricing_completeness, estimate_manufacturing_cost), manufacturing strategies (compare_manufacturing_strategies, generate_manufacturing_process_plan), bearings (calculate_bearing_life_and_loads), shaft-hub keys (calculate_shaft_hub_connection), gears (calculate_gear_geometry), ISO 286 fits (calculate_tolerances_and_fits), GD&T (check_gdt_and_drawing), fatigue (calculate_fatigue_and_stress_concentration), vibration/critical speed (calculate_vibration_critical_speed), stability (run_machining_stability), project components & revisions (create_project_component, create_component_revision, compare_component_revisions), and persistent project memory (record_project_requirement, mark_dependent_artifacts_stale).
+14. Distinguish strictly between [USER_PROVIDED], [UPLOADED_DOCUMENT], [DATABASE_RECORD], [CALCULATED_RESULT], [ENGINEER_APPROVED], [MODEL_EXPLANATION], and [UNVERIFIED_ASSUMPTION]. If a tool returns INPUT_INCOMPLETE or INSUFFICIENT_DATA, report the exact missing inputs rather than fabricating numbers.`;
 
 // In-memory verification cache to avoid redundant API calls
 let cachedStatus: ProviderStatusInfo | null = null;
@@ -34,10 +48,12 @@ export async function verifyGeminiConnection(forceCheck = false): Promise<Provid
   if (!env.GEMINI_API_KEY || env.GEMINI_API_KEY.trim() === '') {
     cachedStatus = {
       provider: 'gemini',
-      status: 'Gemini Connection Failed',
+      status: 'unconfigured',
+      displayStatus: 'Gemini Unconfigured (Offline Mode)',
       model: env.GEMINI_MODEL,
       verified: false,
       details: 'GEMINI_API_KEY is not configured in server environment.',
+      error: 'GEMINI_API_KEY is not configured in server environment.',
       lastChecked: new Date().toISOString()
     };
     lastCheckTime = now;
@@ -59,7 +75,8 @@ export async function verifyGeminiConnection(forceCheck = false): Promise<Provid
     if (testRes && testRes.text) {
       cachedStatus = {
         provider: 'gemini',
-        status: 'Gemini Connected',
+        status: 'connected',
+        displayStatus: 'Gemini Connected',
         model: env.GEMINI_MODEL,
         verified: true,
         details: `Successfully connected to Gemini API (${env.GEMINI_MODEL}).`,
@@ -88,10 +105,12 @@ export async function verifyGeminiConnection(forceCheck = false): Promise<Provid
 
     cachedStatus = {
       provider: 'gemini',
-      status: 'Gemini Connection Failed',
+      status: 'failed',
+      displayStatus: 'Gemini Connection Failed',
       model: env.GEMINI_MODEL,
       verified: false,
       details: sanitizedDetails,
+      error: sanitizedDetails,
       lastChecked: new Date().toISOString()
     };
     lastCheckTime = now;
@@ -101,7 +120,8 @@ export async function verifyGeminiConnection(forceCheck = false): Promise<Provid
 
 export async function processGeminiChat(
   messages: ChatMessage[],
-  projectParams?: any
+  projectParams?: any,
+  execCtx?: Partial<ToolExecutionContext>
 ): Promise<LLMProviderResult> {
   if (!env.GEMINI_API_KEY || env.GEMINI_API_KEY.trim() === '') {
     throw new Error('GEMINI_API_KEY is not configured in the server environment.');
@@ -110,11 +130,15 @@ export async function processGeminiChat(
   const ai = new GoogleGenAI({ apiKey: env.GEMINI_API_KEY });
   const model = env.GEMINI_MODEL;
 
-  // Format active project context preamble if parameters are available
-  let contextPreamble = '';
-  if (projectParams) {
-    contextPreamble = `\n[ACTIVE WORKSTATION STATE: Material: ${projectParams.materialId || 'AISI 4140'}, Diameter: ${projectParams.diameter || 45} mm, Length: ${projectParams.length || 320} mm, Torque: ${projectParams.torque || 500} N·m, Force: ${projectParams.force || 12000} N, RPM: ${projectParams.rpm || 1450}, FoS Target: ${projectParams.safetyFactor || 2.0}, Criterion: ${projectParams.criterion || 'Von Mises'}, Deflection Limit: L/${projectParams.deflectionLimitRatio || 1000}]\n`;
-  }
+  // Build controlled, bounded, provenance-tagged project context
+  const projectId = execCtx?.projectId || projectParams?.id || projectParams?.projectId;
+  const controlledCtx = projectContextService.buildControlledProjectContext({
+    projectId,
+    conversationId: execCtx?.conversationId,
+    userId: execCtx?.userId,
+    workspaceIds: execCtx?.workspaceIds,
+  });
+  const contextPreamble = `\n${projectContextService.formatContextForPrompt(controlledCtx)}\n`;
 
   // Convert ChatMessage[] to Gemini contents schema
   const contents: Array<{
@@ -187,142 +211,203 @@ export async function processGeminiChat(
   const actions: any[] = [];
   let latestAction: any = null;
   let primaryEngineeringResult: any = null;
+  let pendingProposal: ProposedEngineeringChange | undefined = undefined;
+  let blockedError: string | undefined = undefined;
   let finalContent = '';
   const MAX_TOOL_TURNS = 8;
-  const executionContext = {
-    projectId: projectParams?.id || projectParams?.projectId,
-    parameters: projectParams
-  };
+  const agentExecutionId = startAgentExecution({
+    conversationId: execCtx?.conversationId,
+    projectId,
+    userId: execCtx?.userId,
+    operationName: 'gemini:chat',
+  });
 
-  let currentResponse = await callWithRetry(contents, model);
+  try {
+    let currentResponse = await callWithRetry(contents, model);
 
-  for (let turn = 0; turn < MAX_TOOL_TURNS; turn++) {
-    const functionCalls = currentResponse.functionCalls;
-    if (!functionCalls || functionCalls.length === 0) {
-      // Extract text from candidates if text property is empty
+    for (let turn = 0; turn < MAX_TOOL_TURNS; turn++) {
+      const functionCalls = currentResponse.functionCalls;
+      if (!functionCalls || functionCalls.length === 0) {
+        if (currentResponse.text) {
+          finalContent = currentResponse.text;
+        } else if (currentResponse.candidates && currentResponse.candidates[0]?.content?.parts) {
+          finalContent = currentResponse.candidates[0].content.parts
+            .filter((p: any) => p.text)
+            .map((p: any) => p.text)
+            .join('\n');
+        }
+        break;
+      }
+
+      if (currentResponse.candidates && currentResponse.candidates[0]?.content) {
+        contents.push(currentResponse.candidates[0].content as any);
+      }
+
+      const responseParts: any[] = [];
+
+      for (const call of functionCalls) {
+        const toolName = call.name || 'unknown_tool';
+        if (!toolsUsed.includes(toolName)) {
+          toolsUsed.push(toolName);
+        }
+        const toolMeta = getToolMetadata(toolName);
+        const toolStart = Date.now();
+        console.log(`[Gemini Tool Call Turn ${turn + 1}] Gate evaluating tool: ${toolName}`);
+
+        const outcome = executeGuardedTool(toolName, JSON.stringify(call.args || {}), {
+          provider: 'gemini',
+          projectId,
+          conversationId: execCtx?.conversationId,
+          userId: execCtx?.userId,
+          userRole: execCtx?.userRole,
+          workspaceId: execCtx?.workspaceId,
+          workspaceIds: execCtx?.workspaceIds,
+          agentExecutionId,
+          parameters: projectParams,
+        });
+        const toolDuration = Math.max(1, Date.now() - toolStart);
+        const parsedResult = outcome.parsedResult;
+
+        toolExecutionLogs.push({
+          tool: toolName,
+          category: toolMeta.category,
+          permission: toolMeta.permission,
+          status: outcome.awaitingApproval
+            ? 'awaiting_approval'
+            : outcome.blocked
+            ? 'rejected'
+            : outcome.executed
+            ? 'executed'
+            : 'failed',
+          approvalRequestId: outcome.approvalRequestId,
+          timestamp: new Date().toISOString(),
+          durationMs: toolDuration,
+        });
+
+        if (outcome.awaitingApproval && outcome.proposedChange) {
+          pendingProposal = outcome.proposedChange;
+        } else if (outcome.blocked && outcome.error) {
+          blockedError = outcome.error;
+        }
+
+        if (parsedResult?.action) {
+          actions.push(parsedResult.action);
+          latestAction = parsedResult.action;
+        }
+
+        if (outcome.executed && !parsedResult?.error) {
+          if (
+            !primaryEngineeringResult ||
+            toolName === 'run_complete_shaft_analysis' ||
+            toolName === 'calculate_required_diameter' ||
+            toolName === 'calculate_required_shaft_diameter' ||
+            toolName === 'run_full_shaft_analysis'
+          ) {
+            primaryEngineeringResult = {
+              tool: toolName,
+              inputs: call.args,
+              outputs: parsedResult,
+              action: parsedResult?.action
+            };
+          }
+        }
+
+        responseParts.push({
+          functionResponse: {
+            name: toolName,
+            response: parsedResult
+          }
+        });
+      }
+
+      if (pendingProposal || blockedError) {
+        break;
+      }
+
+      contents.push({
+        role: 'user',
+        parts: responseParts
+      });
+
+      currentResponse = await callWithRetry(contents, model);
+    }
+
+    if (pendingProposal) {
+      finishAgentExecution(agentExecutionId, 'awaiting_approval', `Awaiting user approval for ${pendingProposal.toolName}`);
+      return {
+        message: {
+          role: 'assistant',
+          content: `### ⚠️ Human Approval Required: ${pendingProposal.title}\n\n${pendingProposal.description}\n\nApproval Request ID: \`${pendingProposal.approvalRequestId}\`\n\nClick **Approve & Apply** to authorize and execute this change on the server, or **Reject** to cancel.`,
+        },
+        toolsUsed,
+        toolExecutionLogs,
+        operationState: 'Waiting for Approval',
+        proposedChange: pendingProposal,
+        action: pendingProposal,
+        actions: actions.length > 0 ? actions : undefined,
+        engineeringResult: primaryEngineeringResult,
+        provider: 'gemini',
+        providerStatus: 'Waiting for Approval',
+        model,
+      };
+    }
+
+    if (blockedError) {
+      finishAgentExecution(agentExecutionId, 'rejected', blockedError);
+      return {
+        message: {
+          role: 'assistant',
+          content: `### 🔒 Permission Denied\n\n${blockedError}`,
+        },
+        toolsUsed,
+        toolExecutionLogs,
+        operationState: 'Failed',
+        engineeringResult: primaryEngineeringResult,
+        provider: 'gemini',
+        providerStatus: 'Permission Denied',
+        model,
+      };
+    }
+
+    if (!finalContent) {
       if (currentResponse.text) {
         finalContent = currentResponse.text;
       } else if (currentResponse.candidates && currentResponse.candidates[0]?.content?.parts) {
         finalContent = currentResponse.candidates[0].content.parts
-          .filter((p: any) => p.text)
+          .filter((p: any) => p.text && !p.thought)
           .map((p: any) => p.text)
           .join('\n');
       }
-      break;
     }
 
-    // Append model's candidate turn with function calls to contents
-    if (currentResponse.candidates && currentResponse.candidates[0]?.content) {
-      contents.push(currentResponse.candidates[0].content as any);
+    if (!finalContent || !finalContent.trim()) {
+      if (primaryEngineeringResult?.outputs?.summary) {
+        finalContent = String(primaryEngineeringResult.outputs.summary);
+      } else if (toolsUsed.length > 0) {
+        finalContent = `Completed engineering operations (${toolsUsed.join(', ')}). Results and workstation state have been synchronized.`;
+      } else {
+        finalContent = 'Engineering agent ready. Specify shaft loads, material, or analysis action to proceed.';
+      }
     }
 
-    const responseParts: any[] = [];
-
-    for (const call of functionCalls) {
-      const toolName = call.name || 'unknown_tool';
-      if (!toolsUsed.includes(toolName)) {
-        toolsUsed.push(toolName);
-      }
-      const toolMeta = getToolMetadata(toolName);
-      const toolStart = Date.now();
-      console.log(`[Gemini Tool Call Turn ${turn + 1}] Executing deterministic tool: ${toolName}`);
-
-      const rawResult = executeEngineeringTool(toolName, JSON.stringify(call.args || {}), executionContext);
-      const toolDuration = Date.now() - toolStart;
-      console.log(`[Gemini Tool Call Turn ${turn + 1}] Completed execution for: ${toolName} in ${toolDuration}ms`);
-
-      let parsedResult: any;
-      try {
-        parsedResult = JSON.parse(rawResult);
-      } catch {
-        parsedResult = { result: rawResult };
-      }
-
-      toolExecutionLogs.push({
-        tool: toolName,
-        category: toolMeta.category,
-        permission: toolMeta.permission,
-        status: rawResult.includes('"error":') ? 'failed' : 'success',
-        timestamp: new Date().toISOString(),
-        durationMs: Math.max(1, toolDuration),
-      });
-
-      if (parsedResult?.action) {
-        actions.push(parsedResult.action);
-        latestAction = parsedResult.action;
-      }
-
-      // Prioritize shaft sizing/analysis calculation results for primaryEngineeringResult
-      if (!rawResult.includes('"error":')) {
-        if (
-          !primaryEngineeringResult ||
-          toolName === 'run_complete_shaft_analysis' ||
-          toolName === 'calculate_required_diameter' ||
-          toolName === 'calculate_required_shaft_diameter' ||
-          toolName === 'run_full_shaft_analysis'
-        ) {
-          primaryEngineeringResult = {
-            tool: toolName,
-            inputs: call.args,
-            outputs: parsedResult,
-            action: parsedResult?.action
-          };
-        }
-      }
-
-      responseParts.push({
-        functionResponse: {
-          name: toolName,
-          response: parsedResult
-        }
-      });
-    }
-
-    // Append function response turn to contents
-    contents.push({
-      role: 'user',
-      parts: responseParts
-    });
-
-    // Request subsequent model turn
-    currentResponse = await callWithRetry(contents, model);
+    finishAgentExecution(agentExecutionId, 'completed', `Gemini completed with ${toolsUsed.length} tool call(s)`);
+    return {
+      message: {
+        role: 'assistant',
+        content: finalContent
+      },
+      toolsUsed,
+      toolExecutionLogs: toolExecutionLogs.length > 0 ? toolExecutionLogs : undefined,
+      operationState: 'Completed',
+      engineeringResult: primaryEngineeringResult || (latestAction ? { tool: latestAction.type, action: latestAction, outputs: latestAction } : null),
+      action: latestAction,
+      actions: actions.length > 0 ? actions : undefined,
+      provider: 'gemini',
+      providerStatus: toolsUsed.length > 0 ? 'Engineering Calculation Completed' : 'Gemini Connected',
+      model
+    };
+  } catch (err: any) {
+    finishAgentExecution(agentExecutionId, 'failed', err?.message || String(err));
+    throw err;
   }
-
-  // Final text extraction
-  if (!finalContent) {
-    if (currentResponse.text) {
-      finalContent = currentResponse.text;
-    } else if (currentResponse.candidates && currentResponse.candidates[0]?.content?.parts) {
-      finalContent = currentResponse.candidates[0].content.parts
-        .filter((p: any) => p.text && !p.thought)
-        .map((p: any) => p.text)
-        .join('\n');
-    }
-  }
-
-  if (!finalContent || !finalContent.trim()) {
-    if (primaryEngineeringResult?.outputs?.summary) {
-      finalContent = String(primaryEngineeringResult.outputs.summary);
-    } else if (toolsUsed.length > 0) {
-      finalContent = `Completed engineering operations (${toolsUsed.join(', ')}). Results and workstation state have been synchronized.`;
-    } else {
-      finalContent = 'Engineering agent ready. Specify shaft loads, material, or analysis action to proceed.';
-    }
-  }
-
-  return {
-    message: {
-      role: 'assistant',
-      content: finalContent
-    },
-    toolsUsed,
-    toolExecutionLogs: toolExecutionLogs.length > 0 ? toolExecutionLogs : undefined,
-    operationState: 'Completed',
-    engineeringResult: primaryEngineeringResult || (latestAction ? { tool: latestAction.type, action: latestAction, outputs: latestAction } : null),
-    action: latestAction,
-    actions: actions.length > 0 ? actions : undefined,
-    provider: 'gemini',
-    providerStatus: toolsUsed.length > 0 ? 'Engineering Calculation Completed' : 'Gemini Connected',
-    model
-  };
 }

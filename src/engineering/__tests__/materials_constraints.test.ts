@@ -44,6 +44,7 @@ describe('Material Intelligence & Metallurgy Verification Tests', () => {
 
   test('shear modulus G satisfies isotropic elasticity G = E / [2*(1+nu)] within 1%', () => {
     for (const mat of materials) {
+      assert.ok(mat.poissonsRatio != null, `${mat.id} must have poissonsRatio`);
       const G_calculated = mat.elasticModulus / (2 * (1 + mat.poissonsRatio));
       const G_tabulated = getShearModulusGPa(mat);
 

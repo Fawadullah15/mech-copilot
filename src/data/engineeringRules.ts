@@ -104,7 +104,7 @@ export function evaluateEngineeringWarnings(
   }
 
   // Material-specific temperature limit check
-  if (material.maxOperatingTempC !== undefined && params.temperature > material.maxOperatingTempC) {
+  if (material.maxOperatingTempC != null && params.temperature > material.maxOperatingTempC) {
     warnings.push({
       id: 'warn-temperature-limit-exceeded',
       severity: 'critical',
