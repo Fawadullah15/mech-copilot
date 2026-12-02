@@ -20,3 +20,5 @@ capture_*.cjs
 !docs/screenshots/*.png
 !screenshorts/*.png
 !screenshots/*.png
+
+api/index.mjs
