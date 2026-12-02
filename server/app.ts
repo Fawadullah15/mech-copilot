@@ -50,7 +50,13 @@ app.use((_req, res, next) => {
 // CORS & bounded body parsing
 app.use(cors({
   origin: (origin, callback) => {
-    if (!origin || origin === env.FRONTEND_URL || /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)) {
+    if (
+      !origin ||
+      origin === env.FRONTEND_URL ||
+      (process.env.VERCEL_URL && origin === `https://${process.env.VERCEL_URL}`) ||
+      /^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(origin) ||
+      /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)
+    ) {
       callback(null, true);
     } else {
       callback(new Error('Not allowed by CORS'));
