@@ -67,17 +67,7 @@ function AppContent() {
     (window as any).__MECH_COPILOT_APP__ = appCtx;
   }, [appCtx]);
 
-  if (authLoading) {
-    return (
-      <div className="flex h-screen w-screen items-center justify-center bg-[#F5F7FB] dark:bg-[#0A1120] text-[#0F172A] dark:text-[#F0F4FA] text-sm font-medium">
-        Verifying engineering workstation session...
-      </div>
-    );
-  }
-
-  if (!isAuthenticated) {
-    return <AuthGate />;
-  }
+  // Login gate temporarily bypassed so the workstation opens directly
 
   // The workspace page gets a special full-height treatment with Copilot panel integrated
   const isWorkspacePage = activePage === 'workspace';

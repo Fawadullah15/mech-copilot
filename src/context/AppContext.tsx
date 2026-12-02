@@ -167,11 +167,22 @@ interface AppContextType {
   setCanvasMode: (mode: '3d' | '2d' | 'split') => void;
 }
 
+const GUEST_WORKSTATION_USER: AuthUserProfile = {
+  id: 'user-guest-engineer',
+  name: 'Engineer',
+  email: 'engineer@local.workstation',
+  role: 'engineer',
+  workspaceIds: ['ws-default'],
+  jobTitle: 'Mechanical Engineer',
+  status: 'active',
+  avatarInitials: 'EN',
+};
+
 const AppContext = createContext<AppContextType | null>(null);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const [authUser, setAuthUser] = useState<AuthUserProfile | null>(null);
-  const [authLoading, setAuthLoading] = useState(true);
+  const [authUser, setAuthUser] = useState<AuthUserProfile | null>(GUEST_WORKSTATION_USER);
+  const [authLoading, setAuthLoading] = useState(false);
   const [setupRequired, setSetupRequired] = useState(false);
   const [deletedProjects, setDeletedProjects] = useState<DeletedProjectRecord[]>([]);
   const [activePage, setActivePage] = useState<PageId>('dashboard');
@@ -214,15 +225,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (getStoredAuthToken() || !status.setupRequired) {
           try {
             const current = await fetchCurrentUser();
-            if (!cancelled) {
+            if (!cancelled && current) {
               setAuthUser(current);
             }
           } catch {
-            if (!cancelled) setAuthUser(null);
+            if (!cancelled) setAuthUser(GUEST_WORKSTATION_USER);
           }
         }
       } catch {
-        if (!cancelled) setAuthUser(null);
+        if (!cancelled) setAuthUser(GUEST_WORKSTATION_USER);
       } finally {
         if (!cancelled) setAuthLoading(false);
       }
@@ -230,7 +241,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     bootstrapAuth();
 
     const handleExpired = () => {
-      setAuthUser(null);
+      setAuthUser(GUEST_WORKSTATION_USER);
       setAllProjects([]);
       setActiveProjectState(null);
       setProjectMemory({});
