@@ -1,12 +1,16 @@
 import type { AssemblyNode, BoundingBox3D, CadProcessingOutput, ViewerMeshPayload } from './types.js';
-import { runOcpWorkerSync } from './ocpBridge.js';
+import { runOcpWorkerAsync } from './ocpBridge.js';
 
 function round4(n: number): number {
   return Math.round(n * 10000) / 10000;
 }
 
-function tryInvokeOcpWorker(filePath: string, format: 'STEP' | 'IGES') {
-  return runOcpWorkerSync(filePath, format, { timeoutMs: 25000, maxTriangles: 120000, deepInspect: false });
+async function tryInvokeOcpWorker(filePath: string, format: 'STEP' | 'IGES') {
+  try {
+    return await runOcpWorkerAsync(filePath, format, { timeoutMs: 25000, maxTriangles: 120000, deepInspect: false });
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -63,11 +67,11 @@ function buildPreviewFromEdgesOrPoints(
   };
 }
 
-export function processStepBuffer(
+export async function processStepBuffer(
   buffer: Buffer,
   filePath: string,
   originalFilename: string
-): CadProcessingOutput {
+): Promise<CadProcessingOutput> {
   const text = buffer.toString('utf8');
   if (!text.toUpperCase().includes('ISO-10303-21')) {
     throw new Error('Invalid STEP file: missing ISO-10303-21 exchange header');
@@ -229,7 +233,7 @@ export function processStepBuffer(
   }
 
   // Attempt isolated OpenCASCADE/OCP exact B-rep kernel pass
-  const ocp = tryInvokeOcpWorker(filePath, 'STEP');
+  const ocp = await tryInvokeOcpWorker(filePath, 'STEP');
   let exactBrep = false;
   let volume: number | null = null;
   let surfaceArea: number | null = null;
@@ -324,11 +328,11 @@ export function processStepBuffer(
   };
 }
 
-export function processIgesBuffer(
+export async function processIgesBuffer(
   buffer: Buffer,
   filePath: string,
   originalFilename: string
-): CadProcessingOutput {
+): Promise<CadProcessingOutput> {
   const text = buffer.toString('utf8');
   const lines = text.split(/\r?\n/).filter((l) => l.length >= 73);
   if (lines.length === 0) {
@@ -401,7 +405,7 @@ export function processIgesBuffer(
   ];
   if (unitsAssumed) warnings.push('IGES Global section omitted explicit unit flag; defaulting to mm.');
 
-  const ocp = tryInvokeOcpWorker(filePath, 'IGES');
+  const ocp = await tryInvokeOcpWorker(filePath, 'IGES');
   const exactBrep = Boolean(ocp && ocp.available && ocp.ok && ocp.positions && ocp.positions.length > 0);
   if (exactBrep && ocp?.boundingBox) {
     bbox = {

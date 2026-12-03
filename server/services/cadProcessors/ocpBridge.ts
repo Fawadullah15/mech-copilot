@@ -169,11 +169,68 @@ export function runOcpWorkerSync(
   }
 }
 
+async function runOcpWorkerViaHttp(
+  workersBaseUrl: string,
+  filePath: string,
+  format: 'STEP' | 'IGES',
+  options?: { timeoutMs?: number; maxTriangles?: number; deepInspect?: boolean; signal?: AbortSignal }
+): Promise<OcpAnalysisResponse> {
+  const timeoutMs = options?.timeoutMs ?? 30000;
+  const fileBuffer = await fs.promises.readFile(filePath);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onParentAbort = () => controller.abort();
+  if (options?.signal) {
+    if (options.signal.aborted) {
+      clearTimeout(timer);
+      throw new Error('PROCESSING_CANCELLED: Geometry worker aborted');
+    }
+    options.signal.addEventListener('abort', onParentAbort, { once: true });
+  }
+
+  try {
+    const endpoint = new URL('/analyze', workersBaseUrl);
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fileContentBase64: fileBuffer.toString('base64'),
+        format,
+        maxTriangles: options?.maxTriangles ?? 120000,
+        deepInspect: options?.deepInspect ?? true,
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`Geometry worker HTTP ${res.status}: ${await res.text()}`);
+    }
+    return (await res.json()) as OcpAnalysisResponse;
+  } catch (err: any) {
+    if (options?.signal?.aborted) {
+      throw new Error('PROCESSING_CANCELLED: Geometry worker aborted');
+    }
+    if (err?.name === 'AbortError') {
+      throw new Error(`PROCESSING_TIMEOUT: Geometry kernel exceeded ${timeoutMs}ms`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (options?.signal) {
+      options.signal.removeEventListener('abort', onParentAbort);
+    }
+  }
+}
+
 export function runOcpWorkerAsync(
   filePath: string,
   format: 'STEP' | 'IGES',
   options?: { timeoutMs?: number; maxTriangles?: number; deepInspect?: boolean; signal?: AbortSignal }
 ): Promise<OcpAnalysisResponse> {
+  const workersUrl = process.env.WORKERS_URL?.trim();
+  if (workersUrl) {
+    return runOcpWorkerViaHttp(workersUrl, filePath, format, options);
+  }
+
   return new Promise((resolve, reject) => {
     const workerScript = path.resolve(process.cwd(), 'server', 'workers', 'cad_geometry_worker.py');
     const pythonCmd = resolveCadWorkerPython();

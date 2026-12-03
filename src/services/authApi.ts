@@ -1,10 +1,6 @@
 export const API_BASE_URL =
   (import.meta as any).env?.VITE_API_URL ||
-  (typeof window !== 'undefined' &&
-  window.location.hostname !== 'localhost' &&
-  window.location.hostname !== '127.0.0.1'
-    ? ''
-    : 'http://localhost:3001');
+  (typeof window !== 'undefined' ? '' : 'http://localhost:3001');
 
 const TOKEN_STORAGE_KEY = 'mech_copilot_auth_token';
 let inMemoryToken: string | null = null;

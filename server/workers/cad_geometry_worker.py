@@ -3,9 +3,12 @@ Isolated OpenCASCADE / OCP B-Rep Geometry Intelligence Worker for STEP and IGES 
 Reads JSON parameters from stdin, inspects only the validated read-only file path,
 and emits structured JSON on stdout. Never executes uploaded file contents.
 """
+import base64
 import json
 import math
+import os
 import sys
+import tempfile
 
 
 def r4(val):
@@ -29,14 +32,24 @@ def bbox_limits(box):
     return float(pmin.X()), float(pmin.Y()), float(pmin.Z()), float(pmax.X()), float(pmax.Y()), float(pmax.Z())
 
 
-def run() -> None:
+def analyze_geometry(req: dict) -> dict:
+    temp_file_path = None
     try:
-        raw = sys.stdin.read()
-        req = json.loads(raw or "{}")
         file_path = req.get("filePath")
+        file_content_b64 = req.get("fileContentBase64")
         fmt = (req.get("format") or "STEP").upper()
         max_triangles = int(req.get("maxTriangles") or 120000)
         deep_inspect = bool(req.get("deepInspect", True))
+
+        if file_content_b64 and (not file_path or not os.path.exists(file_path)):
+            suffix = ".stp" if fmt == "STEP" else ".igs"
+            tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
+            try:
+                tmp.write(base64.b64decode(file_content_b64))
+            finally:
+                tmp.close()
+            temp_file_path = tmp.name
+            file_path = temp_file_path
 
         try:
             import OCP
@@ -90,8 +103,7 @@ def run() -> None:
             from OCP.TopLoc import TopLoc_Location
             from OCP.TopoDS import TopoDS
         except ImportError as exc:
-            print(json.dumps({"available": False, "reason": f"OCP not installed: {exc}"}))
-            return
+            return {"available": False, "reason": f"OCP not installed: {exc}"}
 
         kernel_version = getattr(OCP, "__version__", "OCP")
 
@@ -104,14 +116,12 @@ def run() -> None:
         reader = STEPControl_Reader() if fmt == "STEP" else IGESControl_Reader()
         status = reader.ReadFile(file_path)
         if status != IFSelect_RetDone:
-            print(json.dumps({"available": True, "ok": False, "kernelVersion": kernel_version, "error": f"OpenCASCADE failed to parse {fmt} file"}))
-            return
+            return {"available": True, "ok": False, "kernelVersion": kernel_version, "error": f"OpenCASCADE failed to parse {fmt} file"}
 
         nb_roots = reader.TransferRoots()
         shape = reader.OneShape()
         if shape.IsNull():
-            print(json.dumps({"available": True, "ok": False, "kernelVersion": kernel_version, "error": f"{fmt} file produced null B-rep shape"}))
-            return
+            return {"available": True, "ok": False, "kernelVersion": kernel_version, "error": f"{fmt} file produced null B-rep shape"}
 
         def count_unique(top_type):
             m = TopTools_IndexedMapOfShape()
@@ -791,7 +801,7 @@ def run() -> None:
                 "centroid": rec["centroid"],
             })
 
-        print(json.dumps({
+        return {
             "available": True,
             "ok": True,
             "kernelVersion": kernel_version,
@@ -823,9 +833,21 @@ def run() -> None:
             "triangleCount": tri_count,
             "positions": positions,
             "faceTriangleRanges": face_triangle_ranges,
-        }))
+        }
     except Exception as exc:
-        print(json.dumps({"available": True, "ok": False, "error": str(exc)}))
+        return {"available": True, "ok": False, "error": str(exc)}
+    finally:
+        if temp_file_path and os.path.exists(temp_file_path):
+            try:
+                os.unlink(temp_file_path)
+            except OSError:
+                pass
+
+
+def run() -> None:
+    raw = sys.stdin.read()
+    req = json.loads(raw or "{}")
+    print(json.dumps(analyze_geometry(req)))
 
 
 if __name__ == "__main__":

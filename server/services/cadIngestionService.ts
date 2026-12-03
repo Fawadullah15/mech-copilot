@@ -242,17 +242,7 @@ export class CadIngestionService {
           throw new Error(`PROCESSING_TIMEOUT: exceeded ${task.timeoutMs}ms`);
         }
         return await Promise.race([
-          new Promise<CadProcessingOutput>((resolve, reject) => {
-            setImmediate(() => {
-              try {
-                resolve(
-                  this.runFormatProcessor(task.format, buffer, fileRow.storage_path, fileRow.original_filename)
-                );
-              } catch (e) {
-                reject(e);
-              }
-            });
-          }),
+          this.runFormatProcessor(task.format, buffer, fileRow.storage_path, fileRow.original_filename),
           new Promise<never>((_, reject) => {
             setTimeout(() => reject(new Error(`PROCESSING_TIMEOUT: exceeded ${task.timeoutMs}ms`)), task.timeoutMs);
           }),
@@ -279,21 +269,21 @@ export class CadIngestionService {
     }
   }
 
-  private runFormatProcessor(
+  private async runFormatProcessor(
     format: CadFormatDefinition,
     buffer: Buffer,
     storagePath: string,
     originalFilename: string
-  ): CadProcessingOutput {
+  ): Promise<CadProcessingOutput> {
     switch (format.processor) {
       case 'stl_processor':
         return processStlBuffer(buffer, originalFilename);
       case 'obj_processor':
         return processObjBuffer(buffer, originalFilename);
       case 'step_processor':
-        return processStepBuffer(buffer, storagePath, originalFilename);
+        return await processStepBuffer(buffer, storagePath, originalFilename);
       case 'iges_processor':
-        return processIgesBuffer(buffer, storagePath, originalFilename);
+        return await processIgesBuffer(buffer, storagePath, originalFilename);
       case 'dxf_processor':
         return processDxfBuffer(buffer, originalFilename);
       case 'gcode_processor':
