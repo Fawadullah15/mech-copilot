@@ -10,7 +10,6 @@ import {
   Settings,
   ChevronDown,
   ChevronUp,
-  Sparkles,
   Sliders,
   Compass,
   Activity,
@@ -20,7 +19,6 @@ import {
   Waves,
   GitFork,
   X,
-  Plus,
   Cpu,
   Factory,
   ShieldCheck,
@@ -307,29 +305,8 @@ export default function Sidebar() {
           </div>
         </div>
 
-        {/* Bottom Design Card & User Profile */}
-        <div className="p-3 border-t border-[#1E2D45] shrink-0 space-y-3">
-          <div className="bg-[#162236] border border-[#24344F] rounded-[8px] p-2.5">
-            <div className="flex items-center gap-2 mb-2">
-              <div className="w-7 h-7 rounded-[6px] bg-[#2563EB] flex items-center justify-center shrink-0">
-                <Sparkles size={13} className="text-white" />
-              </div>
-              <div className="min-w-0">
-                <p className="text-[11px] font-semibold text-white leading-tight truncate">Design Smarter.</p>
-                <p className="text-[10px] text-[#94A3B8] truncate">Engineer Better.</p>
-              </div>
-            </div>
-            <button
-              onClick={() => {
-                setIsProblemModalOpen(true);
-                if (isMobileMenuOpen) setIsMobileMenuOpen(false);
-              }}
-              className="w-full py-1.5 px-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[11px] font-medium rounded-[6px] flex items-center justify-center gap-1 transition-colors"
-            >
-              <Plus size={12} />
-              <span>New Design Spec</span>
-            </button>
-          </div>
+        {/* Bottom User Profile */}
+        <div className="p-3 border-t border-[#1E2D45] shrink-0">
 
           <button
             type="button"

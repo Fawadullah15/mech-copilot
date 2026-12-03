@@ -19,7 +19,7 @@
       "entrypoint": "api/index.js",
       "functions": {
         "api/index.js": {
-          "maxDuration": 30
+          "maxDuration": 60
         }
       },
       "bindings": [
@@ -28,6 +28,12 @@
           "service": "workers",
           "format": "url",
           "env": "WORKERS_URL"
+        }
+      ],
+      "rewrites": [
+        {
+          "source": "/api/(.*)",
+          "destination": "/api/index.js"
         }
       ]
     },
