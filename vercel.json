@@ -29,12 +29,6 @@
           "format": "url",
           "env": "WORKERS_URL"
         }
-      ],
-      "rewrites": [
-        {
-          "source": "/api/(.*)",
-          "destination": "/api/index.js"
-        }
       ]
     },
     "workers": {
