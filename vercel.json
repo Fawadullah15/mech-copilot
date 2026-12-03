@@ -4,8 +4,19 @@
     "app": {
       "root": ".",
       "framework": "vite",
-      "buildCommand": "npm run build && npm run build:vercel",
+      "buildCommand": "npm run build",
       "outputDirectory": "dist",
+      "rewrites": [
+        {
+          "source": "/(.*)",
+          "destination": "/index.html"
+        }
+      ]
+    },
+    "api": {
+      "root": ".",
+      "buildCommand": "npm run build:vercel",
+      "entrypoint": "api/index.js",
       "functions": {
         "api/index.js": {
           "maxDuration": 30
@@ -18,25 +29,21 @@
           "format": "url",
           "env": "WORKERS_URL"
         }
-      ],
-      "rewrites": [
-        {
-          "source": "/api/(.*)",
-          "destination": "/api/index.js"
-        },
-        {
-          "source": "/(.*)",
-          "destination": "/index.html"
-        }
       ]
     },
     "workers": {
       "root": "server/workers",
-      "runtime": "python",
-      "entrypoint": "index.py"
+      "runtime": "container",
+      "entrypoint": "Dockerfile.vercel"
     }
   },
   "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": {
+        "service": "api"
+      }
+    },
     {
       "source": "/(.*)",
       "destination": {

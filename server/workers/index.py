@@ -1,6 +1,7 @@
 """HTTP entrypoint for the Vercel Python CAD geometry worker service."""
 import json
-from http.server import BaseHTTPRequestHandler
+import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from cad_geometry_worker import analyze_geometry
 
@@ -28,3 +29,10 @@ class handler(BaseHTTPRequestHandler):
 
         result = analyze_geometry(req)
         self._send_json(200, result)
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "80"))
+    server = ThreadingHTTPServer(("0.0.0.0", port), handler)
+    print(f"CAD geometry worker listening on 0.0.0.0:{port}", flush=True)
+    server.serve_forever()
