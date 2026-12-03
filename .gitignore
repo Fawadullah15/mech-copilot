@@ -21,4 +21,4 @@ capture_*.cjs
 !screenshorts/*.png
 !screenshots/*.png
 
-api/index.mjs
+api/_bundle.mjs

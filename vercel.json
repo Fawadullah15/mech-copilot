@@ -2,14 +2,14 @@
   "buildCommand": "npm run build && npm run build:vercel",
   "outputDirectory": "dist",
   "functions": {
-    "api/index.mjs": {
+    "api/index.js": {
       "maxDuration": 30
     }
   },
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "/api/index.mjs"
+      "destination": "/api/index.js"
     },
     {
       "source": "/(.*)",
