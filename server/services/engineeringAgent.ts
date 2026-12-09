@@ -1483,7 +1483,7 @@ export class EngineeringAgent {
     ) {
       const proj = callTool('create_project', {
         name: 'Precision Shaft Design Project',
-        description: `Shaft design project initialized for ${currentParams.torque} N·m @ ${currentParams.rpm} RPM`,
+        description: 'Shaft design draft. Engineering inputs have not yet been supplied.',
         materialId: currentParams.materialId,
         diameter: currentParams.diameter,
         length: currentParams.length,
@@ -1498,15 +1498,15 @@ export class EngineeringAgent {
           role: 'assistant',
           content: `### 🚀 New Project Created: Precision Shaft Design Project\n\n` +
             `**Project ID:** \`${proj.projectId}\`\n\n` +
-            `#### Assigned Baseline Parameters:\n` +
-            `- **Applied Torque:** ${currentParams.torque} N·m\n` +
-            `- **Rotational Speed:** ${currentParams.rpm} RPM\n` +
-            `- **Shaft Outer Diameter:** ⌀${currentParams.diameter} mm\n` +
-            `- **Bearing Span Length:** ${currentParams.length} mm\n` +
-            `- **Radial Transverse Load:** ${currentParams.force} N\n` +
-            `- **Specified Material:** AISI 4140 Alloy Steel\n` +
-            `- **Target Factor of Safety:** ${currentParams.safetyFactor}x\n\n` +
-            `*Project persisted to database. Ready for engineering configuration and CAD generation.*`,
+            `#### Engineering Input Status:\n` +
+            `- **Applied Torque:** ${currentParams.torque ?? 'Not provided'} N·m\n` +
+            `- **Rotational Speed:** ${currentParams.rpm ?? 'Not provided'} RPM\n` +
+            `- **Shaft Diameter:** ${currentParams.diameter ?? 'Not provided'} mm\n` +
+            `- **Bearing Span:** ${currentParams.length ?? 'Not provided'} mm\n` +
+            `- **Radial Transverse Load:** ${currentParams.force ?? 'Not provided'} N\n` +
+            `- **Material:** ${currentParams.materialId ?? 'Not selected'}\n` +
+            `- **Target Factor of Safety:** ${currentParams.safetyFactor ?? 'Not provided'}\n\n` +
+            `*Draft saved without invented engineering values. Complete the input record before analysis or manufacturing release.*`,
         },
         toolsUsed,
         toolExecutionLogs: toolLogs,
@@ -1698,8 +1698,20 @@ export class EngineeringAgent {
       query.includes('build model') ||
       query.includes('create shaft geometry')
     ) {
-      const d = currentParams.diameter || 45;
-      const L = currentParams.length || 320;
+      const d = currentParams.diameter;
+      const L = currentParams.length;
+      if (typeof d !== 'number' || !Number.isFinite(d) || d <= 0 ||
+          typeof L !== 'number' || !Number.isFinite(L) || L <= 0) {
+        return {
+          message: { role: 'assistant', content: 'Shaft CAD generation requires recorded positive diameter and bearing span values. No sample dimensions were applied.' },
+          toolsUsed,
+          toolExecutionLogs: toolLogs,
+          operationState: 'Waiting for Information',
+          provider: 'offline',
+          providerStatus: 'Shaft Geometry Inputs Required',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
       const geomRes = callTool('create_shaft_geometry', { diameterMm: d, lengthMm: L });
       const regenRes = callTool('regenerate_model', { diameterMm: d, lengthMm: L });
       const dimsRes = callTool('get_model_dimensions', { diameterMm: d, lengthMm: L });
