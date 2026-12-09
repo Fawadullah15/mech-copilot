@@ -34,11 +34,11 @@ export function calculateCombinedStress(
   const warnings: string[] = [];
 
   if (!Number.isFinite(Sy) || Sy <= 0 ||
-      !Number.isFinite(targetSafetyFactor) || targetSafetyFactor <= 0 ||
+      !Number.isFinite(targetSafetyFactor) || targetSafetyFactor < 1 ||
       !Number.isFinite(sigma) || sigma < 0 ||
       !Number.isFinite(tau) || tau < 0 ||
       (criterion !== 'Von Mises' && criterion !== 'Tresca')) {
-    throw new Error('Combined stress analysis requires finite non-negative bending and shear stresses, a verified positive yield strength, an explicit positive target factor of safety, and a supported yield criterion.');
+    throw new Error('Combined stress analysis requires finite non-negative bending and shear stresses, a verified positive yield strength, an explicit target factor of safety of at least 1.0, and a supported yield criterion.');
   }
   if (sigma === 0 && tau === 0) {
     throw new Error('Combined stress analysis requires at least one non-zero applied stress. A zero-stress case cannot be reported as a finite factor of safety.');
