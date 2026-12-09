@@ -262,6 +262,7 @@ describe('Composite Shaft Analysis & Copilot Tools', () => {
     const comp = calculateFullShaftAnalysis({
       torqueNm: 420,
       radialForceN: 2500,
+      bendingLoadCase: 'simply_supported_midspan_point',
       diameterMm: 45,
       lengthMm: 320,
       rpm: 1450,
@@ -304,6 +305,7 @@ describe('Composite Shaft Analysis & Copilot Tools', () => {
     const fullTool = runFullShaftAnalysis({
       torqueNm: 420,
       radialForceN: 2500,
+      bendingLoadCase: 'simply_supported_midspan_point',
       diameterMm: 45,
       lengthMm: 320,
       rpm: 1450,
@@ -320,6 +322,7 @@ describe('Composite Shaft Analysis & Copilot Tools', () => {
     const state45 = calculateFullShaftAnalysis({
       torqueNm: 500,
       radialForceN: 12000,
+      bendingLoadCase: 'simply_supported_midspan_point',
       diameterMm: 45,
       lengthMm: 320,
       rpm: 1450,
@@ -342,6 +345,7 @@ describe('Composite Shaft Analysis & Copilot Tools', () => {
     const state50 = calculateFullShaftAnalysis({
       torqueNm: 500,
       radialForceN: 12000,
+      bendingLoadCase: 'simply_supported_midspan_point',
       diameterMm: 50,
       lengthMm: 320,
       rpm: 1450,
