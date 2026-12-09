@@ -52,8 +52,8 @@ export function processOfflineChat(
   const lastUserMsg = [...messages].reverse().find(m => m.role === 'user')?.content || '';
   const query = lastUserMsg.toLowerCase();
   const projectId = execCtx?.projectId || projectParams?.id || projectParams?.projectId;
-  const userId = execCtx?.userId || 'user-default-owner';
-  const userRole = execCtx?.userRole || 'engineer';
+  const userId = execCtx?.userId || '';
+  const userRole = execCtx?.userRole || 'viewer';
   const conversationId = execCtx?.conversationId;
   const runOfflineTool = (toolName: string, rawArgs: string) =>
     executeGuardedTool(toolName, rawArgs, {
