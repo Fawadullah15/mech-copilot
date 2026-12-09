@@ -235,15 +235,15 @@ export const calculateFactorOfSafetySchema = z.object({
 });
 
 export const calculateRequiredDiameterSchema = z.object({
-  torqueNm: z.number().describe('Applied torque in N·m'),
-  radialForceN: z.number().optional().describe('Radial bending force in N (optional, for combined sizing)'),
+  torqueNm: z.number().nonnegative().describe('Applied torque in N·m'),
+  radialForceN: z.number().nonnegative().optional().describe('Radial bending force in N (optional, for combined sizing)'),
   lengthMm: z.number().optional().describe('Shaft span length in mm (optional, for combined sizing)'),
   bendingMomentNm: z.number().nonnegative().optional().describe('Verified peak bending moment in N·m (optional; provide this or force/span with bendingLoadCase)'),
   bendingLoadCase: z.enum(['simply_supported_midspan_point']).optional().describe('Required when radialForceN and lengthMm are used to derive bending moment'),
   allowableShearStressMPa: z.number().positive().optional().describe('Verified allowable shear stress in MPa for torsion-only sizing'),
   yieldStrengthMPa: z.number().positive().optional().describe('Verified material yield strength in MPa'),
   safetyFactor: z.number().positive().describe('Explicit target factor of safety'),
-  criterion: z.enum(['Tresca', 'Von Mises']).optional().default('Von Mises').describe('Failure criterion'),
+  criterion: z.enum(['Tresca', 'Von Mises']).describe('Explicit failure criterion'),
   elasticModulusGPa: z.number().optional().describe('Material elastic modulus in GPa'),
   deflectionLimitRatio: z.number().positive().optional().describe('Explicit deflection limit ratio; omit only to report deflection as not evaluated'),
 });
@@ -2940,7 +2940,13 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     if (name === 'calculate_required_shaft_diameter' || name === 'calculate_required_diameter') {
       const parsed = calculateRequiredDiameterSchema.parse(args);
 
-      if (parsed.radialForceN && parsed.lengthMm) {
+      const hasForce = parsed.radialForceN !== undefined;
+      const hasSpan = parsed.lengthMm !== undefined;
+      const hasDirectMoment = parsed.bendingMomentNm !== undefined;
+      if (hasForce !== hasSpan) {
+        return JSON.stringify({ success: false, error: 'Provide both radialForceN and lengthMm, or provide a verified bendingMomentNm.' }, null, 2);
+      }
+      if ((hasForce && hasSpan) || hasDirectMoment) {
         const activeProj = context?.projectId ? getProjectById(context.projectId) : null;
         const projMat = activeProj?.parameters?.materialId
           ? resolveEngineeringMaterial(activeProj.parameters.materialId)
@@ -2948,24 +2954,25 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         const yieldStrength = parsed.yieldStrengthMPa ?? projMat?.yieldStrength;
         const elasticModulusGPa = parsed.elasticModulusGPa ?? projMat?.elasticModulus;
 
-        if (!yieldStrength || !elasticModulusGPa) {
+        if (typeof yieldStrength !== 'number' || !Number.isFinite(yieldStrength) || yieldStrength <= 0) {
           return JSON.stringify({
             success: false,
-            error: 'yieldStrengthMPa (or an assigned project material with valid mechanical properties) is required for combined shaft sizing.',
+            error: 'A verified positive yieldStrengthMPa or a selected project material with valid yield strength is required for combined shaft sizing.',
           }, null, 2);
         }
 
-        const targetFoS = parsed.safetyFactor || 2.0;
+        const targetFoS = parsed.safetyFactor;
         const sizingResult = solveMinimumShaftDiameterCombined({
           torqueNm: parsed.torqueNm,
           radialForceN: parsed.radialForceN,
           lengthMm: parsed.lengthMm,
           bendingMomentNm: parsed.bendingMomentNm,
+          bendingLoadCase: parsed.bendingLoadCase,
           yieldStrengthMPa: yieldStrength,
           targetSafetyFactor: targetFoS,
-          criterion: (parsed.criterion as YieldCriterion) || 'Von Mises',
-          elasticModulusGPa,
-          deflectionLimitRatio: parsed.deflectionLimitRatio || 1000,
+          criterion: parsed.criterion as YieldCriterion,
+          elasticModulusGPa: parsed.deflectionLimitRatio !== undefined ? elasticModulusGPa : undefined,
+          deflectionLimitRatio: parsed.deflectionLimitRatio,
         });
         const roundedDia = Math.round(sizingResult.requiredDiameterMm * 10) / 10;
 
@@ -2979,7 +2986,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           appliedTorqueNm: parsed.torqueNm,
           radialForceN: parsed.radialForceN,
           safetyFactor: targetFoS,
-          criterion: parsed.criterion || 'Von Mises',
+          criterion: parsed.criterion,
           sizingMethod: `Bounded Bisection Sizing under Combined Loading (${parsed.criterion || 'Von Mises'})`,
           overallStatus: 'PASS',
           action: {
@@ -2991,6 +2998,12 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         }, null, 2);
       }
 
+      if (parsed.radialForceN !== undefined || parsed.lengthMm !== undefined || parsed.bendingMomentNm !== undefined) {
+        return JSON.stringify({ success: false, error: 'Combined shaft sizing requires verified yield strength. Torsion-only sizing requires allowableShearStressMPa or yieldStrengthMPa.' }, null, 2);
+      }
+      if (parsed.allowableShearStressMPa === undefined && parsed.yieldStrengthMPa === undefined) {
+        return JSON.stringify({ success: false, error: 'Provide a verified allowableShearStressMPa or yieldStrengthMPa for torsion-only sizing.' }, null, 2);
+      }
       const result = calculateRequiredTorsionDiameter(
         parsed.torqueNm,
         'N·m',
@@ -3127,7 +3140,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     if (name === 'calculate_factor_of_safety') {
       const parsed = calculateFactorOfSafetySchema.parse(args);
       const fos = parsed.yieldStrengthMPa / parsed.equivalentStressMPa;
-      const target = parsed.targetSafetyFactor || 2.0;
+      const target = parsed.targetSafetyFactor;
       const marginPct = ((parsed.yieldStrengthMPa - parsed.equivalentStressMPa) / parsed.equivalentStressMPa) * 100;
       const status = fos >= target ? 'pass' : fos >= 1.0 ? 'warning' : 'fail';
 
@@ -3153,12 +3166,12 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const d = parsed.diameterMm;
       const L = parsed.lengthMm;
       const F = parsed.radialForceN;
-      const E = (parsed.elasticModulusGPa || 205) * 1000;
+      const E = parsed.elasticModulusGPa * 1000;
       const I = (Math.PI * Math.pow(d, 4)) / 64;
 
       const deltaMm = (F * Math.pow(L, 3)) / (48 * E * I);
       const thetaRad = (F * Math.pow(L, 2)) / (16 * E * I);
-      const allowRatio = parsed.deflectionLimitRatio || 1000;
+      const allowRatio = parsed.deflectionLimitRatio;
       const maxAllowableMm = L / allowRatio;
       const compliant = deltaMm <= maxAllowableMm;
 
