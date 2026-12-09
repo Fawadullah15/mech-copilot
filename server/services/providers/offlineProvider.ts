@@ -318,6 +318,7 @@ export function processOfflineChat(
     ['positive shaft span', typeof params.length === 'number' && Number.isFinite(params.length) && params.length > 0],
     ['nonnegative transmitted torque', typeof params.torque === 'number' && Number.isFinite(params.torque) && params.torque >= 0],
     ['nonnegative transverse force', typeof params.force === 'number' && Number.isFinite(params.force) && params.force >= 0],
+    ['at least one nonzero applied load', (typeof params.torque === 'number' && params.torque > 0) || (typeof params.force === 'number' && params.force > 0)],
     ['positive rotational speed', typeof params.rpm === 'number' && Number.isFinite(params.rpm) && params.rpm > 0],
     ['positive target factor of safety', hasExplicitFoS],
     ['operating temperature', hasExplicitTemperature],
