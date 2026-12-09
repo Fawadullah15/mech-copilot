@@ -3305,6 +3305,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         typeof value !== 'number' || !Number.isFinite(value) ||
         (rule === 'positive' ? value <= 0 : rule === 'temperature' ? value <= -273.15 : value < 0)
       ).map(([label]) => label);
+      if (typeof params.safetyFactor === 'number' && params.safetyFactor < 1) missing.push('target factor of safety of at least 1.0');
       if (params.torque === 0 && params.force === 0) missing.push('at least one nonzero applied load');
       if (params.bendingLoadCase !== 'simply_supported_midspan_point') missing.push('explicit supported load case');
       if (params.criterion !== 'Von Mises' && params.criterion !== 'Tresca') missing.push('explicit yield criterion');
@@ -5428,7 +5429,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       if (sigmaEquiv === undefined || !Number.isFinite(sigmaEquiv) || sigmaEquiv <= 0) missingInputs.push('positive equivalentStressMPa');
       if (maxDeflection === undefined || !Number.isFinite(maxDeflection) || maxDeflection < 0) missingInputs.push('maxDeflectionMm');
       if (L === undefined || !Number.isFinite(L) || L <= 0) missingInputs.push('lengthMm');
-      if (targetFoS === undefined || !Number.isFinite(targetFoS) || targetFoS <= 0) missingInputs.push('targetSafetyFactor');
+      if (targetFoS === undefined || !Number.isFinite(targetFoS) || targetFoS < 1) missingInputs.push('targetSafetyFactor of at least 1.0');
       if (deflectionLimitRatio === undefined || !Number.isFinite(deflectionLimitRatio) || deflectionLimitRatio <= 0) missingInputs.push('deflectionLimitRatio');
       if (operatingTempC === undefined || !Number.isFinite(operatingTempC) || operatingTempC <= -273.15) missingInputs.push('recorded operating temperature');
       if (solverStatus !== 'pass' && solverStatus !== 'warning' && solverStatus !== 'fail') missingInputs.push('analysisStatus from the deterministic shaft solver');
