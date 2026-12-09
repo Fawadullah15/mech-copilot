@@ -60,6 +60,13 @@ describe('Task 8: PDF WinAnsi Encoding, Report DB Persistence & Authorized Stora
     assert.ok(latinText.includes('Dia. 45x320'));
     assert.ok(latinText.includes('sigma_vM <= 250 MPa'));
     assert.ok(latinText.includes('60 deg'));
+    assert.ok(latinText.includes('NOT FOR MANUFACTURING RELEASE'));
+    assert.ok(latinText.includes('NOT CERTIFIED OR APPROVED FOR MANUFACTURING RELEASE'));
+    assert.ok(!latinText.includes('CERTIFIED DESIGN SPECIFICATION'));
+    assert.ok(!latinText.includes('Certified for manufacturing release'));
+    assert.ok(latinText.includes('NOT GENERATED') || latinText.includes('Not specified'));
+    assert.ok(latinText.includes('preview dimensions, not verified for manufacture'));
+
 
     // Direct savePdf must write under os.tmpdir() in test mode, NEVER ./artifacts/reports
     const savedDisk = pdfService.generateAndSavePdf(projRes);
