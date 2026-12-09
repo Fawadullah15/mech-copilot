@@ -162,6 +162,27 @@ export class EngineeringAgent {
     if (!mat) {
       throw new Error(`Material '${matId}' was not found in the engineering materials catalog. Select a valid catalog entry; no substitute material is applied.`);
     }
+    const hasTraceableSource = mat.verificationStatus === 'verified' &&
+      !!(mat.sourceCitation?.trim() || mat.source?.sourceName?.trim());
+    if (!hasTraceableSource) {
+      throw new Error('ENGINEERING_INPUT_REQUIRED: The selected material is not marked verified with a traceable source citation. Verify the catalog record before changing or recalculating the shaft.');
+    }
+    const invalidProperties = [
+      ['yield strength', mat.yieldStrength],
+      ['tensile strength', mat.tensileStrength],
+      ['elastic modulus', mat.elasticModulus],
+    ].filter(([, value]) => typeof value !== 'number' || !Number.isFinite(value) || value <= 0)
+      .map(([label]) => label);
+    if (invalidProperties.length > 0) {
+      throw new Error(`ENGINEERING_INPUT_REQUIRED: The selected catalog material has missing or invalid ${invalidProperties.join(', ')} data. No material values have been substituted.`);
+    }
+    if (
+      typeof mat.maxOperatingTempC === 'number' &&
+      Number.isFinite(mat.maxOperatingTempC) &&
+      params.temperature > mat.maxOperatingTempC
+    ) {
+      throw new Error(`ENGINEERING_INPUT_REQUIRED: Operating temperature (${params.temperature}°C) exceeds the selected material catalog limit (${mat.maxOperatingTempC}°C).`);
+    }
     return mat;
   }
 
