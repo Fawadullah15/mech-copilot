@@ -235,6 +235,10 @@ export function calculateFullShaftAnalysis(
   inputs: CompositeShaftAnalysisInputs
 ): CompositeShaftAnalysisResult {
   const criterion = inputs.criterion;
+  if (!Number.isFinite(inputs.operatingTempC) || inputs.operatingTempC <= -273.15) {
+    throw new Error('A finite operating temperature above absolute zero is required for shaft analysis.');
+  }
+  const temperatureDiffersFromBaseline = Math.abs(inputs.operatingTempC - 20) > 1e-6;
 
   // 1. Torsion
   const torsion = calculateShaftTorsion({
@@ -308,10 +312,11 @@ export function calculateFullShaftAnalysis(
     safetyFactor.status
   ];
 
+  const checksHaveWarning = statuses.includes('warning');
   let overallStatus: CalculationStatus = 'pass';
   if (statuses.includes('fail')) {
     overallStatus = 'fail';
-  } else if (statuses.includes('warning')) {
+  } else if (checksHaveWarning || temperatureDiffersFromBaseline) {
     overallStatus = 'warning';
   }
 
@@ -325,10 +330,17 @@ export function calculateFullShaftAnalysis(
   let summary = '';
   if (overallStatus === 'pass') {
     summary = `Shaft design satisfies structural criteria under ${criterion} formulation. Equivalent stress: ${eqStress} MPa, FoS: ${fos} (target ${inputs.targetSafetyFactor}), midspan deflection: ${defl} mm. Minimum required diameter: ${reqD} mm (${constraintLabel} governed).`;
+  } else if (overallStatus === 'warning' && temperatureDiffersFromBaseline && !checksHaveWarning) {
+    summary = `Static stress and deflection checks pass using 20°C catalog properties, but the operating temperature is ${inputs.operatingTempC}°C. Temperature-dependent yield strength, elastic modulus and thermal expansion corrections were not evaluated; the FoS is provisional. Minimum required diameter: ${reqD} mm.`;
   } else if (overallStatus === 'warning') {
     summary = `Shaft design exhibits marginal performance under ${criterion} formulation. FoS is ${fos} (target ${inputs.targetSafetyFactor}) or deflection (${defl} mm) is approaching limits. Minimum required diameter: ${reqD} mm.`;
   } else {
     summary = `Shaft design FAILS structural criteria under ${criterion} formulation! Equivalent stress (${eqStress} MPa) results in FoS ${fos} which violates safety threshold of ${inputs.targetSafetyFactor}. Minimum required diameter: ${reqD} mm.`;
+  }
+  if (!temperatureDiffersFromBaseline) {
+    summary += ' Material properties are treated as 20°C catalog baseline values; temperature-dependent corrections and thermal expansion are not evaluated.';
+  } else if (!summary.includes('Temperature-dependent')) {
+    summary += ` Operating temperature ${inputs.operatingTempC}°C differs from the 20°C catalog baseline; temperature-dependent property corrections and thermal expansion are not evaluated.`;
   }
 
   return {
