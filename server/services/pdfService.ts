@@ -275,18 +275,23 @@ class PDFWriter {
     lines.push(`BT /F1 9.5 Tf 50 549 Td (Ultimate Tensile Strength (Su):) Tj /F2 9.5 Tf 260 549 Td (${report.material.tensileStrengthMPa.toFixed(1)} MPa) Tj ET`);
     lines.push(`BT /F1 9.5 Tf 50 532 Td (Modulus of Elasticity (E):) Tj /F2 9.5 Tf 260 532 Td (${report.material.elasticModulusGPa.toFixed(1)} GPa) Tj ET`);
 
-    lines.push(`BT /F1 8.5 Tf 50 515 Td (Catalog Status / Property Source:) Tj /F2 8.5 Tf 220 515 Td (${this.escape(report.material.verificationStatus || 'Not recorded')} | ${this.escape(report.material.sourceCitation || 'Source citation not recorded')}) Tj ET`);
+    const sourceCitation = report.material.sourceCitation || 'Source citation not recorded';
+    const sourceCitationLabel = sourceCitation.length > 72 ? `${sourceCitation.slice(0, 69)}...` : sourceCitation;
+    const materialCondition = report.material.condition || 'Condition not recorded';
+    const materialConditionLabel = materialCondition.length > 72 ? `${materialCondition.slice(0, 69)}...` : materialCondition;
+    lines.push(`BT /F1 8.5 Tf 50 515 Td (Catalog Status / Property Source:) Tj /F2 8.5 Tf 220 515 Td (${this.escape(report.material.verificationStatus || 'Not recorded')} | ${this.escape(sourceCitationLabel)}) Tj ET`);
+    lines.push(`BT /F1 8.5 Tf 50 498 Td (Material Condition:) Tj /F2 8.5 Tf 220 498 Td (${this.escape(materialConditionLabel)}) Tj ET`);
 
-    // Section 4: Parametric Geometry
-    lines.push('BT /F2 13 Tf 40 490 Td (4. RECORDED ENVELOPE AND PREVIEW FEATURES) Tj ET');
-    lines.push('0.14 0.38 0.92 RG 1 w 40 483 515.28 0 re S');
+    // Section 4: Recorded Envelope and Preview Features
+    lines.push('BT /F2 13 Tf 40 470 Td (4. RECORDED ENVELOPE AND PREVIEW FEATURES) Tj ET');
+    lines.push('0.14 0.38 0.92 RG 1 w 40 463 515.28 0 re S');
 
-    lines.push(`BT /F1 9.5 Tf 50 465 Td (Total Shaft Length (L):) Tj /F2 9.5 Tf 260 465 Td (${report.geometry.totalLengthMm.toFixed(1)} mm) Tj ET`);
-    lines.push(`BT /F1 9.5 Tf 50 448 Td (Main Mid-Span Diameter (d):) Tj /F2 9.5 Tf 260 448 Td (${report.geometry.mainDiameterMm.toFixed(1)} mm) Tj ET`);
-    lines.push(`BT /F1 9.5 Tf 50 431 Td (Bearing Journal Diameter (dj):) Tj /F2 9.5 Tf 260 431 Td (${report.geometry.journalDiameterMm === null ? 'Not specified' : `${report.geometry.journalDiameterMm.toFixed(1)} mm`}) Tj ET`);
-    lines.push(`BT /F1 9.5 Tf 50 414 Td (Bearing Journal Length (Lj):) Tj /F2 9.5 Tf 260 414 Td (${report.geometry.journalLengthMm === null ? 'Not specified' : `${report.geometry.journalLengthMm.toFixed(1)} mm`}) Tj ET`);
-    lines.push(`BT /F1 9.5 Tf 50 397 Td (Transition Shoulder Radius (r):) Tj /F2 9.5 Tf 260 397 Td (${report.geometry.shoulderRadiusMm === null ? 'Not specified' : `${report.geometry.shoulderRadiusMm.toFixed(2)} mm`}) Tj ET`);
-    lines.push(`BT /F1 9.5 Tf 50 380 Td (Keyway Specification:) Tj /F2 9.5 Tf 260 380 Td (${this.escape(report.geometry.keywayDimensions || 'Not specified in project inputs')}) Tj ET`);
+    lines.push(`BT /F1 9.5 Tf 50 445 Td (Total Shaft Length (L):) Tj /F2 9.5 Tf 260 445 Td (${report.geometry.totalLengthMm.toFixed(1)} mm) Tj ET`);
+    lines.push(`BT /F1 9.5 Tf 50 428 Td (Main Mid-Span Diameter (d):) Tj /F2 9.5 Tf 260 428 Td (${report.geometry.mainDiameterMm.toFixed(1)} mm) Tj ET`);
+    lines.push(`BT /F1 9.5 Tf 50 411 Td (Bearing Journal Diameter (dj):) Tj /F2 9.5 Tf 260 411 Td (${report.geometry.journalDiameterMm === null ? 'Not specified' : `${report.geometry.journalDiameterMm.toFixed(1)} mm`}) Tj ET`);
+    lines.push(`BT /F1 9.5 Tf 50 394 Td (Bearing Journal Length (Lj):) Tj /F2 9.5 Tf 260 394 Td (${report.geometry.journalLengthMm === null ? 'Not specified' : `${report.geometry.journalLengthMm.toFixed(1)} mm`}) Tj ET`);
+    lines.push(`BT /F1 9.5 Tf 50 377 Td (Transition Shoulder Radius (r):) Tj /F2 9.5 Tf 260 377 Td (${report.geometry.shoulderRadiusMm === null ? 'Not specified' : `${report.geometry.shoulderRadiusMm.toFixed(2)} mm`}) Tj ET`);
+    lines.push(`BT /F1 9.5 Tf 50 360 Td (Keyway Specification:) Tj /F2 9.5 Tf 260 360 Td (${this.escape(report.geometry.keywayDimensions || 'Not specified in project inputs')}) Tj ET`);
 
     this.addFooter(lines, 2, 5, report);
     return lines.join('\n');
