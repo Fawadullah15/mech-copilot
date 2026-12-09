@@ -60,17 +60,17 @@ interface ProjectMemory {
 
 export type ProjectSaveStatus = 'saved' | 'saving' | 'unsaved' | 'error';
 
+// Empty workstation values are represented by zero/blank placeholders.
+// These are not engineering inputs and computeAnalysis must reject them.
 const DEFAULT_DESIGN_PARAMS: DesignParameters = {
-  materialId: 'aisi-4140',
-  diameter: 45,
-  length: 320,
-  torque: 500,
-  force: 12000,
-  rpm: 1450,
-  safetyFactor: 2.0,
-  temperature: 60,
-  criterion: 'Von Mises',
-  deflectionLimitRatio: 1000,
+  materialId: '',
+  diameter: 0,
+  length: 0,
+  torque: 0,
+  force: 0,
+  rpm: 0,
+  safetyFactor: 0,
+  temperature: 0,
 };
 
 function normalizeDesignParams(raw?: Partial<DesignParameters> | null): DesignParameters {
@@ -575,12 +575,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     () => normalizeDesignParams(currentMem ? currentMem.parameters : draftParams),
     [currentMem, draftParams]
   );
-  const activeMaterialId = designParams.materialId || 'aisi-4140';
+  const activeMaterialId = designParams.materialId;
   const selectedMaterial =
-    catalogMaterials.find((m) => m.id === activeMaterialId) ||
-    getMaterialById(activeMaterialId) ||
-    catalogMaterials[0] ||
-    materials[0];
+    (activeMaterialId ? catalogMaterials.find((m) => m.id === activeMaterialId) || getMaterialById(activeMaterialId) : null) ||
+    ({
+      id: '',
+      name: 'No material selected',
+      category: 'Unassigned',
+      yieldStrength: 0,
+      tensileStrength: 0,
+      density: 0,
+      elasticModulus: 0,
+      poissonsRatio: null,
+      costCategory: 'Low',
+      description: 'Select a catalog material before running material-dependent engineering calculations.',
+    } as Material);
   const analysisResults = useMemo(() => computeAnalysis(designParams), [designParams]);
   const conversationThreads = currentMem ? currentMem.threads : [welcomeThread];
   const activeThreadId = currentMem ? currentMem.activeThreadId : welcomeThread.id;
@@ -1198,7 +1207,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
 
     if (Object.keys(updates).length === 0) {
-      updates.diameter = 45;
+      sendCopilotMessage('No explicit engineering parameter values were found in that recommendation. Please provide the values to apply; no sample dimensions were inserted.');
+      return;
     }
 
     const summaryText = Object.entries(updates)
@@ -1347,9 +1357,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         parameters: { ...designParams },
         materialId: selectedMaterial.id,
         materialName: selectedMaterial.name,
-        factorOfSafety: analysisResults ? analysisResults.factorOfSafety : 2.0,
-        status: analysisResults ? analysisResults.status : 'pass',
-        calculationSummary: analysisResults ? analysisResults.statusMessage : undefined,
+        factorOfSafety: analysisResults ? analysisResults.factorOfSafety : 0,
+        status: analysisResults ? analysisResults.status : 'warning',
+        calculationSummary: analysisResults ? analysisResults.statusMessage : 'Not analyzed: required engineering inputs are incomplete.',
       });
       setDesignVersions((prev) => [created, ...prev]);
       return created;
