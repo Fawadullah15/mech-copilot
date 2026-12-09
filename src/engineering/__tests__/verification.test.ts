@@ -529,8 +529,9 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
     
     });
 
-    // Check overall pass status
-    assert.strictEqual(full.overallStatus, 'pass');
+    // 60°C is outside the 20°C catalog property baseline; do not report an uncorrected result as a pass.
+    assert.strictEqual(full.overallStatus, 'warning');
+    assert.match(full.summary, /temperature-dependent yield strength.*not evaluated/i);
     // Check all sub-results populated with verified values
     assert.ok(Math.abs(full.torsion.result.shearStressMPa - 27.94) < 0.05);
     assert.ok(Math.abs(full.bending.result.bendingStressMPa - 107.31) < 0.05);
