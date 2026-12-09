@@ -67,7 +67,7 @@ describe('LLM Integration (Mocked API)', () => {
     assert.ok(response.engineeringResult.outputs.requiredDiameterMm > 0);
   });
 
-  it('Test 2 — Full shaft analysis: should process and return engineeringResult', async () => {
+  it('Test 2 — Full shaft analysis: blocks model-supplied values without a saved project', async () => {
     // @ts-ignore
     global.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       const body = JSON.parse(init?.body as string);
@@ -105,10 +105,9 @@ describe('LLM Integration (Mocked API)', () => {
       { provider: 'openai', userId: 'test-owner', userRole: 'owner' }
     );
     assert.ok(response);
-    
-    assert.ok(response.engineeringResult);
-    assert.strictEqual(response.engineeringResult.tool, 'run_full_shaft_analysis');
-    assert.ok(response.engineeringResult.outputs.overallStatus);
+    assert.strictEqual(response.operationState, 'Failed');
+    assert.strictEqual(response.engineeringResult, undefined);
+    assert.match(response.message.content, /saved project|recorded inputs/i);
   });
 
   it('stops a multi-tool response immediately when its first tool awaits approval', async () => {
