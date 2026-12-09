@@ -67,6 +67,11 @@ export function computeAnalysis(params: DesignParameters): AnalysisResult {
     return emptyResult();
   }
 
+  // Do not infer a bearing/support arrangement from force and span.
+  if (params.force > 0 && !params.bendingLoadCase) {
+    return emptyResult('Needs input: select the shaft support and transverse load arrangement before calculating bending, combined stress, deflection or minimum diameter.');
+  }
+
   // Execute full composite engineering analysis
   const fullAnalysis = calculateFullShaftAnalysis({
     torqueNm: params.torque,
@@ -80,6 +85,7 @@ export function computeAnalysis(params: DesignParameters): AnalysisResult {
     targetSafetyFactor: params.safetyFactor,
     operatingTempC: params.temperature,
     criterion: params.criterion || 'Von Mises',
+    bendingLoadCase: params.bendingLoadCase,
     deflectionLimitRatio: params.deflectionLimitRatio
   });
 
@@ -154,6 +160,7 @@ export function computeAnalysis(params: DesignParameters): AnalysisResult {
 export function generateStressDistribution(
   params: DesignParameters
 ): StressDistributionPoint[] {
+  if (params.force > 0 && !params.bendingLoadCase) return [];
   const mat = getMaterialById(params.materialId);
   if (!mat) return [];
 
@@ -240,7 +247,7 @@ export function generateFatigueCurve(
   return points;
 }
 
-function emptyResult(): AnalysisResult {
+function emptyResult(message = 'Material not found.'): AnalysisResult {
   return {
     vonMisesStress: 0,
     yieldStrength: 0,
@@ -251,6 +258,6 @@ function emptyResult(): AnalysisResult {
     shearStress: 0,
     bendingStress: 0,
     status: 'fail',
-    statusMessage: 'Material not found.',
+    statusMessage: message,
   };
 }
