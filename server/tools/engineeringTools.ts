@@ -3159,7 +3159,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         trescaStressMPa: Math.round(tresca * 100) / 100,
         maxShearStressMPa: Math.round(maxShear * 100) / 100,
         equivalentStressMPa: Math.round((parsed.criterion === 'Tresca' ? tresca : vonMises) * 100) / 100,
-        criterion: parsed.criterion || 'Von Mises',
+        criterion: parsed.criterion,
       }, null, 2);
     }
 
@@ -3248,19 +3248,19 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         deflectionLimitRatio: parsed.deflectionLimitRatio ?? saved.deflectionLimitRatio,
       };
 
-      const requiredValues: Array<[string, unknown, 'positive' | 'nonnegative']> = [
+      const requiredValues: Array<[string, unknown, 'positive' | 'nonnegative' | 'temperature']> = [
         ['diameter (mm)', params.diameter, 'positive'],
         ['span length (mm)', params.length, 'positive'],
         ['torque (N·m)', params.torque, 'nonnegative'],
         ['radial force (N)', params.force, 'nonnegative'],
-        ['rotational speed (RPM)', params.rpm, 'nonnegative'],
+        ['rotational speed (RPM)', params.rpm, 'positive'],
         ['target factor of safety', params.safetyFactor, 'positive'],
-        ['operating temperature (°C)', params.temperature, 'nonnegative'],
+        ['operating temperature (°C)', params.temperature, 'temperature'],
         ['deflection limit ratio', params.deflectionLimitRatio, 'positive'],
       ];
       const missing = requiredValues.filter(([_, value, rule]) =>
         typeof value !== 'number' || !Number.isFinite(value) ||
-        (rule === 'positive' ? value <= 0 : value < 0)
+        (rule === 'positive' ? value <= 0 : rule === 'temperature' ? value <= -273.15 : value < 0)
       ).map(([label]) => label);
       if (params.torque === 0 && params.force === 0) missing.push('at least one nonzero applied load');
       if (params.bendingLoadCase !== 'simply_supported_midspan_point') missing.push('explicit supported load case');
