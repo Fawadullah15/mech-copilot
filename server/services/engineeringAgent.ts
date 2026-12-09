@@ -27,6 +27,7 @@ import {
 import { getVersionsByProjectId, computeParameterDelta } from './versionService.js';
 import { materials } from '../../src/data/materials.ts';
 import { resolveEngineeringMaterial } from './resourceService.js';
+import { resolveShaftAnalysisInputs } from './shaftAnalysisInputService.js';
 import { workflowOrchestrator } from './workflowOrchestrator.ts';
 import { reportService } from './reportService.ts';
 import { documentService } from './documentService.ts';
