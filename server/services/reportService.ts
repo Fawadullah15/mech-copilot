@@ -138,6 +138,9 @@ export class ReportService {
 
     // 2. Resolve geometry & drawing layout from the same validated inputs as the solver.
     const geom = computeShaftGeometryModel(designParams);
+    if (Math.abs(geom.totalLength - designParams.length) > 1e-9 || Math.abs(geom.mainDia - designParams.diameter) > 1e-9) {
+      throw new Error('Engineering report generation blocked: the CAD preview would clamp the recorded shaft envelope dimensions. Correct the project dimensions or update the preview model before generating a report.');
+    }
     const layout = computeDrawingLayout(designParams, 'A3', 'landscape', 'first-angle');
     const dimensions = generateDrawingDimensions(layout, designParams);
 
@@ -163,15 +166,15 @@ export class ReportService {
     const report: EngineeringReportData = {
       projectId: targetProjId,
       projectName: projName,
-      partName: 'Power Transmission Stepped Shaft',
+      partName: 'Solid Circular Shaft Analysis (Preview Only)',
       revision: latestVersion,
       date: dateStr,
       preparedBy: 'Mechanical Copilot Autonomous Engineering Agent',
       executiveSummary: {
         objective: `Design and verify high-integrity transmission shaft delivering ${designParams.torque} N*m at ${designParams.rpm} RPM under transverse load.`,
         operatingConditions: `Continuous operation at ${designParams.rpm} RPM with ${designParams.torque} N*m torque and ${designParams.force} N transverse radial load.`,
-        materialSummary: `${mat.name} (${(mat as any).standard || mat.designation || 'ISO 683-1'}) with Sy = ${mat.yieldStrength} MPa, Su = ${mat.tensileStrength} MPa`,
-        mainDimensions: `Total Length L = ${geom.totalLength} mm, Main Journal Dia = ${geom.mainDia} mm, Bearings Dia = ${geom.journalDia} mm`,
+        materialSummary: `${mat.name} (${(mat as any).standard || mat.designation || 'Catalog standard not recorded'}) with Sy = ${mat.yieldStrength} MPa, Su = ${mat.tensileStrength} MPa`,
+        mainDimensions: `Recorded envelope: length = ${designParams.length} mm, main diameter = ${designParams.diameter} mm. Journal, shoulder, keyway and gear dimensions are not specified in the approved project inputs.`,
         outcome: `Von Mises stress of ${analysis.combinedStress.result.equivalentStressMPa.toFixed(1)} MPa yields FoS of ${analysis.safetyFactor.result.factorOfSafety.toFixed(2)}x (Target: ${designParams.safetyFactor.toFixed(1)}x). Status: ${analysis.overallStatus.toUpperCase()}.`,
         warnings: [
           ...(analysis.overallStatus === 'fail' ? ['Static stress or deflection checks did not meet the stated design criteria.'] : []),
@@ -185,12 +188,12 @@ export class ReportService {
         radialForceN: designParams.force,
         targetSafetyFactor: designParams.safetyFactor,
         operatingTemperatureC: designParams.temperature,
-        serviceConditions: 'Industrial Mechanical Transmission (VDI 2221)',
+        serviceConditions: 'Only the recorded torque, speed, transverse load and temperature are represented; duty cycle, shock factors and service class are not specified.',
       },
       material: {
         id: mat.id,
         name: mat.name,
-        standard: (mat as any).standard || mat.designation || 'ISO 683-1 / ASTM A29',
+        standard: (mat as any).standard || mat.designation || 'Catalog standard not recorded',
         yieldStrengthMPa: mat.yieldStrength,
         tensileStrengthMPa: mat.tensileStrength,
         elasticModulusGPa: mat.elasticModulus,
@@ -200,11 +203,11 @@ export class ReportService {
       geometry: {
         totalLengthMm: geom.totalLength,
         mainDiameterMm: geom.mainDia,
-        journalDiameterMm: geom.journalDia,
-        journalLengthMm: geom.journalLength,
-        shoulderRadiusMm: geom.filletRadius,
-        keywayDimensions: `DIN 6885-1 (${geom.keywayLength.toFixed(0)}mm x ${geom.keywayWidth.toFixed(0)}mm x ${geom.keywayDepth.toFixed(1)}mm)`,
-        sectionCount: 3,
+        journalDiameterMm: null,
+        journalLengthMm: null,
+        shoulderRadiusMm: null,
+        keywayDimensions: 'Not specified in project inputs. CAD preview features are visual defaults only and are not manufacturing dimensions.',
+        sectionCount: null,
       },
       calculations: {
         powerKW: analysis.power.result.powerKW,
@@ -218,7 +221,7 @@ export class ReportService {
         failureCriterion: analysis.combinedStress.result.criterion,
       },
       verification: {
-        overallStatus: (verificationReport.overallStatus === 'Not checked' ? 'Warning' : verificationReport.overallStatus) as 'Passed' | 'Warning' | 'Failed',
+        overallStatus: verificationReport.overallStatus,
         passedCount: verificationReport.passedCount,
         warningCount: verificationReport.warningCount,
         failedCount: verificationReport.failedCount,
@@ -231,9 +234,9 @@ export class ReportService {
         })),
       },
       drawing: {
-        sheetSize: 'A3 (ISO 5457)',
+        sheetSize: 'A3 draft layout, ISO 5457 compliance not evaluated',
         scale: layout.scaleLabel,
-        projection: 'First Angle (ISO)',
+        projection: 'First-angle preview setting, not independently checked',
         views: ['Front Elevation', 'Top Plan', 'Section A-A', 'Isometric Reference'],
         dimensionCount: dimensions.length,
       },
