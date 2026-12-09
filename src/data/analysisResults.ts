@@ -68,19 +68,32 @@ export function computeAnalysis(params: DesignParameters): AnalysisResult {
   if (!mat) {
     return emptyResult('Needs input: select a material from the engineering materials catalog.');
   }
+  if (
+    mat.verificationStatus !== 'verified' ||
+    !(mat.sourceCitation?.trim() || mat.source?.sourceName?.trim())
+  ) {
+    return emptyResult('Needs input: select a verified catalog material with a traceable source citation.');
+  }
+  if (
+    !Number.isFinite(mat.yieldStrength) || mat.yieldStrength <= 0 ||
+    !Number.isFinite(mat.tensileStrength) || mat.tensileStrength <= 0 ||
+    !Number.isFinite(mat.elasticModulus) || mat.elasticModulus <= 0
+  ) {
+    return emptyResult('Needs input: the selected material record must contain valid yield strength, tensile strength and elastic modulus.');
+  }
 
-  const requiredNumbers: Array<[string, number, 'positive' | 'nonnegative' | 'temperature']> = [
+  const requiredNumbers: Array<[string, number, 'positive' | 'nonnegative' | 'temperature' | 'factor']> = [
     ['shaft diameter', params.diameter, 'positive'],
     ['shaft length', params.length, 'positive'],
     ['transmitted torque', params.torque, 'nonnegative'],
     ['radial force', params.force, 'nonnegative'],
     ['rotational speed', params.rpm, 'positive'],
-    ['target factor of safety', params.safetyFactor, 'positive'],
+    ['target factor of safety', params.safetyFactor, 'factor'],
     ['operating temperature', params.temperature, 'temperature'],
   ];
   const invalidInput = requiredNumbers.find(([_, value, rule]) =>
     !Number.isFinite(value) ||
-    (rule === 'positive' ? value <= 0 : rule === 'nonnegative' ? value < 0 : value <= -273.15)
+    (rule === 'positive' ? value <= 0 : rule === 'nonnegative' ? value < 0 : rule === 'factor' ? value < 1 : value <= -273.15)
   );
   if (invalidInput) {
     return emptyResult(`Needs input: provide a valid ${invalidInput[0]} before running shaft analysis.`);
