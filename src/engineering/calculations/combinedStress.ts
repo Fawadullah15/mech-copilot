@@ -27,13 +27,15 @@ export function calculateCombinedStress(
     bendingStressMPa: sigma,
     shearStressMPa: tau,
     yieldStrengthMPa: Sy,
-    criterion = 'Von Mises',
-    targetSafetyFactor = 2.0,
+    criterion,
+    targetSafetyFactor,
   } = inputs;
 
   const warnings: string[] = [];
 
-  if (Sy <= 0 || isNaN(Sy) || targetSafetyFactor <= 0 || isNaN(targetSafetyFactor) || isNaN(sigma) || isNaN(tau)) {
+  if (!Number.isFinite(Sy) || Sy <= 0 || !Number.isFinite(targetSafetyFactor) || targetSafetyFactor <= 0 ||
+      !Number.isFinite(sigma) || sigma < 0 || !Number.isFinite(tau) || tau < 0 ||
+      (criterion !== 'Von Mises' && criterion !== 'Tresca')) {
     return {
       calculationType: 'combinedStress',
       name: `Combined Stress Analysis (${criterion} Criterion)`,
