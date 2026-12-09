@@ -283,8 +283,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
       elasticModulusGPa: 205,
       targetSafetyFactor: 2.0,
       operatingTempC: 60,
-      criterion: 'Von Mises'
-    
+      criterion: 'Von Mises',
       deflectionLimitRatio: 1000,
     });
     // FoS at root should equal 2.00 within 0.005:
