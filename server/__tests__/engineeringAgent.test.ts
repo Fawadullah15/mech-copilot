@@ -2,6 +2,7 @@ import { describe, it, before } from 'node:test';
 import assert from 'node:assert';
 import { initDatabase } from '../db/client.ts';
 import { processOfflineChat } from '../services/providers/offlineProvider.js';
+import { EngineeringAgent } from '../services/engineeringAgent.ts';
 import { getToolMetadata, toolMetadataRegistry, executeEngineeringTool } from '../tools/engineeringTools.js';
 import { ensureTestOwnerSession } from './testAuthHelper.ts';
 
@@ -11,7 +12,7 @@ describe('Prompt 05 Engineering AI Agent & Tool Execution Workflows', () => {
   });
 
   it('refuses to start an agent execution without an authenticated user ID', () => {
-    const agent = new (require('../services/engineeringAgent.ts').EngineeringAgent)();
+    const agent = new EngineeringAgent();
     const result = agent.executeWorkflow('Create a new shaft project.');
     assert.equal(result.operationState, 'Failed');
     assert.match(result.message.content, /authenticated user session is required/i);
