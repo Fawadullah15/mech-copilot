@@ -190,6 +190,7 @@ export async function processOpenAIChat(
           else blockedError = outcome.error || `Tool ${toolName} requested approval without a valid approval proposal.`;
         } else if (outcome.blocked || !outcome.executed || outcome.parsedResult?.success === false || outcome.parsedResult?.error) {
           blockedError = outcome.error || outcome.parsedResult?.error || `Tool ${toolName} did not complete successfully. Dependent operations were stopped.`;
+          if (!outcome.blocked) toolExecutionLogs[toolExecutionLogs.length - 1].status = 'failed';
         }
 
         if (outcome.parsedResult?.action) {
