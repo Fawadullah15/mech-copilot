@@ -158,6 +158,28 @@ describe('Bending Stress (Textbook Verification)', () => {
   });
 });
 
+  it('rejects simultaneous direct bending moment and force/span definitions', () => {
+    const result = calculateShaftBending({
+      bendingMoment: { value: 100, unit: 'N·m' },
+      force: { value: 500, unit: 'N' },
+      length: { value: 1000, unit: 'mm' },
+      loadCase: 'simply_supported_midspan_point',
+      diameter: { value: 50, unit: 'mm' },
+    });
+    assert.strictEqual(result.status, 'fail');
+    assert.match(result.warnings.join(' '), /either a directly verified peak bending moment.*not both/i);
+    assert.strictEqual(result.result.bendingStressMPa, 0);
+  });
+
+  it('rejects a transverse force without its support span', () => {
+    const result = calculateShaftBending({
+      force: { value: 500, unit: 'N' },
+      diameter: { value: 50, unit: 'mm' },
+    });
+    assert.strictEqual(result.status, 'fail');
+    assert.match(result.warnings.join(' '), /force and its support span.*together/i);
+  });
+
 describe('Combined Stress: Von Mises vs Tresca Criteria', () => {
   it('explicitly calculates Von Mises and Tresca equivalent stresses and enforces Tresca >= Von Mises', () => {
     const sigma_b = 101.859;
