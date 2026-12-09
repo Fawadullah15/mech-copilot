@@ -785,21 +785,21 @@ export const toolMetadataRegistry: Record<string, ToolMetadata> = {
   calculate_factor_of_safety: {
     name: 'calculate_factor_of_safety',
     category: 'Engineering Calculations',
-    description: 'Evaluates factor of safety (Sy / sigma_eq), reserve margin, and structural compliance.',
+    description: 'Calculates a numerical factor of safety from supplied values. This helper does not verify material provenance or approve the complete shaft design.',
     permission: 'READ_ONLY',
     requiresApproval: false,
   },
   calculate_required_diameter: {
     name: 'calculate_required_diameter',
     category: 'Engineering Calculations',
-    description: 'Calculates minimum required solid circular shaft diameter to satisfy target factor of safety via bounded bisection.',
+    description: 'Calculates a provisional minimum solid circular shaft diameter via bounded bisection. The result requires engineering review and is not design approval.',
     permission: 'READ_ONLY',
     requiresApproval: false,
   },
   calculate_required_shaft_diameter: {
     name: 'calculate_required_shaft_diameter',
     category: 'Engineering Calculations',
-    description: 'Calculates minimum required shaft diameter (backward compatibility alias).',
+    description: 'Calculates a provisional minimum shaft diameter. The result requires engineering review and is not design approval.',
     permission: 'READ_ONLY',
     requiresApproval: false,
   },
@@ -1600,7 +1600,7 @@ export const engineeringTools = [
     type: 'function' as const,
     function: {
       name: 'calculate_factor_of_safety',
-      description: 'Evaluates structural factor of safety (FoS = Sy / sigma_eq) and margin percentage.',
+      description: 'Calculates numerical FoS and margin from supplied values. The result is provisional and cannot approve a complete design.',
       parameters: {
         type: 'object',
         properties: {
@@ -1617,7 +1617,7 @@ export const engineeringTools = [
     type: 'function' as const,
     function: {
       name: 'calculate_deflection',
-      description: 'Calculates flexural deflection and support slope for the explicit simply-supported midspan point-load model; evaluates only against the supplied deflection limit.',
+      description: 'Calculates flexural deflection and support slope for the explicit simply-supported midspan point-load model. The numeric limit comparison is provisional, not design approval.',
       parameters: {
         type: 'object',
         properties: {
@@ -3083,6 +3083,17 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
 
       return JSON.stringify({
         ...result,
+        calculationStatus: 'CALCULATED',
+        overallStatus: 'REVIEW_REQUIRED',
+        materialPropertyBasis: parsed.yieldStrengthMPa !== undefined
+          ? 'caller-supplied yield strength; provenance not independently verified'
+          : 'caller-supplied allowable shear stress; provenance not independently verified',
+        notEvaluatedChecks: [
+          'Combined bending and torsion under the actual support arrangement.',
+          'Deflection and stiffness under the actual span and material modulus.',
+          'Fatigue life, stress concentrations, critical speed and resonance.',
+          'Bearing reactions, gear mesh forces, manufacturing tolerances and inspection acceptance.',
+        ],
         action: {
           type: 'proposed_dimension_change',
           parameter: 'diameter',
