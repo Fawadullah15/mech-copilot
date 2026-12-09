@@ -233,8 +233,8 @@ export class EngineeringAgent {
           throw new Error('Shaft analysis blocked: tool arguments target a different project than the active project context.');
         }
         const saved = {
-          ...(activeProject?.parameters || {}),
           ...(this.context.parameters || {}),
+          ...(activeProject?.parameters || {}),
         };
 
         // The LLM may request analysis, but it may not introduce or change loads,
