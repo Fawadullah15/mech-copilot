@@ -185,10 +185,11 @@ export async function processOpenAIChat(
           durationMs,
         });
 
-        if (outcome.awaitingApproval && outcome.proposedChange) {
-          pendingProposal = outcome.proposedChange;
-        } else if (outcome.blocked && outcome.error) {
-          blockedError = outcome.error;
+        if (outcome.awaitingApproval) {
+          if (outcome.proposedChange) pendingProposal = outcome.proposedChange;
+          else blockedError = outcome.error || `Tool ${toolName} requested approval without a valid approval proposal.`;
+        } else if (outcome.blocked || !outcome.executed || outcome.parsedResult?.success === false || outcome.parsedResult?.error) {
+          blockedError = outcome.error || outcome.parsedResult?.error || `Tool ${toolName} did not complete successfully. Dependent operations were stopped.`;
         }
 
         if (outcome.parsedResult?.action) {
@@ -196,7 +197,7 @@ export async function processOpenAIChat(
           latestAction = outcome.parsedResult.action;
         }
 
-        if (outcome.executed && !outcome.parsedResult?.error) {
+        if (outcome.executed && outcome.parsedResult?.success !== false && !outcome.parsedResult?.error) {
           try {
             const parsedArgs = JSON.parse(toolCall.function.arguments || '{}');
             if (
@@ -223,6 +224,9 @@ export async function processOpenAIChat(
           role: 'tool',
           content: outcome.rawResult,
         });
+
+        // Stop this model-issued batch immediately after failure or approval.
+        if (pendingProposal || blockedError) break;
       }
 
       if (pendingProposal || blockedError) {
