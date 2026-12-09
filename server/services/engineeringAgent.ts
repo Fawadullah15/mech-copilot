@@ -274,10 +274,25 @@ export class EngineeringAgent {
         }
       }
       const { output, log } = this.executeTool(name, toolArgs);
+      toolLogs.push(log);
+
+      // Stop the sequence on failed tools and pending approval. Continuing after
+      // either state could make later steps operate on data that was never saved.
+      if (log.status === 'failed' || log.status === 'rejected' || output?.success === false || output?.error) {
+        const detail = typeof output?.error === 'string' ? output.error : JSON.stringify(output);
+        throw new Error(`TOOL_EXECUTION_FAILED: ${name}: ${detail}`);
+      }
+      if (log.status === 'awaiting_approval') {
+        throw new Error(
+          `ACTION_APPROVAL_REQUIRED: ${name} is waiting for human approval` +
+          (log.approvalRequestId ? ` (request ${log.approvalRequestId})` : '') +
+          '. No later workflow steps were executed.'
+        );
+      }
+
       if (name === 'create_project' && output?.projectId && !this.context.projectId) {
         this.context.projectId = output.projectId;
       }
-      toolLogs.push(log);
       if (output?.action) actions.push(output.action);
       return output;
     };
@@ -305,19 +320,22 @@ export class EngineeringAgent {
     } catch (err: any) {
       const msg = err?.message || String(err);
       const waitingForInputs = msg.startsWith('ENGINEERING_INPUT_REQUIRED:');
-      finishAgentExecution(agentExecutionId, waitingForInputs ? 'attempted' : 'failed', msg);
+      const waitingForApproval = msg.startsWith('ACTION_APPROVAL_REQUIRED:');
+      finishAgentExecution(agentExecutionId, waitingForInputs || waitingForApproval ? 'attempted' : 'failed', msg);
       return {
         message: {
           role: 'assistant',
           content: waitingForInputs
             ? `### Engineering information required\n\n${msg.replace('ENGINEERING_INPUT_REQUIRED:', '').trim()}\n\nNo engineering values have been assumed. Provide the missing information before analysis.`
+            : waitingForApproval
+            ? `### Human approval required\n\n${msg.replace('ACTION_APPROVAL_REQUIRED:', '').trim()}\n\nThe workflow is paused. No dependent operations have been run.`
             : `### Workflow Execution Blocked\n\n${msg}`,
         },
         toolsUsed,
         toolExecutionLogs: toolLogs,
-        operationState: waitingForInputs ? 'Waiting for Information' : 'Failed',
+        operationState: waitingForInputs ? 'Waiting for Information' : waitingForApproval ? 'Waiting for Approval' : 'Failed',
         provider: 'offline',
-        providerStatus: waitingForInputs ? 'Awaiting Engineering Inputs' : 'Workflow Execution Failed',
+        providerStatus: waitingForInputs ? 'Awaiting Engineering Inputs' : waitingForApproval ? 'Awaiting Human Approval' : 'Workflow Execution Failed',
         model: 'Deterministic Physics Kernel v2.4',
       };
     } finally {
