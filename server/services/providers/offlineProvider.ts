@@ -736,7 +736,7 @@ export function processOfflineChat(
         model: 'Deterministic Physics Kernel v2.4',
       };
     }
-    if (projOutcome.blocked || projOutcome.error) {
+    if (projOutcome.blocked || projOutcome.error || !projOutcome.executed || projOutcome.parsedResult?.success === false || projOutcome.parsedResult?.error) {
       return {
         message: { role: 'assistant', content: `Project creation failed: ${projOutcome.error || 'permission denied'}` },
         toolsUsed: ['create_project'],
@@ -749,6 +749,17 @@ export function processOfflineChat(
     }
 
     const parsedProj = projOutcome.parsedResult;
+    if (!parsedProj?.projectId) {
+      return {
+        message: { role: 'assistant', content: 'Project creation returned no persistent project ID. No sizing or follow-up operation was run.' },
+        toolsUsed: ['create_project'],
+        toolExecutionLogs: buildToolLogs(['create_project'], 'failed'),
+        operationState: 'Failed',
+        provider: 'offline',
+        providerStatus: 'Project Creation Incomplete',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
     const missingSizing: string[] = [];
     if (!activeMat && !(typeof params.yieldStrengthMPa === 'number' && params.yieldStrengthMPa > 0)) missingSizing.push('catalog material or explicit yield strength');
     if (typeof params.torque !== 'number' || !Number.isFinite(params.torque) || params.torque < 0) missingSizing.push('transmitted torque');
@@ -864,11 +875,11 @@ export function processOfflineChat(
         model: 'Deterministic Physics Kernel v2.4',
       };
     }
-    if (verOutcome.error || !verOutcome.parsedResult || verOutcome.parsedResult.success === false) {
+    if (verOutcome.error || !verOutcome.executed || !verOutcome.parsedResult || verOutcome.parsedResult.success === false || verOutcome.parsedResult.error) {
       return {
         message: { role: 'assistant', content: `Version checkpoint could not be saved: ${verOutcome.error || verOutcome.parsedResult?.error || 'the project record is unavailable'}` },
         toolsUsed: ['save_design_version'],
-        toolExecutionLogs: buildToolLogs(['save_design_version']),
+        toolExecutionLogs: buildToolLogs(['save_design_version'], 'failed'),
         operationState: 'Failed',
         provider: 'offline',
         providerStatus: 'Version Save Failed',
