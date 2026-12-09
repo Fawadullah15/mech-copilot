@@ -556,3 +556,48 @@ Commits:
 ---
 
 **Instruction to the implementation agent:** Treat this document as the source of truth for the MVP work. Before each implementation task, inspect the actual repository state, confirm the relevant assumptions, update this plan if evidence changes it, and then implement the smallest safe change. Do not claim a phase is complete until its exit gate is supported by tests and review evidence.
+
+
+### Phase 1, Part 2: Shaft sizing input integrity (partial)
+
+**Status:** Core sizing solver hardened; end-to-end integration and runtime verification remain incomplete.
+
+Implemented on `mvp/industrial-pilot`:
+- Added an explicit supported transverse load case: `simply_supported_midspan_point`.
+- The combined diameter solver no longer substitutes yield strength = 250 MPa or target FoS = 2.0.
+- The solver rejects missing/non-finite/negative torque, missing or non-positive yield strength, missing/non-positive target FoS, invalid bending moment, unsupported implicit force/span load cases, invalid modulus/deflection limit, and unbracketed roots.
+- A force/span pair is converted with M = F L / 4 only when the caller explicitly selects the simply-supported midspan point-load case.
+- A directly supplied peak bending moment is accepted without inventing its support/load derivation; that provenance remains the caller's responsibility.
+- Deflection sizing is performed only when elastic modulus, a deflection limit ratio, force, span, and the supported load case are all supplied. Otherwise the result lists deflection as not evaluated.
+- Added an independently evaluated Von Mises sizing reference: T = 500 N·m, M = 960 N·m, Sy = 655 MPa, n = 2 gives d = 31.9957 mm (about 32.00 mm). This is a formula-level reference, not a validated product design.
+- Added tests for missing yield strength, missing load-case selection, missing FoS, non-finite torque, and independent sizing agreement.
+- Added a GitHub Actions workflow for npm test and production build on MVP branch pushes and pull requests.
+
+Files changed in this work package:
+- `src/engineering/types/engineering.ts`
+- `src/engineering/calculations/shaft.ts`
+- `src/engineering/__tests__/engineering.test.ts`
+- `src/engineering/__tests__/verification.test.ts`
+- `.github/workflows/mvp-ci.yml`
+
+Engineering notes and remaining blockers:
+- The composite shaft workflow, copilot tool schemas, UI intake, bending/deflection helpers, and all server-side callers still need a complete audit to ensure the explicit load-case contract is carried end-to-end. Do not treat this solver change alone as completion of the shaft workflow.
+- Other calculation helpers still contain fallback behavior and need separate correction, including the pure-torsion required-diameter fallback allowable shear stress and default safety factor, combined-stress default FoS, and factor-of-safety fallback strength/stress.
+- Material property provenance and revision metadata are not yet enforced by this solver.
+- Fatigue, stress concentrations, keyways, shoulders, critical speed/whirling, bearing reactions, shaft self-weight, gear/belt loads, transient loads, and thermal effects are outside this static sizing model and must be explicitly scoped before an industrial design claim.
+- The example values 500 N·m, 1450 RPM, 320 mm span and FoS 2.0 remain insufficient for a final design. Material yield strength and either a verified peak bending moment or the support/load arrangement and transverse load are required. Deflection assessment additionally requires elastic modulus and an explicitly selected deflection criterion.
+
+Verification evidence:
+- The repository's package scripts define `npm test` as the full engineering, server and frontend test suites, and `npm run build` as TypeScript plus Vite production build.
+- Neither command has been executed in this environment. The GitHub Actions run query returned no runs for the CI workflow commit, and a local clone attempt failed because this execution environment could not resolve github.com. Therefore there are no passing test/build results to report.
+- Authentication first-run, login, session restoration, logout and expired-session behavior remain source-inspected only, not runtime-tested.
+- The CI workflow has been committed but has not yet produced an observed run.
+
+Commits:
+- `94a01ed1be9088e4881dd4f86348d3ffa6352a88` - add MVP CI workflow.
+- `044ae3f5bd301a1d4a485e4849dbdcefc9fdbf56` - declare explicit load case and unchecked checks.
+- `770c0d1e8f1f32e693754d45d20c253fd344c264` - reject implicit shaft sizing assumptions.
+- `88dcdc743c6f3acc9996ed501b4843f533e6bd6b` and `17e884cf15ef08f1c38b060683dbd1d476ae857d` - carry load case through composite solver inputs.
+- `f76af84f36791c280411c39466e160b737fbf952`, `ed9864e4ee32927d64a86f5417dc0fbec459e0ff`, `4532716c3c0682c03b32314ffd4d5553351a24a2` - declare load cases in verification tests and add strict-input/reference cases.
+
+**Next task:** Complete the end-to-end load-case contract across API schemas, copilot tools, frontend intake, bending and deflection calculations, then execute the CI test/build and fix every regression before proceeding to material provenance.
