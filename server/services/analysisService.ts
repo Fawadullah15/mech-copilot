@@ -105,7 +105,7 @@ export class AnalysisService {
         ['length (mm)', params.length, 'positive'],
         ['torque (N·m)', params.torque, 'nonnegative'],
         ['radial force (N)', params.force, 'nonnegative'],
-        ['rotational speed (RPM)', params.rpm, 'nonnegative'],
+        ['rotational speed (RPM)', params.rpm, 'positive'],
         ['target factor of safety', params.safetyFactor, 'positive'],
         ['operating temperature (°C)', params.temperature, 'finite'],
         ['deflection limit ratio', params.deflectionLimitRatio, 'positive'],
