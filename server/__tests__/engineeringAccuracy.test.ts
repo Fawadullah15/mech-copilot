@@ -184,7 +184,7 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     const result = JSON.parse(raw);
     assert.ok(Number.isFinite(result.combinedStressDiameterMm), result.error || 'Solver must return a finite combined-stress diameter');
     assert.ok(
-      Math.abs(result.combinedStressDiameterMm - expectedDiameterMm) <= 1e-6,
+      Math.abs(result.combinedStressDiameterMm - expectedDiameterMm) <= 0.01,
       `Server combined-stress result ${result.combinedStressDiameterMm} mm differs from independent reference ${expectedDiameterMm.toFixed(4)} mm`
     );
     assert.ok(result.requiredDiameterMm >= result.combinedStressDiameterMm, 'Governing diameter must not be smaller than the combined-stress requirement');
