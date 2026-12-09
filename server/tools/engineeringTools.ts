@@ -3000,6 +3000,12 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           }, null, 2);
         }
 
+        if (parsed.deflectionLimitRatio !== undefined && parsed.elasticModulusGPa === undefined && !materialIsTraceable) {
+          return JSON.stringify({
+            success: false,
+            error: 'Deflection sizing requires elasticModulusGPa from a verified project material or an explicitly supplied, traceable material record. No modulus was assumed.',
+          }, null, 2);
+        }
         const targetFoS = parsed.safetyFactor;
         const sizingResult = solveMinimumShaftDiameterCombined({
           torqueNm: parsed.torqueNm,
@@ -5402,7 +5408,9 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const parsed = validateDesignResultsSchema.parse(args);
       const p = resolveTargetProject(parsed.projectId);
       const projMat = p?.parameters?.materialId ? resolveEngineeringMaterial(p.parameters.materialId) : null;
-      const Sy = parsed.yieldStrengthMPa ?? projMat?.yieldStrength;
+      const materialIsTraceable = !!projMat && projMat.verificationStatus === 'verified' &&
+        !!(projMat.sourceCitation?.trim() || projMat.source?.sourceName?.trim());
+      const Sy = projMat?.yieldStrength;
       const targetFoS = parsed.targetSafetyFactor ?? p?.parameters?.safetyFactor;
       const sigmaEquiv = parsed.equivalentStressMPa;
       const L = parsed.lengthMm ?? p?.parameters?.length;
@@ -5410,7 +5418,11 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const deflectionLimitRatio = parsed.deflectionLimitRatio ?? p?.parameters?.deflectionLimitRatio;
 
       const missingInputs: string[] = [];
-      if (Sy === undefined || !Number.isFinite(Sy) || Sy <= 0) missingInputs.push('yieldStrengthMPa');
+      if (!materialIsTraceable) missingInputs.push('verified selected material with traceable source citation');
+      if (parsed.yieldStrengthMPa !== undefined && Sy !== undefined && Math.abs(parsed.yieldStrengthMPa - Sy) > Math.max(0.01, Sy * 0.001)) {
+        missingInputs.push('yieldStrengthMPa consistent with the selected material record');
+      }
+      if (Sy === undefined || !Number.isFinite(Sy) || Sy <= 0) missingInputs.push('yieldStrengthMPa from the selected material record');
       if (sigmaEquiv === undefined || !Number.isFinite(sigmaEquiv) || sigmaEquiv < 0) missingInputs.push('equivalentStressMPa');
       if (maxDeflection === undefined || !Number.isFinite(maxDeflection) || maxDeflection < 0) missingInputs.push('maxDeflectionMm');
       if (L === undefined || !Number.isFinite(L) || L <= 0) missingInputs.push('lengthMm');
