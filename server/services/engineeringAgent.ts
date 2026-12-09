@@ -310,7 +310,7 @@ export class EngineeringAgent {
       );
       const executionStatus =
         outcome.operationState === 'Failed' ? 'failed' :
-        outcome.operationState === 'Waiting for Information' ? 'attempted' : 'completed';
+        outcome.operationState === 'Waiting for Information' || outcome.operationState === 'Waiting for Approval' ? 'attempted' : 'completed';
       finishAgentExecution(
         agentExecutionId,
         executionStatus,
