@@ -200,6 +200,7 @@ describe('Combined Stress: Von Mises vs Tresca Criteria', () => {
       bendingStressMPa: 100,
       shearStressMPa: 40,
       yieldStrengthMPa: 0,
+      criterion: 'Von Mises',
       targetSafetyFactor: 2.0
     });
     assert.strictEqual(invalidSy.status, 'fail');
@@ -290,7 +291,8 @@ describe('Composite Shaft Analysis & Copilot Tools', () => {
       elasticModulusGPa: 205,
       targetSafetyFactor: 2.0,
       operatingTempC: 25,
-      criterion: 'Von Mises'
+      criterion: 'Von Mises',
+      deflectionLimitRatio: 1000
     });
 
     assert.ok(comp.torsion.result.shearStressMPa > 0);
@@ -350,7 +352,8 @@ describe('Composite Shaft Analysis & Copilot Tools', () => {
       elasticModulusGPa: 205,
       targetSafetyFactor: 2.0,
       operatingTempC: 60,
-      criterion: 'Von Mises'
+      criterion: 'Von Mises',
+      deflectionLimitRatio: 1000
     });
 
     const vm45 = state45.combinedStress.result.equivalentStressMPa;
