@@ -665,8 +665,8 @@ export function processOfflineChat(
     const projOutcome = runOfflineTool(
       'create_project',
       JSON.stringify({
-        name: 'Solid Drive Shaft Assembly',
-        description: `Industrial shaft sized for ${params.torque} N·m @ ${params.rpm} RPM`,
+        name: params.projectName || 'Untitled Shaft Design Draft',
+        description: `Shaft design draft; torque ${params.torque ?? 'not supplied'} N·m, speed ${params.rpm ?? 'not supplied'} RPM`,
         materialId: params.materialId,
         diameter: params.diameter,
         length: params.length,
@@ -682,10 +682,7 @@ export function processOfflineChat(
     );
     if (projOutcome.awaitingApproval && projOutcome.proposedChange) {
       return {
-        message: {
-          role: 'assistant',
-          content: `### ⚠️ Approval Required: Create Project\n\n${projOutcome.proposedChange.description}\n\nClick **Approve & Apply** to authorize creating this project in SQLite.`,
-        },
+        message: { role: 'assistant', content: `### Approval required: create shaft design draft\\n\\n${projOutcome.proposedChange.description}` },
         toolsUsed: ['create_project'],
         toolExecutionLogs: [{ tool: 'create_project', category: 'Project', permission: 'REVERSIBLE', status: 'awaiting_approval', approvalRequestId: projOutcome.approvalRequestId, timestamp: new Date().toISOString() }],
         operationState: 'Waiting for Approval',
@@ -696,67 +693,93 @@ export function processOfflineChat(
         model: 'Deterministic Physics Kernel v2.4',
       };
     }
-    if (projOutcome.blocked) {
+    if (projOutcome.blocked || projOutcome.error) {
       return {
-        message: { role: 'assistant', content: `### 🔒 Permission Denied\n\n${projOutcome.error}` },
+        message: { role: 'assistant', content: `Project creation failed: ${projOutcome.error || 'permission denied'}` },
         toolsUsed: ['create_project'],
         toolExecutionLogs: [{ tool: 'create_project', category: 'Project', permission: 'REVERSIBLE', status: 'rejected', timestamp: new Date().toISOString() }],
         operationState: 'Failed',
         provider: 'offline',
-        providerStatus: 'Permission Denied',
+        providerStatus: 'Project Creation Failed',
         model: 'Deterministic Physics Kernel v2.4',
       };
     }
-    const parsedProj = projOutcome.parsedResult;
 
-    const rawSizingResult = runOfflineTool(
-      'calculate_required_shaft_diameter',
-      JSON.stringify({
-        torqueNm: params.torque,
+    const parsedProj = projOutcome.parsedResult;
+    const missingSizing: string[] = [];
+    if (!activeMat && !(typeof params.yieldStrengthMPa === 'number' && params.yieldStrengthMPa > 0)) missingSizing.push('catalog material or explicit yield strength');
+    if (typeof params.torque !== 'number' || !Number.isFinite(params.torque) || params.torque < 0) missingSizing.push('transmitted torque');
+    if (!hasExplicitFoS) missingSizing.push('target factor of safety');
+    if (!hasExplicitCriterion) missingSizing.push('yield criterion');
+    if ((params.force !== undefined || params.length !== undefined) &&
+        (typeof params.force !== 'number' || typeof params.length !== 'number' || params.length <= 0 || !hasExplicitLoadCase)) {
+      missingSizing.push('complete radial load, span and supported load case');
+    }
+
+    if (missingSizing.length) {
+      return {
+        message: {
+          role: 'assistant',
+          content: `### Shaft design draft created\\n\\n**Project ID:** \`${parsedProj.projectId}\`\\n\\nThe project is saved as a draft. No diameter calculation or design verification was run because these inputs are missing: ${missingSizing.join('; ')}. The project is not approved for manufacture.`,
+        },
+        toolsUsed: ['create_project'],
+        toolExecutionLogs: buildToolLogs(['create_project']),
+        operationState: 'Completed',
+        engineeringResult: { tool: 'create_project', inputs: params, outputs: parsedProj },
+        action: parsedProj.action,
+        provider: 'offline',
+        providerStatus: 'Project Created as Draft',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
+
+    const sizingArgs = {
+      torqueNm: params.torque,
+      ...(params.force !== undefined && params.length !== undefined ? {
         radialForceN: params.force,
         lengthMm: params.length,
-        yieldStrengthMPa: yieldStrength,
-        elasticModulusGPa: elasticModulus,
-        safetyFactor: requestedFoS,
-        criterion: params.criterion || 'Von Mises'
-      })
-    ).rawResult;
-    const parsedSizing = JSON.parse(rawSizingResult);
-    const dMin = parsedSizing.requiredDiameterMm || 32.0;
+        bendingLoadCase: params.bendingLoadCase,
+      } : {}),
+      yieldStrengthMPa: yieldStrength ?? params.yieldStrengthMPa,
+      ...(elasticModulus !== undefined ? { elasticModulusGPa: elasticModulus } : {}),
+      ...(hasExplicitDeflectionLimit ? { deflectionLimitRatio: params.deflectionLimitRatio } : {}),
+      safetyFactor: requestedFoS,
+      criterion: params.criterion,
+    };
+    const sizingRaw = runOfflineTool('calculate_required_shaft_diameter', JSON.stringify(sizingArgs)).rawResult;
+    const sizing = JSON.parse(sizingRaw);
+    if (typeof sizing.requiredDiameterMm !== 'number' || !Number.isFinite(sizing.requiredDiameterMm) || sizing.requiredDiameterMm <= 0) {
+      return {
+        message: { role: 'assistant', content: `Project \`${parsedProj.projectId}\` was created as a draft, but sizing did not return a valid diameter: ${sizing.error || 'no valid result'}.` },
+        toolsUsed: ['create_project', 'calculate_required_shaft_diameter'],
+        toolExecutionLogs: buildToolLogs(['create_project', 'calculate_required_shaft_diameter']),
+        operationState: 'Failed',
+        engineeringResult: { tool: 'calculate_required_shaft_diameter', inputs: sizingArgs, outputs: sizing },
+        action: parsedProj.action,
+        provider: 'offline',
+        providerStatus: 'Sizing Result Unavailable',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
 
-    const content = `### 🚀 Project Created: Solid Drive Shaft Assembly\n\n` +
-      `**Project ID:** \`${parsedProj.projectId}\`\n\n` +
-      `#### Initial Specifications:\n` +
-      `- **Applied Torque:** ${params.torque} N·m\n` +
-      `- **Rotational Speed:** ${params.rpm} RPM\n` +
-      `- **Radial Transverse Force:** ${params.force} N (Span $L = ${params.length}\\text{ mm}$)\n` +
-      `- **Material:** ${materialDisplayName} ($S_y = ${yieldStrength}\\text{ MPa}$)\n` +
-      `- **Target Factor of Safety:** ${requestedFoS.toFixed(1)}x\n` +
-      `- **Failure Criterion:** ${params.criterion || 'Von Mises'}\n\n` +
-      `#### Deterministic Physics Calculation:\n` +
-      `- **Minimum Required Diameter ($d_{\\text{min}}$):** **${dMin.toFixed(1)} mm**\n` +
-      `- **Active Baseline Diameter:** **${params.diameter} mm**\n` +
-      `- **Governing Constraint:** ${parsedSizing.governingConstraint === 'deflection_stiffness' ? 'Flexural Deflection Limit' : 'Combined Stress'}\n\n` +
-      `*Project initialized and persisted to SQLite. Workspace synchronized.*`;
-
+    const content = `### Shaft design project created\\n\\n**Project ID:** \`${parsedProj.projectId}\`\\n\\n` +
+      `- **Torque:** ${params.torque} N·m\\n` +
+      `- **Speed:** ${params.rpm ?? 'Not supplied'} RPM\\n` +
+      `- **Material:** ${materialDisplayName}\\n` +
+      `- **Target FoS:** ${requestedFoS}\\n` +
+      `- **Criterion:** ${params.criterion}\\n` +
+      `- **Calculated minimum diameter:** **${sizing.requiredDiameterMm.toFixed(2)} mm**\\n\\n` +
+      `This is a sizing result only. Full stress, deflection, fatigue, CAD and manufacturing checks remain separate. The project is not approved for manufacture.`;
     return {
-      message: {
-        role: 'assistant',
-        content
-      },
+      message: { role: 'assistant', content },
       toolsUsed: ['create_project', 'calculate_required_shaft_diameter'],
       toolExecutionLogs: buildToolLogs(['create_project', 'calculate_required_shaft_diameter']),
       operationState: 'Completed',
-      engineeringResult: {
-        tool: 'calculate_required_shaft_diameter',
-        inputs: { ...params, torqueNm: params.torque, yieldStrengthMPa: yieldStrength, safetyFactor: requestedFoS },
-        outputs: parsedSizing,
-        action: parsedProj.action
-      },
+      engineeringResult: { tool: 'calculate_required_shaft_diameter', inputs: sizingArgs, outputs: sizing, action: parsedProj.action },
       action: parsedProj.action,
       provider: 'offline',
-      providerStatus: 'Project Created & Verified',
-      model: 'Deterministic Physics Kernel v2.4'
+      providerStatus: 'Project Created and Sized',
+      model: 'Deterministic Physics Kernel v2.4',
     };
   }
 
