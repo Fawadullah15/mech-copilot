@@ -1,6 +1,6 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { resetDatabase } from '../db/client.js';
+import { getDb, resetDatabase } from '../db/client.js';
 import { createProject } from '../services/projectService.js';
 import { reportService } from '../services/reportService.ts';
 import { analysisService } from '../services/analysisService.js';
@@ -364,6 +364,7 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
         deflectionLimitRatio: 1000,
       },
     });
+    getDb().prepare('DELETE FROM design_versions WHERE projectId = ?').run(project.id);
     const report = reportService.compileProjectReport(project.id);
     assert.strictEqual(report.geometry.journalDiameterMm, null);
     assert.strictEqual(report.geometry.journalLengthMm, null);
