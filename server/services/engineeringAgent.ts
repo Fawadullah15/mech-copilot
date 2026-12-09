@@ -137,10 +137,13 @@ export class EngineeringAgent {
 
   private resolveMaterialForProject(projectParams: Record<string, any> = {}, explicitMaterialId?: string): any {
     const activeP = this.getActiveProject();
-    const matId = explicitMaterialId || activeP?.parameters?.materialId || projectParams.materialId || 'aisi-4140';
+    const matId = explicitMaterialId ?? activeP?.parameters?.materialId ?? projectParams.materialId;
+    if (typeof matId !== 'string' || matId.trim().length === 0) {
+      throw new Error('ENGINEERING_INPUT_REQUIRED: Select a material from the engineering materials catalog before running a material-dependent calculation.');
+    }
     const mat = resolveEngineeringMaterial(matId);
     if (!mat) {
-      throw new Error(`Material '${matId}' was not found in the certified materials catalog.`);
+      throw new Error(`Material '${matId}' was not found in the certified materials catalog. Select a valid catalog entry; no substitute material is applied.`);
     }
     return mat;
   }
@@ -151,16 +154,9 @@ export class EngineeringAgent {
   public executeWorkflow(userPrompt: string): LLMProviderResult {
     const query = userPrompt.toLowerCase();
     const activeProj = this.getActiveProject();
+    // Current parameters are facts already stored or explicitly supplied in context.
+    // The workflow must ask for missing values rather than seed a sample design.
     const currentParams = {
-      materialId: 'aisi-4140',
-      diameter: 45,
-      length: 320,
-      torque: 500,
-      force: 12000,
-      rpm: 1450,
-      safetyFactor: 2.0,
-      temperature: 60,
-      criterion: 'Von Mises',
       ...(activeProj?.parameters || {}),
       ...(this.context.parameters || {}),
     };
@@ -221,17 +217,20 @@ export class EngineeringAgent {
       return outcome;
     } catch (err: any) {
       const msg = err?.message || String(err);
-      finishAgentExecution(agentExecutionId, 'failed', msg);
+      const waitingForInputs = msg.startsWith('ENGINEERING_INPUT_REQUIRED:');
+      finishAgentExecution(agentExecutionId, waitingForInputs ? 'waiting_for_information' : 'failed', msg);
       return {
         message: {
           role: 'assistant',
-          content: `### 🔒 Workflow Execution Blocked\n\n${msg}`,
+          content: waitingForInputs
+            ? `### Engineering information required\n\n${msg.replace('ENGINEERING_INPUT_REQUIRED:', '').trim()}\n\nNo engineering values have been assumed. Provide the missing information before analysis.`
+            : `### Workflow Execution Blocked\n\n${msg}`,
         },
         toolsUsed,
         toolExecutionLogs: toolLogs,
-        operationState: 'Failed',
+        operationState: waitingForInputs ? 'Waiting for Information' : 'Failed',
         provider: 'offline',
-        providerStatus: 'Permission Denied',
+        providerStatus: waitingForInputs ? 'Awaiting Engineering Inputs' : 'Workflow Execution Failed',
         model: 'Deterministic Physics Kernel v2.4',
       };
     } finally {
