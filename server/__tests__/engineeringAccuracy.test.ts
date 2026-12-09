@@ -282,6 +282,10 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
 
     const report = reportService.compileProjectReport(project.id);
     assert.strictEqual(report.material.elasticModulusGPa, 205);
+    assert.strictEqual(report.material.verificationStatus, 'verified');
+    assert.ok(report.material.sourceCitation);
+    assert.ok(report.material.standard !== 'Catalog standard not recorded');
+
     assert.ok(
       Math.abs(report.calculations.maxDeflectionMm - expected.deflection.result.maxDeflectionMm) < 1e-6,
       `Report deflection ${report.calculations.maxDeflectionMm} must equal direct engine ${expected.deflection.result.maxDeflectionMm}`
