@@ -127,7 +127,7 @@ describe('Task 5: Centralized Tool Permission Gate, Approval Endpoints & Real To
   it('prevents unapproved OpenAI tool mutations, persists agent/tool execution logs with secret redaction, and executes only after HTTP approval', async () => {
     const project = createProject({
       name: 'Approval Gate OpenAI Shaft',
-      parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140' },
+      parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140', safetyFactor: 2, temperature: 20, bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises', deflectionLimitRatio: 1000 },
     });
 
     const originalFetch = global.fetch;
@@ -418,6 +418,12 @@ describe('Task 5: Centralized Tool Permission Gate, Approval Endpoints & Real To
           radialForceN: 2500,
           diameterMm: 45,
           lengthMm: 320,
+          rpm: 1450,
+          targetSafetyFactor: 2,
+          operatingTempC: 20,
+          bendingLoadCase: 'simply_supported_midspan_point',
+          criterion: 'Von Mises',
+          deflectionLimitRatio: 1000,
         },
         designB: {
           name: '60mm Shaft',
@@ -426,6 +432,12 @@ describe('Task 5: Centralized Tool Permission Gate, Approval Endpoints & Real To
           radialForceN: 2500,
           diameterMm: 60,
           lengthMm: 320,
+          rpm: 1450,
+          targetSafetyFactor: 2,
+          operatingTempC: 20,
+          bendingLoadCase: 'simply_supported_midspan_point',
+          criterion: 'Von Mises',
+          deflectionLimitRatio: 1000,
         },
       },
       { provider: 'offline', userRole: 'engineer' }
