@@ -426,6 +426,14 @@ export function processOfflineChat(
       criterion: params.criterion,
     })).rawResult;
     const parsedAnalysis = JSON.parse(rawAnalysis);
+    if (parsedAnalysis.success === false || typeof parsedAnalysis.safetyFactor !== 'number' || !Number.isFinite(parsedAnalysis.safetyFactor)) {
+      return {
+        message: { role: 'assistant', content: `Sizing completed, but full static verification failed: ${parsedAnalysis.error || 'the solver returned no valid FoS'}.` },
+        toolsUsed: ['calculate_power', 'calculate_required_shaft_diameter', 'run_full_shaft_analysis'],
+        toolExecutionLogs: buildToolLogs(['calculate_power', 'calculate_required_shaft_diameter', 'run_full_shaft_analysis']),
+        operationState: 'Failed', provider: 'offline', providerStatus: 'Static Verification Failed', model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
 
     const toolsUsed = ['calculate_power', 'calculate_required_shaft_diameter', 'run_full_shaft_analysis'];
     const toolLogs = buildToolLogs(toolsUsed);
@@ -444,7 +452,7 @@ export function processOfflineChat(
       `- **Equivalent Stress (Von Mises):** **${parsedAnalysis.equivalentStressMPa !== undefined ? parsedAnalysis.equivalentStressMPa : 'N/A'} MPa**\n` +
       `- **Achieved Safety Factor:** **${parsedAnalysis.safetyFactor !== undefined ? parsedAnalysis.safetyFactor.toFixed(2) : 'N/A'}x**\n` +
       `- **Centerline Deflection:** **${parsedAnalysis.maxDeflectionMm !== undefined ? parsedAnalysis.maxDeflectionMm.toFixed(3) : 'N/A'} mm**\n\n` +
-      `*Shaft geometry synthesized and validated. Ready to apply to CAD workstation or generate engineering drawing.*`;
+      `*Static calculation completed. CAD geometry, fatigue life, local stress concentrations, bearing selection and manufacturing validation remain separate. This result is not a manufacturing release.*`;
 
     return {
       message: {
@@ -458,7 +466,7 @@ export function processOfflineChat(
         identified: {
           torqueNm: params.torque,
           rpm: params.rpm,
-          material: 'AISI 4140 Steel',
+          material: materialDisplayName,
           yieldStrengthMPa: yieldStrength,
           lengthMm: params.length,
           radialForceN: params.force,
