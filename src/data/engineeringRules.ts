@@ -373,47 +373,47 @@ export function generateOptimizationOptions(
 export function parseEngineeringProblem(text: string): ParsedProblemRequirements {
   const lower = text.toLowerCase();
 
-  const torqueMatch = text.match(/(\\d+(?:\\.\\d+)?)\\s*(?:nm|n-m|n\\s*m|newton[- ]?meters?)/i);
+  const torqueMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:nm|n-m|n\s*m|newton[- ]?meters?)/i);
   const torque = torqueMatch ? Number(torqueMatch[1]) : undefined;
 
-  const rpmMatch = text.match(/(\\d+(?:\\.\\d+)?)\\s*(?:rpm|rev\\/min|revolutions)/i);
+  const rpmMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:rpm|rev\/min|revolutions)/i);
   const rpm = rpmMatch ? Number(rpmMatch[1]) : undefined;
 
-  const sfMatch = text.match(/(?:safety factor|fos|sf|factor of safety)(?:\\s*(?:of|is|:|=))?\\s*(\\d+(?:\\.\\d+)?)/i)
-    || text.match(/(\\d+(?:\\.\\d+)?)\\s*(?:safety factor|fos|sf)/i);
+  const sfMatch = text.match(/(?:safety factor|fos|sf|factor of safety)(?:\s*(?:of|is|:|=))?\s*(\d+(?:\.\d+)?)/i)
+    || text.match(/(\d+(?:\.\d+)?)\s*(?:safety factor|fos|sf)/i);
   const safetyFactor = sfMatch ? Number(sfMatch[1]) : undefined;
 
-  const diaMatch = text.match(/(?:diameter|diam|⌀)(?:\\s*(?:of|is|:|=))?\\s*(\\d+(?:\\.\\d+)?)\\s*(?:mm)?/i)
-    || text.match(/(\\d+(?:\\.\\d+)?)\\s*mm\\s*(?:shaft|diameter)/i);
+  const diaMatch = text.match(/(?:diameter|diam|⌀)(?:\s*(?:of|is|:|=))?\s*(\d+(?:\.\d+)?)\s*(?:mm)?/i)
+    || text.match(/(\d+(?:\.\d+)?)\s*mm\s*(?:shaft|diameter)/i);
   const diameter = diaMatch ? Number(diaMatch[1]) : undefined;
 
   // This field is the modeled bearing support span, not an inferred overall shaft length.
-  const spanMatch = text.match(/(?:bearing\\s*span|support\\s*span|span\\s*between\\s*supports)(?:\\s*(?:of|is|:|=))?\\s*(\\d+(?:\\.\\d+)?)\\s*mm/i);
+  const spanMatch = text.match(/(?:bearing\s*span|support\s*span|span\s*between\s*supports)(?:\s*(?:of|is|:|=))?\s*(\d+(?:\.\d+)?)\s*mm/i);
   const length = spanMatch ? Number(spanMatch[1]) : undefined;
 
   let force: number | undefined;
-  if (/no\\s+(?:radial|transverse|bending)\\s+(?:load|force)/i.test(lower)) {
+  if (/no\s+(?:radial|transverse|bending)\s+(?:load|force)/i.test(lower)) {
     force = 0;
   } else {
-    const forceMatch = text.match(/(?:radial\\s+load|radial\\s+force|transverse\\s+load|transverse\\s+force|force)(?:\\s*(?:of|is|:|=))?\\s*(\\d+(?:\\.\\d+)?)\\s*(kn|n)\\b/i);
+    const forceMatch = text.match(/(?:radial\s+load|radial\s+force|transverse\s+load|transverse\s+force|force)(?:\s*(?:of|is|:|=))?\s*(\d+(?:\.\d+)?)\s*(kn|n)\b/i);
     if (forceMatch) force = Number(forceMatch[1]) * (forceMatch[2].toLowerCase() === 'kn' ? 1000 : 1);
   }
 
-  const tempMatch = text.match(/(?:operating\\s*)?temperature(?:\\s*(?:of|is|:|=))?\\s*(-?\\d+(?:\\.\\d+)?)\\s*(?:°?c|celsius)/i);
+  const tempMatch = text.match(/(?:operating\s*)?temperature(?:\s*(?:of|is|:|=))?\s*(-?\d+(?:\.\d+)?)\s*(?:°?c|celsius)/i);
   const temperature = tempMatch ? Number(tempMatch[1]) : undefined;
 
-  const bendingLoadCase = /simply\\s+supported/i.test(lower) &&
-    /(mid\\s*span|midspan|central\\s+point\\s+load|center\\s+point\\s+load)/i.test(lower)
+  const bendingLoadCase = /simply\s+supported/i.test(lower) &&
+    /(mid\s*span|midspan|central\s+point\s+load|center\s+point\s+load)/i.test(lower)
     ? 'simply_supported_midspan_point' as const
     : undefined;
 
-  const criterion = /\\btresca\\b/i.test(lower)
+  const criterion = /\btresca\b/i.test(lower)
     ? 'Tresca' as const
-    : /von\\s*mises/i.test(lower)
+    : /von\s*mises/i.test(lower)
       ? 'Von Mises' as const
       : undefined;
 
-  const deflectionMatch = text.match(/(?:deflection\\s*(?:limit|ratio)(?:\\s*(?:of|is|:|=))?\\s*)?L\\s*\\/\\s*(\\d+)/i);
+  const deflectionMatch = text.match(/(?:deflection\s*(?:limit|ratio)(?:\s*(?:of|is|:|=))?\s*)?L\s*\/\s*(\d+)/i);
   const deflectionLimitRatio = deflectionMatch ? Number(deflectionMatch[1]) : undefined;
 
   let material: string | undefined;
