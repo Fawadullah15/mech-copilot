@@ -278,6 +278,8 @@ export function processOfflineChat(
   }
 
   // Parse the additional boundary conditions required by the deterministic shaft solver.
+  const yieldMatch = query.match(/(?:yield\s*strength|\bsy\b)\s*(?:of|=|:)?\s*(\d+(?:\.\d+)?)\s*mpa/i);
+  if (yieldMatch) params.yieldStrengthMPa = Number(yieldMatch[1]);
   const tempMatch = query.match(/(?:operating\s*)?temperature\s*(?:of|=|:)?\s*(-?\d+(?:\.\d+)?)\s*(?:°?c|celsius)/i);
   if (tempMatch) params.temperature = Number(tempMatch[1]);
   if (/\b4140\b/i.test(query)) params.materialId = 'aisi-4140';
