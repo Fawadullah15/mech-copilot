@@ -68,6 +68,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
     // M = F * L / 4 = 12000 * 0.32 / 4 = 960 N*m
     // sigma_b = 32 * M / (pi * d^3) = 32 * 960 / (pi * 0.045^3) = 107.31 MPa
     const res = calculateShaftBending({
+      loadCase: 'simply_supported_midspan_point',
       force: { value: 12000, unit: 'N' },
       length: { value: 320, unit: 'mm' },
       diameter: { value: 45, unit: 'mm' },
@@ -118,6 +119,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
     // delta_max = 393.216 / 1,980,684 = 0.0001985 m = 0.1985 mm
     // theta = F * L^2 / (16 * E * I) = 12000 * 0.32^2 / 660,228 = 0.00186 rad
     const res = calculateShaftDeflection({
+      loadModel: 'simply_supported_midspan_point',
       force: { value: 12000, unit: 'N' },
       length: { value: 320, unit: 'mm' },
       diameter: { value: 45, unit: 'mm' },
