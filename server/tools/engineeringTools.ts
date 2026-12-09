@@ -5581,6 +5581,10 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         : null;
       const sourceCitation = materialSnapshot.sourceCitation || materialSnapshot.source?.sourceName || '';
       const currentSourceCitation = currentMaterial?.sourceCitation || currentMaterial?.source?.sourceName || '';
+      const savedSourceUrl = materialSnapshot.source?.referenceUrl || null;
+      const currentSourceUrl = currentMaterial?.source?.referenceUrl || null;
+      const savedCondition = materialSnapshot.condition || null;
+      const currentCondition = currentMaterial?.condition || currentMaterial?.heatTreatmentConditions || null;
       const sameMaterialValue = (saved: unknown, current: unknown) =>
         typeof saved === 'number' && Number.isFinite(saved) &&
         typeof current === 'number' && Number.isFinite(current) &&
@@ -5593,6 +5597,8 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         materialSnapshot.id === currentMaterial.id &&
         inputs.materialId === materialSnapshot.id &&
         sourceCitation === currentSourceCitation &&
+        savedSourceUrl === currentSourceUrl &&
+        savedCondition === currentCondition &&
         sameMaterialValue(materialSnapshot.yieldStrength, currentMaterial.yieldStrength) &&
         sameMaterialValue(materialSnapshot.tensileStrength, currentMaterial.tensileStrength) &&
         sameMaterialValue(materialSnapshot.elasticModulus, currentMaterial.elasticModulus);
@@ -5640,7 +5646,8 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       if (inputs.bendingLoadCase !== 'simply_supported_midspan_point') missingInputs.push('supported beam/load case in saved solver inputs');
       if (inputs.criterion !== 'Von Mises' && inputs.criterion !== 'Tresca') missingInputs.push('yield criterion in saved solver inputs');
       if (solverStatus !== 'pass' && solverStatus !== 'warning' && solverStatus !== 'fail') missingInputs.push('completed deterministic solver status');
-      if (currentMaterial?.maxOperatingTempC !== undefined &&
+      if (typeof currentMaterial?.maxOperatingTempC === 'number' &&
+          Number.isFinite(currentMaterial.maxOperatingTempC) &&
           typeof operatingTempC === 'number' && operatingTempC > currentMaterial.maxOperatingTempC) {
         missingInputs.push(`operating temperature at or below catalog limit (${currentMaterial.maxOperatingTempC}°C)`);
       }
