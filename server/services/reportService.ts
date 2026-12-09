@@ -238,7 +238,7 @@ export class ReportService {
         sheetSize: 'A3 draft layout, ISO 5457 compliance not evaluated',
         scale: layout.scaleLabel,
         projection: 'First-angle preview setting, not independently checked',
-        views: ['Front Elevation', 'Top Plan', 'Section A-A', 'Isometric Reference'],
+        views: ['Front view planned', 'Top view planned', 'Section A-A planned', 'Isometric view planned'],
         dimensionCount: dimensions.length,
       },
       conclusion: {
