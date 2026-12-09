@@ -3457,6 +3457,10 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           tensileStrengthMPa: m.tensileStrength,
           elasticModulusGPa: m.elasticModulus,
           densityKgM3: m.density,
+          verificationStatus: m.verificationStatus,
+          sourceCitation: m.sourceCitation,
+          sourceName: m.source?.sourceName,
+          maxOperatingTempC: m.maxOperatingTempC,
         })),
       }, null, 2);
     }
@@ -3514,7 +3518,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           !(verifiedMaterial.sourceCitation?.trim() || verifiedMaterial.source?.sourceName?.trim())) {
         return JSON.stringify({ success: false, error: 'Material selection blocked: choose a verified catalog material with a traceable source citation.' });
       }
-      updateProject(targetId, { parameters: { materialId: verifiedMaterial.id } });
+      updateProject(targetId, { parameters: { materialId: verifiedMaterial.id } }, context?.userId);
 
       return JSON.stringify({
         success: true,
@@ -3527,9 +3531,9 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           materialId: match.id,
           materialName: verifiedMaterial.name,
           yieldStrengthMPa: verifiedMaterial.yieldStrength,
-          rationale: `Selected catalog grade ${match.name} (Sy = ${match.yieldStrength} MPa)`,
+          rationale: `Selected verified catalog grade ${verifiedMaterial.name} (Sy = ${verifiedMaterial.yieldStrength} MPa; source: ${verifiedMaterial.sourceCitation || verifiedMaterial.source?.sourceName})`,
         },
-        message: `Material set to ${match.name}.`,
+        message: `Verified material ${verifiedMaterial.name} selected for the active project.`,
       }, null, 2);
     }
 
