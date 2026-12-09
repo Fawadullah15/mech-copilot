@@ -174,7 +174,7 @@ export class AnalysisService {
           value: eqStress.toFixed(2),
           numeric: eqStress,
           unit: 'MPa',
-          verification: fos >= (Number(params.safetyFactor) || 2.0) ? 'pass' : 'fail',
+          verification: fos >= (params.safetyFactor) ? 'pass' : 'fail',
           details: { criterion: params.criterion || 'Von Mises' },
         },
         {
@@ -183,7 +183,7 @@ export class AnalysisService {
           numeric: fos,
           unit: 'x',
           verification: status,
-          details: { target: Number(params.safetyFactor) || 2.0 },
+          details: { target: params.safetyFactor },
         },
         {
           type: 'torsional_shear_stress',
