@@ -55,6 +55,7 @@ export interface TorsionResultData {
 }
 
 export interface BendingCalculationInputs {
+  loadCase?: ShaftBendingLoadCase;
   bendingMoment?: ValueWithUnit<TorqueUnit> | number; // N·m
   force?: ValueWithUnit<ForceUnit> | number; // N (if computing from central point load)
   length?: ValueWithUnit<LengthUnit> | number; // mm (if computing from central point load)
@@ -127,7 +128,7 @@ export interface DeflectionInputs {
   length: ValueWithUnit<LengthUnit> | number; // mm
   diameter: ValueWithUnit<LengthUnit> | number; // mm
   elasticModulus: ValueWithUnit<StressUnit> | number; // GPa
-  loadModel?: string;
+  loadModel?: ShaftBendingLoadCase;
   deflectionLimitRatio?: number; // Configurable ratio, default 1000 for L/1000
 }
 
