@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { getDb, runInTransaction } from '../db/client.js';
-import { getProjectById, getAllProjects, createProject } from './projectService.js';
+import { getProjectById } from './projectService.js';
 import { getVersionsByProjectId } from './versionService.js';
-import { resolveEngineeringMaterial } from './resourceService.js';
 import { resolveShaftAnalysisInputs } from './shaftAnalysisInputService.js';
 import { fileStorageService } from './fileStorageService.js';
 import { recordAuditEvent } from './auditService.js';
