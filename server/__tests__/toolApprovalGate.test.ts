@@ -218,6 +218,33 @@ describe('Task 5: Centralized Tool Permission Gate, Approval Endpoints & Real To
     }
   });
 
+  it('persists the explicit beam model and design acceptance criteria through update_project', () => {
+    const project = createProject({
+      name: 'Explicit Shaft Input Update',
+      ownerId: ownerUserId,
+      workspaceId: 'ws-default',
+      parameters: { materialId: 'aisi-4140', diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450 },
+    });
+    const pending = executeGuardedTool('update_project', {
+      projectId: project.id,
+      safetyFactor: 2,
+      temperature: 20,
+      bendingLoadCase: 'simply_supported_midspan_point',
+      criterion: 'Von Mises',
+      deflectionLimitRatio: 1000,
+    }, { provider: 'offline', projectId: project.id, userId: ownerUserId, userRole: 'owner' });
+    assert.strictEqual(pending.awaitingApproval, true);
+    const approved = approveToolExecution(pending.approvalRequestId!, {
+      userId: ownerUserId, userRole: 'owner',
+    });
+    assert.strictEqual(approved.execution.executed, true);
+    const saved = getProjectById(project.id)!.parameters;
+    assert.strictEqual(saved.bendingLoadCase, 'simply_supported_midspan_point');
+    assert.strictEqual(saved.criterion, 'Von Mises');
+    assert.strictEqual(saved.safetyFactor, 2);
+    assert.strictEqual(saved.deflectionLimitRatio, 1000);
+  });
+
   it('supports rejection workflow without mutating project state and blocks replay', async () => {
     const project = createProject({
       name: 'Rejection Workflow Shaft',
