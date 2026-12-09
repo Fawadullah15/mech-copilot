@@ -140,8 +140,7 @@ export function evaluateEngineeringWarnings(
       affectedParameter: 'Material Selection',
       currentValue: material.name,
       requiredValue: 'Alloy Steel (e.g. AISI 4140 / 4340)',
-      recommendedAction: 'Upgrade material to quenched & tempered AISI 4140 or AISI 4340 for higher fatigue endurance limit.',
-      autoFixValue: { materialId: 'aisi-4140' },
+      recommendedAction: 'Review a verified alloy steel grade against the actual load spectrum, temperature, heat treatment and fatigue data. No automatic material substitution is applied.',
     });
   }
 
@@ -153,6 +152,13 @@ export function generateOptimizationOptions(
   objective: OptimizationObjective,
   currentParams: DesignParameters
 ): OptimizationOption[] {
+  // Static preset configurations are not valid optimization results. Until a
+  // deterministic optimizer evaluates the active design and constraints, return
+  // no candidate recommendations rather than fabricated diameters/FoS/fatigue life.
+  void objective;
+  void currentParams;
+  return [];
+
   switch (objective) {
     case 'weight':
       return [
