@@ -54,8 +54,8 @@ describe('9-Point Engineering Design Verification Matrix Tests', () => {
     assert.strictEqual(report.totalChecks, 9);
     assert.strictEqual(report.failedCount, 0);
     assert.strictEqual(report.notCheckedCount, 3);
-    assert.strictEqual(report.overallStatus, 'Warning');
-    assert.ok(report.warningCount >= 1, 'Uncorrected temperature basis must remain a warning');
+    assert.strictEqual(report.overallStatus, 'Not checked');
+    assert.strictEqual(report.warningCount, 0, 'No warning is present when the explicit temperature basis is the 20°C catalog baseline');
 
     const categories = report.checks.map((c) => c.category);
     assert.ok(categories.includes('GEOMETRY'));
