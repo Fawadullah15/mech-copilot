@@ -122,6 +122,28 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     assert.strictEqual(result.targetSafetyFactor, 2);
   });
 
+  it('accepts physically valid subzero operating temperatures above absolute zero', () => {
+    const project = createProject({
+      name: 'Subzero Operating Temperature Validation',
+      parameters: {
+        materialId: 'aisi-4140',
+        diameter: 45,
+        length: 320,
+        torque: 500,
+        force: 2500,
+        rpm: 1450,
+        safetyFactor: 2,
+        temperature: -20,
+        bendingLoadCase: 'simply_supported_midspan_point',
+        criterion: 'Von Mises',
+        deflectionLimitRatio: 1000,
+      },
+    });
+    const raw = executeEngineeringTool('validate_design', JSON.stringify({ projectId: project.id }));
+    const result = JSON.parse(raw);
+    assert.strictEqual(result.success, true, result.error || 'A temperature of -20 °C is above absolute zero and should pass input validation.');
+  });
+
   it('uses elasticModulus in GPa without 1000x division in reportService and run_design_verification', () => {
     const project = createProject({
       name: 'Modulus Consistency Shaft',
