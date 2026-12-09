@@ -41,6 +41,7 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     const combined: any = declarations.get('calculate_combined_stress');
     const fos: any = declarations.get('calculate_factor_of_safety');
     const deflection: any = declarations.get('calculate_deflection');
+    const requiredDiameter: any = declarations.get('calculate_required_diameter');
     assert.ok(bending.required.includes('loadCase'));
     assert.ok(combined.required.includes('bendingLoadCase'));
     assert.ok(combined.required.includes('criterion'));
@@ -48,6 +49,11 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     assert.ok(deflection.required.includes('elasticModulusGPa'));
     assert.ok(deflection.required.includes('deflectionLimitRatio'));
     assert.ok(deflection.required.includes('loadCase'));
+    assert.ok(!requiredDiameter.required.includes('yieldStrengthMPa'));
+    assert.ok(requiredDiameter.properties.yieldStrengthMPa);
+    assert.ok(requiredDiameter.properties.elasticModulusGPa);
+    assert.ok(requiredDiameter.properties.bendingMomentNm);
+    assert.ok(requiredDiameter.properties.allowableShearStressMPa);
   });
 
   it('uses elasticModulus in GPa without 1000x division in reportService and run_design_verification', () => {
