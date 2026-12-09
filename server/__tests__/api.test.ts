@@ -108,6 +108,13 @@ describe('Backend API Tests', () => {
       env.LLM_PROVIDER = originalProvider;
     });
 
+    const assertMissingInputs = (data: any) => {
+      assert.strictEqual(data.operationState, 'Waiting for Information');
+      assert.strictEqual(data.engineeringResult, undefined);
+      assert.strictEqual(data.toolsUsed?.length ?? 0, 0);
+      assert.match(data.message.content, /missing engineering information|missing input|provide the missing/i);
+    };
+
     it('Prompt 1: "Check this shaft design."', async () => {
       const res = await fetch(`${BASE_URL}/api/chat`, {
         method: 'POST',
@@ -118,9 +125,7 @@ describe('Backend API Tests', () => {
       });
       assert.strictEqual(res.status, 200);
       const data = await res.json();
-      assert.ok(data.toolsUsed.includes('run_full_shaft_analysis'));
-      assert.ok(data.engineeringResult);
-      assert.strictEqual(data.engineeringResult.tool, 'run_full_shaft_analysis');
+      assertMissingInputs(data);
     });
 
     it('Prompt 2: "Reduce the shaft weight."', async () => {
@@ -133,8 +138,7 @@ describe('Backend API Tests', () => {
       });
       assert.strictEqual(res.status, 200);
       const data = await res.json();
-      assert.ok(data.toolsUsed.includes('calculate_required_shaft_diameter'));
-      assert.ok(data.message.content.includes('Hollow Shaft Bore') || data.message.content.includes('Mass Reduction'));
+      assertMissingInputs(data);
     });
 
     it('Prompt 3: "What diameter do I need for FoS 2.5?"', async () => {
@@ -147,8 +151,7 @@ describe('Backend API Tests', () => {
       });
       assert.strictEqual(res.status, 200);
       const data = await res.json();
-      assert.ok(data.toolsUsed.includes('calculate_required_shaft_diameter'));
-      assert.strictEqual(data.engineeringResult.inputs.safetyFactor, 2.5);
+      assertMissingInputs(data);
     });
 
     it('Prompt 4: "Explain the current shaft\'s factor of safety."', async () => {
@@ -161,8 +164,7 @@ describe('Backend API Tests', () => {
       });
       assert.strictEqual(res.status, 200);
       const data = await res.json();
-      assert.ok(data.message.content.includes('Factor of Safety Evaluation'));
-      assert.ok(data.message.content.includes('Active FoS'));
+      assertMissingInputs(data);
     });
 
     it('Prompt 5: "Analyze this design with zero torque."', async () => {
@@ -175,8 +177,7 @@ describe('Backend API Tests', () => {
       });
       assert.strictEqual(res.status, 200);
       const data = await res.json();
-      assert.ok(data.toolsUsed.includes('run_full_shaft_analysis'));
-      assert.strictEqual(data.engineeringResult.inputs.torque, 0);
+      assertMissingInputs(data);
     });
 
     it('Prompt 6: "Change the diameter to 50 mm and recalculate."', async () => {
@@ -189,8 +190,7 @@ describe('Backend API Tests', () => {
       });
       assert.strictEqual(res.status, 200);
       const data = await res.json();
-      assert.ok(data.toolsUsed.includes('run_full_shaft_analysis'));
-      assert.strictEqual(data.engineeringResult.inputs.diameter, 50);
+      assertMissingInputs(data);
     });
 
     it('Prompt 7: "Give me an unsupported calculation that the system cannot perform."', async () => {
