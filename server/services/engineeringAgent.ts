@@ -500,18 +500,21 @@ export class EngineeringAgent {
       (query.includes('unknown material') || query.includes('unsupported material'))
     ) {
       callTool('search_materials', { query: 'vibranium' });
+      const verifiedCatalogMaterials = materials
+        .filter((item) => item.verificationStatus === 'verified')
+        .slice(0, 8);
+      const catalogSummary = verifiedCatalogMaterials.length > 0
+        ? verifiedCatalogMaterials.map((item) =>
+            `- **${item.name}** (Sy: ${item.yieldStrength} MPa; Su: ${item.tensileStrength} MPa; E: ${item.elasticModulus} GPa)`
+          ).join('\\n')
+        : 'No material records are currently marked verified. Ask an administrator to review catalog sources before using material properties.';
       return {
         message: {
           role: 'assistant',
           content: `### ❌ Material Not Found in Engineering Materials Catalog\n\n` +
             `The requested material could not be resolved in the engineering materials catalog.\n\n` +
-            `#### 📚 Available Catalog Materials:\n` +
-            `- **AISI 4140 Alloy Steel** ($S_y = 655\\text{ MPa}, S_{ut} = 1020\\text{ MPa}, E = 205\\text{ GPa}$)\n` +
-            `- **AISI 1045 Carbon Steel** ($S_y = 530\\text{ MPa}, S_{ut} = 625\\text{ MPa}, E = 205\\text{ GPa}$)\n` +
-            `- **Aluminum 6061-T6** ($S_y = 276\\text{ MPa}, S_{ut} = 310\\text{ MPa}, E = 68.9\\text{ GPa}$)\n` +
-            `- **Stainless Steel 304** ($S_y = 215\\text{ MPa}, S_{ut} = 505\\text{ MPa}, E = 193\\text{ GPa}$)\n` +
-            `- **Titanium Ti-6Al-4V** ($S_y = 880\\text{ MPa}, S_{ut} = 950\\text{ MPa}, E = 113.8\\text{ GPa}$)\n\n` +
-            `*Action Required:* Please select a verified standard material from the catalog above.`,
+            `#### Available verified catalog records:\\n${catalogSummary}\\n\\n` +
+            `*Action Required:* Select a verified catalog material. Confirm the required grade, heat treatment and condition before using its properties.`,
         },
         toolsUsed,
         toolExecutionLogs: toolLogs,
