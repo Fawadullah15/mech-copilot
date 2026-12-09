@@ -83,6 +83,9 @@ export function computeAnalysis(params: DesignParameters): AnalysisResult {
   if (invalidInput) {
     return emptyResult(`Needs input: provide a valid ${invalidInput[0]} before running shaft analysis.`);
   }
+  if (params.torque === 0 && params.force === 0) {
+    return emptyResult('Needs input: specify at least one nonzero applied load, torque or radial force.');
+  }
 
   // Do not infer a bearing/support arrangement from force and span.
   if (params.force > 0 && !params.bendingLoadCase) {
