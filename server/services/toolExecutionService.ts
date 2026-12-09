@@ -279,7 +279,7 @@ export function executeGuardedTool(
     parsedArgs = rawArgs || {};
   }
 
-  const targetProjectId = parsedArgs.projectId || ctx.projectId;
+  const targetProjectId = parsedArgs.projectId || ctx.projectId || ctx.parameters?.id || ctx.parameters?.projectId;
   const agentExecutionId = ctx.agentExecutionId || startAgentExecution({
     conversationId: ctx.conversationId,
     projectId: targetProjectId,
@@ -581,7 +581,7 @@ export function executeGuardedTool(
 
   // 3. Authorized Deterministic Execution
   const rawResult = executeEngineeringTool(toolName, JSON.stringify(parsedArgs), {
-    projectId: targetProjectId,
+    projectId: targetProjectId || ctx.parameters?.id || ctx.parameters?.projectId,
     conversationId: ctx.conversationId,
     userId: effectiveUserId,
     workspaceId: ctx.workspaceId,
