@@ -117,26 +117,32 @@ export function calculateShaftDeflection(
   const maxDeflectionMm = maxDeflectionM * 1000;
   const lengthMm = lengthM * 1000;
 
-  // Configurable deflection screening criterion (default L/1000, configurable to L/1500, L/2000, etc.)
-  const limitRatio = (inputs.deflectionLimitRatio && inputs.deflectionLimitRatio > 0)
-    ? inputs.deflectionLimitRatio
-    : 1000;
-  const allowableDeflectionMm = lengthMm / limitRatio;
-  const deflectionCriterionDescription = `Selected design screening heuristic: L/${limitRatio} (${allowableDeflectionMm.toFixed(3)} mm); this is an application-specific engineering heuristic rather than a universal statutory requirement.`;
+  // A deflection result can be calculated without an acceptance limit, but it
+  // must not be marked compliant until the user supplies that limit.
+  const limitRatio = inputs.deflectionLimitRatio;
+  const allowableDeflectionMm = typeof limitRatio === 'number' && Number.isFinite(limitRatio) && limitRatio > 0
+    ? lengthMm / limitRatio
+    : undefined;
+  const deflectionCriterionDescription = allowableDeflectionMm !== undefined
+    ? `Selected design screening heuristic: L/${limitRatio} (${allowableDeflectionMm.toFixed(3)} mm); application-specific, not a universal statutory requirement.`
+    : undefined;
 
-  let status: CalculationStatus = 'pass';
-  if (maxDeflectionMm > allowableDeflectionMm * 1.5 || maxDeflectionMm > 0.5) {
+  let status: CalculationStatus = 'warning';
+  if (allowableDeflectionMm === undefined) {
+    warnings.push('Deflection was calculated, but no acceptance limit was supplied. Compliance was not evaluated.');
+  } else if (maxDeflectionMm > allowableDeflectionMm * 1.5 || maxDeflectionMm > 0.5) {
     status = 'fail';
-    warnings.push(`Deflection (${maxDeflectionMm.toFixed(4)} mm) exceeds maximum allowable limit (${allowableDeflectionMm.toFixed(4)} mm per L/${limitRatio} criterion).`);
+    warnings.push(`Deflection (${maxDeflectionMm.toFixed(4)} mm) exceeds the specified allowable limit (${allowableDeflectionMm.toFixed(4)} mm per L/${limitRatio} criterion).`);
   } else if (maxDeflectionMm > allowableDeflectionMm || maxDeflectionMm > 0.2) {
     status = 'warning';
-    warnings.push(`Deflection (${maxDeflectionMm.toFixed(4)} mm) is approaching allowable limit for precision components (${allowableDeflectionMm.toFixed(4)} mm per L/${limitRatio} criterion).`);
+    warnings.push(`Deflection (${maxDeflectionMm.toFixed(4)} mm) is above or near the specified limit (${allowableDeflectionMm.toFixed(4)} mm per L/${limitRatio} criterion).`);
+  } else {
+    status = 'pass';
   }
 
-  const updatedAssumptions = [
-    ...DEFLECTION_ASSUMPTIONS,
-    `Selected deflection limit criterion: L/${limitRatio} (${allowableDeflectionMm.toFixed(3)} mm) — configurable engineering screening heuristic, not a universal statutory code.`
-  ];
+  const updatedAssumptions = allowableDeflectionMm !== undefined
+    ? [...DEFLECTION_ASSUMPTIONS, `Selected deflection limit criterion: L/${limitRatio} (${allowableDeflectionMm.toFixed(3)} mm) — application-specific screening heuristic, not a universal statutory code.`]
+    : DEFLECTION_ASSUMPTIONS;
 
   return {
     calculationType: 'deflection',
