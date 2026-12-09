@@ -12,13 +12,21 @@ export function runDesignVerification(
   const now = new Date().toISOString();
   const geom = computeShaftGeometryModel(params);
 
-  // 1. GEOMETRY: Geometric Validity Check
-  const slenderness = geom.totalLength / geom.mainDia;
+  // 1. GEOMETRY: Validate the values actually supplied by the project.
+  // The geometry generator has visual defaults; they must never make missing
+  // project dimensions appear to be valid engineering inputs.
+  const hasLength = typeof params.length === 'number' && Number.isFinite(params.length) && params.length > 0;
+  const hasDiameter = typeof params.diameter === 'number' && Number.isFinite(params.diameter) && params.diameter > 0;
+  const hasGeometryInputs = hasLength && hasDiameter;
+  const slenderness = hasGeometryInputs ? params.length / params.diameter : Number.NaN;
   let geomStatus: 'Passed' | 'Warning' | 'Failed' = 'Passed';
-  let geomMsg = `Geometric envelope is valid. Total length = ${geom.totalLength} mm, main Ø = ${geom.mainDia} mm (L/D = ${slenderness.toFixed(1)}).`;
-  if (geom.totalLength <= 0 || geom.mainDia <= 0) {
+  let geomMsg = `Recorded geometry is valid. Total length = ${params.length} mm, main Ø = ${params.diameter} mm (L/D = ${slenderness.toFixed(1)}).`;
+  if (!hasGeometryInputs) {
     geomStatus = 'Failed';
-    geomMsg = 'Non-physical geometry: Diameter and length must be strictly positive.';
+    geomMsg = 'Geometry cannot be verified: explicit finite positive shaft diameter and length are required. Visual geometry defaults are not accepted as project inputs.';
+  } else if (Math.abs(geom.totalLength - params.length) > 1e-9 || Math.abs(geom.mainDia - params.diameter) > 1e-9) {
+    geomStatus = 'Failed';
+    geomMsg = 'The CAD geometry generator would clamp the supplied dimensions. The generated model would not match the recorded shaft dimensions.';
   } else if (slenderness > 40) {
     geomStatus = 'Warning';
     geomMsg = `High slenderness ratio (L/D = ${slenderness.toFixed(1)} > 40). Shaft stiffness and critical-speed analysis are required; whirling vibration is not calculated here.`;
@@ -32,36 +40,25 @@ export function runDesignVerification(
     category: 'GEOMETRY',
     title: 'Geometry Envelope Validity',
     status: geomStatus,
-    evaluatedValue: `L=${geom.totalLength}mm, Ø=${geom.mainDia}mm (L/D=${slenderness.toFixed(1)})`,
+    evaluatedValue: hasGeometryInputs ? `L=${params.length}mm, Ø=${params.diameter}mm (L/D=${slenderness.toFixed(1)})` : 'Diameter or length missing/invalid',
     requiredValue: 'Ø > 0, L > 0, 1.5 ≤ L/D ≤ 40',
     message: geomMsg,
     standardReference: 'DIN 743-1 / Shigley §7-1',
     timestamp: now,
   });
 
-  // 2. DIMENSIONS: Dimensional Consistency Check
-  const reconstructedLen = geom.mainLength + 2 * geom.journalLength;
-  const isLenConsistent = Math.abs(reconstructedLen - geom.totalLength) < 0.05;
-  const isKeywayFits = geom.keywayLength < geom.mainLength;
-  let dimStatus: 'Passed' | 'Warning' | 'Failed' = 'Passed';
-  let dimMsg = 'Dimensional chain is fully balanced: Σ(Segment lengths) = Overall length; Keyway fits within main span.';
-  if (!isLenConsistent) {
-    dimStatus = 'Failed';
-    dimMsg = `Dimensional closure error: Sum of journals (${geom.journalLength * 2}mm) + main (${geom.mainLength}mm) != total (${geom.totalLength}mm).`;
-  } else if (!isKeywayFits) {
-    dimStatus = 'Failed';
-    dimMsg = `Keyway interference: Keyway length (${geom.keywayLength}mm) exceeds available main span (${geom.mainLength}mm).`;
-  }
-
+  // 2. DIMENSIONS: no CAD artifact, revision, or measured dimensional evidence
+  // is passed to this function. A generated parameter layout is not an independent
+  // dimensional inspection, so this check must remain unevaluated.
   checks.push({
     id: 'chk-dimensions',
     category: 'DIMENSIONS',
-    title: 'Dimensional Chain Closure',
-    status: dimStatus,
-    evaluatedValue: `Closure Δ=${Math.abs(reconstructedLen - geom.totalLength).toFixed(3)}mm, Keyway=${geom.keywayLength}mm`,
-    requiredValue: 'Δ = 0.000 mm, Keyway ≤ Main Span',
-    message: dimMsg,
-    standardReference: 'ISO 2768-1 / ISO 14405-1',
+    title: 'CAD Model Dimensional Conformance',
+    status: 'Not checked',
+    evaluatedValue: 'No CAD model revision or measured feature evidence supplied',
+    requiredValue: 'Released CAD model dimensions checked against the approved source specification',
+    message: 'Dimensional conformance was not evaluated. The generated shaft proportions are design inputs, not independent evidence that a CAD artifact matches an approved drawing.',
+    standardReference: 'Project drawing and CAD revision control',
     timestamp: now,
   });
 
@@ -98,21 +95,33 @@ export function runDesignVerification(
   // 4. MATERIAL: Material Specification & Mechanical Properties
   let matStatus: 'Passed' | 'Warning' | 'Failed' = 'Passed';
   let matMsg = `Catalog material '${material?.name || 'Unknown'}' properties are available.`;
+  const hasTraceableMaterial = !!material &&
+    material.verificationStatus === 'verified' &&
+    !!(material.sourceCitation?.trim() || material.source?.sourceName?.trim());
+  const hasValidMaterialProperties = !!material &&
+    Number.isFinite(material.yieldStrength) && material.yieldStrength > 0 &&
+    Number.isFinite(material.tensileStrength) && material.tensileStrength > 0 &&
+    Number.isFinite(material.elasticModulus) && material.elasticModulus > 0;
   if (!material) {
     matStatus = 'Failed';
     matMsg = 'No catalog material is assigned to the shaft.';
-  } else if (
-    !Number.isFinite(material.yieldStrength) || material.yieldStrength <= 0 ||
-    !Number.isFinite(material.tensileStrength) || material.tensileStrength <= 0 ||
-    !Number.isFinite(material.elasticModulus) || material.elasticModulus <= 0
-  ) {
+  } else if (!hasTraceableMaterial) {
+    matStatus = 'Failed';
+    matMsg = 'Material properties are not verified with a traceable source citation. Unverified material data cannot support a passing engineering verification.';
+  } else if (!hasValidMaterialProperties) {
     matStatus = 'Failed';
     matMsg = `Material ${material.name} is missing valid yield strength, tensile strength, or elastic modulus data.`;
+  } else if (typeof material.maxOperatingTempC === 'number' && Number.isFinite(params.temperature) && params.temperature > material.maxOperatingTempC) {
+    matStatus = 'Failed';
+    matMsg = `Operating temperature ${params.temperature}°C exceeds the catalog maximum of ${material.maxOperatingTempC}°C for ${material.name}.`;
   } else if (!Number.isFinite(material.density) || material.density <= 0) {
     matStatus = 'Warning';
     matMsg = 'Material density is not recorded; mass estimates are unavailable.';
+  } else if (typeof params.temperature === 'number' && Number.isFinite(params.temperature) && Math.abs(params.temperature - 20) > 1e-6) {
+    matStatus = 'Warning';
+    matMsg = `Material properties are catalogued at the 20°C baseline; temperature corrections for ${params.temperature}°C have not been evaluated.`;
   } else {
-    matMsg = `Catalog properties: Sy = ${material.yieldStrength} MPa, Su = ${material.tensileStrength} MPa, E = ${material.elasticModulus} GPa.`;
+    matMsg = `Verified catalog properties: Sy = ${material.yieldStrength} MPa, Su = ${material.tensileStrength} MPa, E = ${material.elasticModulus} GPa.`;
   }
 
   checks.push({
@@ -133,10 +142,14 @@ export function runDesignVerification(
   let evaluatedStressStr = 'Uncomputed';
 
   if (analysis) {
-    if (typeof analysis.vonMisesStress === 'number' && !isNaN(analysis.vonMisesStress)) {
-      calcStatus = 'Passed';
-      evaluatedStressStr = `σ_vM = ${analysis.vonMisesStress.toFixed(1)} MPa`;
-      calcMsg = `Physics solver completed successfully. Peak Von Mises stress = ${analysis.vonMisesStress.toFixed(1)} MPa.`;
+    if (typeof analysis.vonMisesStress === 'number' && Number.isFinite(analysis.vonMisesStress) && analysis.vonMisesStress >= 0) {
+      calcStatus = analysis.status === 'fail' ? 'Failed' : analysis.status === 'warning' ? 'Warning' : 'Passed';
+      evaluatedStressStr = `σ_eq = ${analysis.vonMisesStress.toFixed(1)} MPa`;
+      calcMsg = analysis.status === 'warning'
+        ? `Solver completed with a warning. Equivalent stress = ${analysis.vonMisesStress.toFixed(1)} MPa. Review the analysis caveats before relying on this value.`
+        : analysis.status === 'fail'
+          ? `Solver completed and reported a structural failure. Equivalent stress = ${analysis.vonMisesStress.toFixed(1)} MPa.`
+          : `Physics solver completed successfully. Equivalent stress = ${analysis.vonMisesStress.toFixed(1)} MPa.`;
     } else {
       calcStatus = 'Failed';
       calcMsg = 'Solver output contains invalid or NaN numerical stress values.';
@@ -168,7 +181,13 @@ export function runDesignVerification(
     typeof targetFos === 'number' && Number.isFinite(targetFos) && targetFos > 0
   ) {
     evaluatedFosStr = `FoS = ${fosVal.toFixed(2)}`;
-    if (fosVal >= targetFos) {
+    if (analysis?.status === 'fail') {
+      fosStatus = 'Failed';
+      fosMsg = `The analysis reports failure; the displayed FoS (${fosVal.toFixed(2)}) must not be treated as an accepted result.`;
+    } else if (analysis?.status === 'warning') {
+      fosStatus = 'Warning';
+      fosMsg = `Displayed FoS = ${fosVal.toFixed(2)} against target ${targetFos.toFixed(2)}, but the analysis has unresolved warnings. This is not a verified pass.`;
+    } else if (fosVal >= targetFos) {
       fosStatus = 'Passed';
       fosMsg = `Calculated FoS (${fosVal.toFixed(2)}) meets the explicitly specified target (${targetFos.toFixed(2)}).`;
     } else if (fosVal >= 1.0) {
@@ -252,6 +271,9 @@ export function runDesignVerification(
     if (deflVal > maxAllowableDeflection) {
       warnStatus = 'Warning';
       warnMsg = `Shaft deflection (${deflVal.toFixed(3)} mm) exceeds the explicitly specified limit (${maxAllowableDeflection.toFixed(3)} mm).`;
+    } else if (typeof params.temperature === 'number' && Number.isFinite(params.temperature) && Math.abs(params.temperature - 20) > 1e-6) {
+      warnStatus = 'Warning';
+      warnMsg = `Calculated deflection (${deflVal.toFixed(3)} mm) is below the geometric limit (${maxAllowableDeflection.toFixed(3)} mm), but temperature-dependent elastic modulus correction at ${params.temperature}°C was not evaluated.`;
     } else {
       warnStatus = 'Passed';
       warnMsg = `Shaft deflection (${deflVal.toFixed(3)} mm) is within the explicitly specified limit (${maxAllowableDeflection.toFixed(3)} mm).`;
