@@ -40,6 +40,9 @@ export function resolveShaftAnalysisInputs(parameters: Record<string, any> = {})
   const radialForceN = requireNumber('force', 'transverse radial force (N)', 'nonnegative');
   const rpm = requireNumber('rpm', 'rotational speed (RPM)', 'positive');
   const targetSafetyFactor = requireNumber('safetyFactor', 'target factor of safety', 'positive');
+  if (targetSafetyFactor !== undefined && targetSafetyFactor < 1) {
+    issues.push('target factor of safety of at least 1.0');
+  }
   const operatingTempC = requireNumber('temperature', 'operating temperature (°C)', 'temperature');
   const deflectionLimitRatio = requireNumber('deflectionLimitRatio', 'deflection limit ratio', 'positive');
   if (torqueNm === 0 && radialForceN === 0) {
