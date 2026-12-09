@@ -7,7 +7,7 @@ import { fileStorageService } from './fileStorageService.js';
 import { recordAuditEvent } from './auditService.js';
 import { checkProjectPermission, type AuthUser } from './authService.js';
 import { calculateFullShaftAnalysis } from '../../src/engineering/index.ts';
-import type { AnalysisResult } from '../../src/types/index.ts';
+import type { AnalysisResult, DesignParameters } from '../../src/types/index.ts';
 import type { CompositeShaftAnalysisResult } from '../../src/engineering/types/engineering.ts';
 
 /**
@@ -122,11 +122,24 @@ export class ReportService {
 
     // Reports use the same strict input contract as the primary shaft solver.
     const { inputs: analysisInputs, material: mat } = resolveShaftAnalysisInputs(params);
+    const designParams: DesignParameters = {
+      materialId: mat.id,
+      diameter: analysisInputs.diameterMm,
+      length: analysisInputs.lengthMm,
+      torque: analysisInputs.torqueNm,
+      force: analysisInputs.radialForceN,
+      rpm: analysisInputs.rpm,
+      safetyFactor: analysisInputs.targetSafetyFactor,
+      temperature: analysisInputs.operatingTempC,
+      bendingLoadCase: analysisInputs.bendingLoadCase,
+      criterion: analysisInputs.criterion,
+      deflectionLimitRatio: analysisInputs.deflectionLimitRatio,
+    };
 
-    // 2. Resolve geometry & drawing layout
-    const geom = computeShaftGeometryModel(params as any);
-    const layout = computeDrawingLayout(params as any, 'A3', 'landscape', 'first-angle');
-    const dimensions = generateDrawingDimensions(layout, params as any);
+    // 2. Resolve geometry & drawing layout from the same validated inputs as the solver.
+    const geom = computeShaftGeometryModel(designParams);
+    const layout = computeDrawingLayout(designParams, 'A3', 'landscape', 'first-angle');
+    const dimensions = generateDrawingDimensions(layout, designParams);
 
     // 3. Run deterministic calculations (elasticModulus is already in GPa)
     const analysis = calculateFullShaftAnalysis(analysisInputs);
@@ -135,10 +148,10 @@ export class ReportService {
     const verificationAnalysis = toVerificationAnalysisResult(
       analysis,
       mat.yieldStrength,
-      params.diameter,
-      params.safetyFactor
+      designParams.diameter,
+      designParams.safetyFactor
     );
-    const verificationReport = runDesignVerification(params as any, mat, verificationAnalysis);
+    const verificationReport = runDesignVerification(designParams, mat, verificationAnalysis);
 
     // 5. Revision & history
     const versions = getVersionsByProjectId(targetProjId);
@@ -155,11 +168,11 @@ export class ReportService {
       date: dateStr,
       preparedBy: 'Mechanical Copilot Autonomous Engineering Agent',
       executiveSummary: {
-        objective: `Design and verify high-integrity transmission shaft delivering ${params.torque} N*m at ${params.rpm} RPM under transverse load.`,
-        operatingConditions: `Continuous operation at ${params.rpm} RPM with ${params.torque} N*m torque and ${params.force} N transverse radial load.`,
+        objective: `Design and verify high-integrity transmission shaft delivering ${designParams.torque} N*m at ${designParams.rpm} RPM under transverse load.`,
+        operatingConditions: `Continuous operation at ${designParams.rpm} RPM with ${designParams.torque} N*m torque and ${designParams.force} N transverse radial load.`,
         materialSummary: `${mat.name} (${(mat as any).standard || mat.designation || 'ISO 683-1'}) with Sy = ${mat.yieldStrength} MPa, Su = ${mat.tensileStrength} MPa`,
         mainDimensions: `Total Length L = ${geom.totalLength} mm, Main Journal Dia = ${geom.mainDia} mm, Bearings Dia = ${geom.journalDia} mm`,
-        outcome: `Von Mises stress of ${analysis.combinedStress.result.equivalentStressMPa.toFixed(1)} MPa yields FoS of ${analysis.safetyFactor.result.factorOfSafety.toFixed(2)}x (Target: ${params.safetyFactor.toFixed(1)}x). Status: ${analysis.overallStatus.toUpperCase()}.`,
+        outcome: `Von Mises stress of ${analysis.combinedStress.result.equivalentStressMPa.toFixed(1)} MPa yields FoS of ${analysis.safetyFactor.result.factorOfSafety.toFixed(2)}x (Target: ${designParams.safetyFactor.toFixed(1)}x). Status: ${analysis.overallStatus.toUpperCase()}.`,
         warnings: [
           ...(analysis.overallStatus === 'fail' ? ['Static stress or deflection checks did not meet the stated design criteria.'] : []),
           'Fatigue life was not evaluated by this static shaft analysis.',
@@ -167,11 +180,11 @@ export class ReportService {
         ],
       },
       designRequirements: {
-        torqueNm: params.torque,
-        rpm: params.rpm,
-        radialForceN: params.force,
-        targetSafetyFactor: params.safetyFactor,
-        operatingTemperatureC: params.temperature,
+        torqueNm: designParams.torque,
+        rpm: designParams.rpm,
+        radialForceN: designParams.force,
+        targetSafetyFactor: designParams.safetyFactor,
+        operatingTemperatureC: designParams.temperature,
         serviceConditions: 'Industrial Mechanical Transmission (VDI 2221)',
       },
       material: {
@@ -225,7 +238,7 @@ export class ReportService {
         dimensionCount: dimensions.length,
       },
       conclusion: {
-        summary: `Static shaft checks were evaluated using the stated inputs. Factor of safety (${analysis.safetyFactor.result.factorOfSafety.toFixed(2)}x) was compared with the specified target (${params.safetyFactor.toFixed(1)}x). Fatigue life was not evaluated.`,
+        summary: `Static shaft checks were evaluated using the stated inputs. Factor of safety (${analysis.safetyFactor.result.factorOfSafety.toFixed(2)}x) was compared with the specified target (${designParams.safetyFactor.toFixed(1)}x). Fatigue life was not evaluated.`,
         limitations: [
           'Calculations assume linear elastic material behavior and uniform torsional shear distribution.',
           'Fatigue life, shock loading and dynamic thermal effects were not evaluated in this static analysis.',
