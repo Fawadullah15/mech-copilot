@@ -41,11 +41,6 @@ export interface RequiredDiameterToolInput {
   yieldStrength?: number;
   yieldStrengthUnit?: StressUnit;
   safetyFactor: number;
-  bendingMomentNm?: number;
-  force?: number;
-  length?: number;
-  bendingLoadCase?: ShaftBendingLoadCase;
-  criterion: YieldCriterion;
 }
 
 export interface BendingStressToolInput {
