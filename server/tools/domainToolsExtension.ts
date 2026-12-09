@@ -965,10 +965,10 @@ export function executeDomainExtensionTool(name: string, args: any, context?: an
       shaftKeywayDepth: rec.dimensions.t1,
       hubKeywayDepth: rec.dimensions.t2,
       torque,
-      keyMaterial: mat,
-      shaftMaterial: mat,
-      hubMaterial: mat,
-      safetyFactor: Number(input.safetyFactor || project?.parameters?.safetyFactor || 1.5),
+      keyMaterial: mat!,
+      shaftMaterial: mat!,
+      hubMaterial: mat!,
+      safetyFactor,
     });
     return { success: true, standard: 'DIN 6885-1', recommendedKey: rec.dimensions, result };
   }
