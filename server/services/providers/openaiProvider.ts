@@ -96,6 +96,9 @@ export async function processOpenAIChat(
   if (!env.OPENAI_API_KEY) {
     throw new Error('OPENAI_API_KEY is not configured in server environment.');
   }
+  if (!execCtx?.userId) {
+    throw new Error('An authenticated user session is required before OpenAI can execute engineering tools.');
+  }
 
   const openai = new OpenAI({ apiKey: env.OPENAI_API_KEY });
   const model = env.OPENAI_MODEL;
