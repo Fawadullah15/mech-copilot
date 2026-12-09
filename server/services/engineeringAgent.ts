@@ -2075,15 +2075,26 @@ export class EngineeringAgent {
       query.includes('run analysis') ||
       query.includes('perform analysis')
     ) {
-      const d = currentParams.diameter;
-      const L = currentParams.length;
-      const T = currentParams.torque;
-      const F = currentParams.force;
-      const rpm = currentParams.rpm;
-      const activeMat = this.resolveMaterialForProject(currentParams);
+      const activeP = this.getActiveProject();
+      if (!activeP) {
+        return {
+          message: { role: 'assistant', content: 'Select an active saved shaft project before running structural analysis. No project will be inferred or created.' },
+          toolsUsed: [], toolExecutionLogs: [], operationState: 'Waiting for Information',
+          provider: 'offline', providerStatus: 'Active Project Required', model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+      const projId = activeP.id;
+      const analysisParams = activeP.parameters;
+      const d = analysisParams.diameter;
+      const L = analysisParams.length;
+      const T = analysisParams.torque;
+      const F = analysisParams.force;
+      const rpm = analysisParams.rpm;
+      const activeMat = this.resolveMaterialForProject(analysisParams);
       const Sy = activeMat.yieldStrength;
 
       const analysisRes = callTool('run_complete_shaft_analysis', {
+        projectId: projId,
         diameterMm: d,
         lengthMm: L,
         torqueNm: T,
