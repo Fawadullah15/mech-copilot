@@ -217,7 +217,7 @@ describe('Prompt 08 Autonomous Engineering Workflow Acceptance Suite (Tests A-G)
       const proj = createProject({
         name: 'Pre-Failure Safe Shaft',
         description: 'Project verifying state preservation under forced pipeline failure',
-        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140' },
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140', temperature: 20, bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises', deflectionLimitRatio: 1000 },
       });
 
       const prompt = 'Force a report generation failure to verify pipeline recovery.';
@@ -247,14 +247,21 @@ describe('Prompt 08 Autonomous Engineering Workflow Acceptance Suite (Tests A-G)
       const proj = createProject({
         name: 'State Machine Test Shaft',
         description: 'Workflow execution test project',
-        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140' },
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140', temperature: 20, bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises', deflectionLimitRatio: 1000 },
       });
 
       const agent = getEngineeringAgent({ projectId: proj.id });
       const wf = workflowOrchestrator.planShaftDesignWorkflow(proj.id, 'Design a shaft', {
         torqueNm: 500,
         rpm: 1450,
+        materialId: 'aisi-4140',
         safetyFactor: 2.0,
+        radialLoadN: 2500,
+        lengthMm: 320,
+        operatingTempC: 20,
+        bendingLoadCase: 'simply_supported_midspan_point',
+        criterion: 'Von Mises',
+        deflectionLimitRatio: 1000,
       });
 
       assert.strictEqual(wf.state, 'Created');
@@ -275,13 +282,21 @@ describe('Prompt 08 Autonomous Engineering Workflow Acceptance Suite (Tests A-G)
       const proj = createProject({
         name: 'Resumption Test Shaft',
         description: 'Workflow resumption test project',
-        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140' },
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140', temperature: 20, bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises', deflectionLimitRatio: 1000 },
       });
 
       const agent = getEngineeringAgent({ projectId: proj.id });
       const wf = workflowOrchestrator.planShaftDesignWorkflow(proj.id, 'Design shaft for 500 Nm', {
         torqueNm: 500,
         rpm: 1450,
+        materialId: 'aisi-4140',
+        safetyFactor: 2.0,
+        radialLoadN: 2500,
+        lengthMm: 320,
+        operatingTempC: 20,
+        bendingLoadCase: 'simply_supported_midspan_point',
+        criterion: 'Von Mises',
+        deflectionLimitRatio: 1000,
       });
 
       // Simulate interruption by marking a step failed
