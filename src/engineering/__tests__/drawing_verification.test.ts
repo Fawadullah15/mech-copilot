@@ -30,6 +30,7 @@ describe('9-Point Engineering Design Verification Matrix Tests', () => {
     safetyFactor: 2.0,
     temperature: 20,
     bendingLoadCase: 'simply_supported_midspan_point',
+    criterion: 'Von Mises',
     deflectionLimitRatio: 1000,
   };
 
