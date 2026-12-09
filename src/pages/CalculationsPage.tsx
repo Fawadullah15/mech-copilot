@@ -28,7 +28,7 @@ import type { ShaftBendingLoadCase } from '../engineering/types/engineering';
 
 export default function CalculationsPage() {
   const { designParams, selectedMaterial, calculationsTab, setCalculationsTab } = useApp();
-  const [criterion, setCriterion] = useState<YieldCriterion>('Von Mises');
+  const [criterion, setCriterion] = useState<YieldCriterion | ''>('');
   const [selectedCalcForModal, setSelectedCalcForModal] = useState<EngineeringCalculationResult<any> | null>(null);
 
   const { diameter: d, length: L, torque: T, force: F, rpm: n, safetyFactor: targetFoS } = designParams;
@@ -57,7 +57,7 @@ export default function CalculationsPage() {
     bendingStressMPa: designParams.bendingLoadCase ? bending.result.bendingStressMPa : Number.NaN,
     shearStressMPa: torsion.result.shearStressMPa,
     yieldStrengthMPa: yieldStrength,
-    criterion,
+    criterion: criterion as YieldCriterion,
     targetSafetyFactor: targetFoS,
   });
 
@@ -290,7 +290,7 @@ export default function CalculationsPage() {
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="text-[10px] font-mono font-bold text-[#7653C9] bg-[#EAE3FF] dark:bg-[#7653C9]/20 px-2.5 py-1 rounded-[4px] border border-[#7653C9]/30">
-                      {criterion} Formulation
+                      {criterion ? `${criterion} Formulation` : 'Yield criterion not selected'}
                     </span>
                     {renderStatusBadge(combined.status)}
                   </div>
@@ -302,11 +302,15 @@ export default function CalculationsPage() {
                     <div className="text-[#7653C9] font-bold text-xs">
                       {criterion === 'Von Mises'
                         ? 'σ_vm = √(σ_b² + 3τ²)'
-                        : 'σ_equiv = 2τ_max = √(σ_b² + 4τ²)'}
+                        : criterion === 'Tresca'
+                          ? 'σ_equiv = 2τ_max = √(σ_b² + 4τ²)'
+                          : 'Select Von Mises or Tresca to evaluate combined stress'}
                     </div>
-                    <div className="text-[#64708A] mt-1 text-[11px]">
-                      = √(({bending.result.bendingStressMPa.toFixed(1)})² + {criterion === 'Von Mises' ? '3' : '4'} × ({torsion.result.shearStressMPa.toFixed(1)})²)
-                    </div>
+                    {criterion && (
+                      <div className="text-[#64708A] mt-1 text-[11px]">
+                        = √(({bending.result.bendingStressMPa.toFixed(1)})² + {criterion === 'Von Mises' ? '3' : '4'} × ({torsion.result.shearStressMPa.toFixed(1)})²)
+                      </div>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-2 gap-2 text-xs font-mono text-[#64708A] bg-[#F8FAFC] dark:bg-[#1A2234] p-3 rounded-[8px] border border-[#D9DFED] dark:border-[#28344E]">
