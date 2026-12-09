@@ -203,7 +203,7 @@ describe('Prompt 05 Engineering AI Agent & Tool Execution Workflows', () => {
   // 5. Scenario D: Material Change (Prompt 05 Section 10)
   // --------------------------------------------------------------------------
   describe('Scenario D: Material change (Reversible action)', () => {
-    it('should retrieve certified material properties, show property deltas, and request approval', () => {
+    it('should retrieve catalog material properties, show property deltas, and request approval', () => {
       const result = processOfflineChat([
         { role: 'user', content: 'Change material to 6061-T6 aluminum.' }
       ], { materialId: 'aisi-4140', diameter: 45, torque: 500 });
