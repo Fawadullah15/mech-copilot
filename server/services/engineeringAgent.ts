@@ -1256,12 +1256,7 @@ export class EngineeringAgent {
       // 5. Validate revised results
       callTool('validate_design_results', {
         projectId: projId,
-        equivalentStressMPa: revisedAnalysis.equivalentStressMPa,
-        yieldStrengthMPa: Sy,
-        maxDeflectionMm: revisedAnalysis.maxDeflectionMm,
-        lengthMm: L,
-        safetyFactor: revisedAnalysis.safetyFactor,
-        targetSafetyFactor: targetFos,
+        analysisRunId: revisedAnalysis.analysisRunId,
       });
 
       // 6. Save design correction version
@@ -1619,14 +1614,7 @@ export class EngineeringAgent {
       // 7. Validate results
       callTool('validate_design_results', {
         projectId: createdProjId,
-        equivalentStressMPa: analysisRes.equivalentStressMPa,
-        yieldStrengthMPa: mat.yieldStrengthMPa,
-        maxDeflectionMm: analysisRes.maxDeflectionMm,
-        lengthMm: span,
-        safetyFactor: analysisRes.safetyFactor,
-        targetSafetyFactor: fos,
-        analysisStatus: analysisRes.solverStatus,
-        deflectionLimitRatio,
+        analysisRunId: analysisRes.analysisRunId,
       });
 
       // 8. Generate Orthographic Drawing
@@ -1855,14 +1843,7 @@ export class EngineeringAgent {
       // 4. Validate results
       callTool('validate_design_results', {
         projectId: projId,
-        equivalentStressMPa: analysis4140.equivalentStressMPa,
-        yieldStrengthMPa: mat4140.yieldStrength,
-        maxDeflectionMm: analysis4140.maxDeflectionMm,
-        lengthMm: L,
-        safetyFactor: analysis4140.safetyFactor,
-        targetSafetyFactor: comparisonParams.safetyFactor,
-        deflectionLimitRatio: comparisonParams.deflectionLimitRatio,
-        analysisStatus: analysis4140.solverStatus,
+        analysisRunId: analysis4140.analysisRunId,
       });
 
       // 5. Save revision
@@ -2057,14 +2038,7 @@ export class EngineeringAgent {
       });
 
       const valRes = callTool('validate_design_results', {
-        equivalentStressMPa: analysisRes.equivalentStressMPa,
-        yieldStrengthMPa: Sy,
-        maxDeflectionMm: analysisRes.maxDeflectionMm,
-        lengthMm: L,
-        safetyFactor: analysisRes.safetyFactor,
-        analysisStatus: analysisRes.solverStatus,
-        targetSafetyFactor: currentParams.safetyFactor,
-        deflectionLimitRatio: currentParams.deflectionLimitRatio,
+        analysisRunId: analysisRes.analysisRunId,
       });
 
       return {
