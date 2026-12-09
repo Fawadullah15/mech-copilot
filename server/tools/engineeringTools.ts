@@ -3211,7 +3211,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const fos = parsed.yieldStrengthMPa / parsed.equivalentStressMPa;
       const target = parsed.targetSafetyFactor;
       const marginPct = ((parsed.yieldStrengthMPa - parsed.equivalentStressMPa) / parsed.equivalentStressMPa) * 100;
-      const status = fos >= target ? 'pass' : fos >= 1.0 ? 'warning' : 'fail';
+      const numericalStatus = fos >= target ? 'pass' : fos >= 1.0 ? 'warning' : 'fail';
 
       return JSON.stringify({
         success: true,
@@ -3222,8 +3222,10 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         factorOfSafety: Math.round(fos * 100) / 100,
         targetSafetyFactor: target,
         marginPercent: Math.round(marginPct * 10) / 10,
-        status,
-        statusMessage: status === 'pass' ? 'Design compliant' : status === 'warning' ? 'Marginal factor of safety' : 'CRITICAL FAILURE: Yield limit exceeded',
+        numericalStatus,
+        status: 'REVIEW_REQUIRED',
+        overallStatus: 'REVIEW_REQUIRED',
+        statusMessage: 'Numerical FoS calculated from supplied values. This helper does not verify material provenance, load traceability or the complete shaft design, so it cannot approve the design.',
       }, null, 2);
     }
 
@@ -3252,8 +3254,12 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         supportSlopeRad: Math.round(thetaRad * 10000) / 10000,
         maxAllowableDeflectionMm: Math.round(maxAllowableMm * 1000) / 1000,
         deflectionLimitRatio: allowRatio,
-        isCompliant: compliant,
-        status: compliant ? 'PASS' : 'WARNING',
+        isWithinSuppliedLimit: compliant,
+        numericalLimitCheck: compliant ? 'WITHIN_SUPPLIED_LIMIT' : 'EXCEEDS_SUPPLIED_LIMIT',
+        isCompliant: null,
+        status: 'REVIEW_REQUIRED',
+        overallStatus: 'REVIEW_REQUIRED',
+        statusMessage: 'Deflection was calculated using supplied values. Material modulus provenance, project input traceability and full shaft compliance were not verified by this helper.',
         formula: 'delta = F * L^3 / (48 * E * I), theta = F * L^2 / (16 * E * I)',
       }, null, 2);
     }
@@ -5466,15 +5472,15 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const deflectionPass = validMaxDefl <= allowableDeflection;
       const temperatureAtCatalogBaseline = Math.abs((operatingTempC as number) - 20) <= 1e-6;
       const solverFailed = solverStatus === 'fail';
-      const solverNeedsReview = solverStatus !== 'pass';
       const hardFailure = !stressPass || !fosPass || !deflectionPass || solverFailed;
-      const allPass = !hardFailure && !solverNeedsReview && temperatureAtCatalogBaseline;
+      const staticChecksPass = stressPass && fosPass && deflectionPass;
 
       return JSON.stringify({
         success: true,
         tool: name,
         permission: meta.permission,
-        overallStatus: hardFailure ? 'FAIL' : allPass ? 'PASS' : 'REVIEW_REQUIRED',
+        overallStatus: hardFailure ? 'FAIL' : 'REVIEW_REQUIRED',
+        staticChecksStatus: staticChecksPass ? 'PASS' : 'FAIL',
         checks: {
           stressCompliance: {
             status: stressPass ? 'PASS' : 'FAIL',
@@ -5509,9 +5515,9 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         ],
         remediationAdvice: hardFailure
           ? 'Do not release this design. Resolve the failed structural checks and rerun the deterministic solver.'
-          : allPass
-            ? 'The supplied static stress, factor-of-safety and deflection checks pass at the 20°C material property baseline. Independent engineering review and the listed scope limitations remain.'
-            : 'Static checks are not sufficient for a pass. Resolve solver warnings or provide temperature-corrected material properties and rerun the analysis.',
+          : staticChecksPass && solverStatus === 'pass' && temperatureAtCatalogBaseline
+            ? 'The supplied static checks pass at the 20°C material property baseline. Overall status remains REVIEW_REQUIRED until fatigue, stress concentrations, critical speed, drawing tolerances and independent engineering review are complete.'
+            : 'Overall status remains REVIEW_REQUIRED. Resolve solver warnings or provide temperature-corrected material properties and rerun the analysis.',
       }, null, 2);
     }
 
