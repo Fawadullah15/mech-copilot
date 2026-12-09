@@ -1171,7 +1171,7 @@ export class EngineeringAgent {
             `- **Previous Documents Invalidated:** Stale drawing and PDF report records marked as \`OUTDATED\` in SQLite.\n` +
             `- **Parametric CAD Geometry:** Regenerated for ⌀${newD} mm with updated journal transitions.\n` +
             `- **Recalculated Stresses:** Von Mises stress = **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**, FoS = **${analysisRes.safetyFactor?.toFixed(2)}x** (Solver status: **${String(analysisRes.solverStatus || 'not reported').toUpperCase()}**).\n` +
-            `- **Associative 2D Drawing:** Regenerated on ISO 5457 A3 sheet with ${typeof dwgRes.totalDimensions === 'number' ? dwgRes.totalDimensions : 'not reported'} preview dimensions; ISO compliance and manufacturing tolerances were not checked.\n` +
+            `- **Draft Drawing Layout Preview:** Regenerated as an A3 preview layout with ${typeof dwgRes.totalDimensions === 'number' ? dwgRes.totalDimensions : 'not reported'} preview dimensions; ISO compliance and manufacturing tolerances were not checked.\n` +
             `- **PDF Report:** Re-compiled with 10 sections and downloaded at \`${repRes.pdfDownloadUrl}\`.\n` +
             `- **Milestone Checkpoint:** Saved as \`${saveRes.version?.id || 'REV-2.0'}\` with immutable parameter diff.`,
         },
@@ -1396,7 +1396,7 @@ export class EngineeringAgent {
           content: `### 📑 Engineering Report & PDF Generated\\n\\n` +
             `Compiled the comprehensive **10-section mechanical engineering audit report** for **${repRes.projectName}**:\n\n` +
             `#### Report Structure & Contents:\n` +
-            `1. **Cover Page:** Part identification and draft layout metadata; ISO 5457 compliance is not evaluated, part identification, and revision metadata.\n` +
+            `1. **Cover Page:** Part identification and revision metadata; ISO 5457 compliance is not evaluated.\n` +
             `2. **Executive Summary:** Design objective, operating conditions, material summary, and outcome.\n` +
             `3. **Design Requirements:** Torque, speed, applied radial loads, and the target safety factor recorded in the project inputs.\\n` +
             `4. **Material Specification:** Selected catalog material and its recorded mechanical properties, as listed in the report.\\n` +
@@ -1459,7 +1459,7 @@ export class EngineeringAgent {
             `#### Verification & Export Formats:\n` +
             `- **Dimensional Closure:** ${valDwgRes.isClosureValid ? '✅ Verified (Chain closure error Δ = 0.000 mm)' : '❌ Closure error'}\n` +
             `- **Keyway Fit Check:** ${valDwgRes.isKeywayValid ? '✅ Verified (Keyway fits within main span)' : '❌ Interference'}\n` +
-            `- **Associative Dimensions:** **${dwgRes.totalDimensions || 12} Verified Dimensions** strictly mapped to CAD model.\n` +
+            `- **Generated Preview Dimensions:** **${typeof dwgRes.totalDimensions === 'number' ? dwgRes.totalDimensions : 'Not reported'}**; not verified for manufacturing.\n` +
             `- **Available Exports:** Standalone **SVG** (\`${exportSvg.downloadUrl}\`) and **PDF** (\`${exportPdf.downloadUrl}\`).`,
         },
         toolsUsed,
@@ -2173,7 +2173,7 @@ export class EngineeringAgent {
             `- **Diameter Change:** ⌀${prevD} mm → **⌀${newD} mm** (+${newD - prevD} mm)\n` +
             `- **Torsional Shear Stress ($\\tau$):** ${prevTau.toFixed(1)} MPa → **${newTau.toFixed(1)} MPa** (${tauDeltaPct}% reduction)\n` +
             `- **Von Mises Equivalent Stress:** **${newAnalysis.equivalentStressMPa?.toFixed(1)} MPa**\n` +
-            `- **Factor of Safety ($n$):** **${newAnalysis.safetyFactor?.toFixed(2)}x** (Solver status: ${String(newAnalysis.status || 'not reported').toUpperCase()})\n` +
+            `- **Factor of Safety ($n$):** **${newAnalysis.safetyFactor?.toFixed(2)}x** (Solver status: ${String(newAnalysis.solverStatus || 'not reported').toUpperCase()})\n` +
             `- **Centerline Deflection:** **${newAnalysis.maxDeflectionMm?.toFixed(3)} mm** (Stiffness increased)\n\n` +
             `*JSON CAD preview specification updated. No solid mesh was generated or validated.*`,
         },
@@ -2337,7 +2337,7 @@ export class EngineeringAgent {
             `- **Torsional Shear Stress ($\\tau = 16T/\\pi d^3$):** **${analysisRes.torsionalShearMPa?.toFixed(1)} MPa**\n` +
             `- **Bending Normal Stress ($\\sigma_b = 32M/\\pi d^3$):** **${analysisRes.bendingStressMPa?.toFixed(1)} MPa** ($M = ${analysisRes.bendingMomentNm?.toFixed(1) ?? 'not reported'}\\text{ N·m}$)\n` +
             `- **Von Mises Equivalent Stress ($\\sigma_{\\text{vm}}$):** **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**\n` +
-            `- **Factor of Safety ($n = S_y / \\sigma_{\\text{vm}}$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Target: ${currentParams.safetyFactor}x, Solver status: **${String(analysisRes.status || 'not reported').toUpperCase()}**)\n` +
+            `- **Factor of Safety ($n = S_y / \\sigma_{\\text{vm}}$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Target: ${currentParams.safetyFactor}x, Solver status: **${String(analysisRes.solverStatus || 'not reported').toUpperCase()}**)\n` +
             `- **Centerline Deflection ($\\delta_{\\max}$):** **${analysisRes.maxDeflectionMm?.toFixed(3)} mm** (Allowable: ${(L / currentParams.deflectionLimitRatio).toFixed(3)} mm, L/${currentParams.deflectionLimitRatio})\\n\\n` +
             `*Values reflect current active CAD geometry in project \`${projId}\`.*`,
         },
@@ -2383,7 +2383,7 @@ export class EngineeringAgent {
             `Resolved reference to current diameter (⌀${curD} mm). Incremented diameter by +5 mm to **⌀${newD} mm** for project \`${projId}\`.\n\n` +
             `- **Previous Diameter:** ⌀${curD} mm → **⌀${newD} mm**\n` +
             `- **Selected-Criterion Equivalent Stress (${currentParams.criterion}):** **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**\n` +
-            `- **Factor of Safety:** **${analysisRes.safetyFactor?.toFixed(2)}x** (Solver status: **${String(analysisRes.status || 'not reported').toUpperCase()}**)\n\n` +
+            `- **Factor of Safety:** **${analysisRes.safetyFactor?.toFixed(2)}x** (Solver status: **${String(analysisRes.solverStatus || 'not reported').toUpperCase()}**)\n\n` +
             `*JSON CAD preview specification updated. No solid mesh was generated or validated.*`,
         },
         toolsUsed,
