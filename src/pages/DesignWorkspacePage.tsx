@@ -400,7 +400,7 @@ export default function DesignWorkspacePage() {
                 isPass={isPass}
                 isWarning={isWarning}
                 equivalentStress={equivalentStress}
-                criterion={criterionLabel}
+                criterion={criterion}
                 theme={theme}
                 shadingModeOverride={viewTab === 'Simulation' ? 'stress' : null}
               />
