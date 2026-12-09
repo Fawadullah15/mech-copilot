@@ -1120,27 +1120,6 @@ export class EngineeringAgent {
           provider: 'offline', providerStatus: 'Active Project Required', model: 'Deterministic Physics Kernel v2.4',
         };
       }
-      if (!activeP) {
-        return {
-          message: { role: 'assistant', content: 'Select an active saved project before printing an engineering report. I will not create or substitute a project identifier.' },
-          toolsUsed: [], toolExecutionLogs: [], operationState: 'Waiting for Information',
-          provider: 'offline', providerStatus: 'Active Project Required', model: 'Deterministic Physics Kernel v2.4',
-        };
-      }
-      if (!activeP) {
-        return {
-          message: { role: 'assistant', content: 'Select an active saved project before generating an engineering report. I will not create or substitute a project identifier.' },
-          toolsUsed: [], toolExecutionLogs: [], operationState: 'Waiting for Information',
-          provider: 'offline', providerStatus: 'Active Project Required', model: 'Deterministic Physics Kernel v2.4',
-        };
-      }
-      if (!activeP) {
-        return {
-          message: { role: 'assistant', content: 'Select an active saved project before generating a drawing preview. I will not create or substitute a project identifier.' },
-          toolsUsed: [], toolExecutionLogs: [], operationState: 'Waiting for Information',
-          provider: 'offline', providerStatus: 'Active Project Required', model: 'Deterministic Physics Kernel v2.4',
-        };
-      }
       const projId = activeP?.id;
       const prevD = activeP?.parameters?.diameter ?? currentParams.diameter;
       const L = activeP?.parameters?.length ?? currentParams.length;
@@ -1347,7 +1326,14 @@ export class EngineeringAgent {
       (query.includes('print') && query.includes('report'))
     ) {
       const activeP = this.getActiveProject();
-      const projId = activeP?.id;
+      if (!activeP) {
+        return {
+          message: { role: 'assistant', content: 'Select an active saved project before printing an engineering report. I will not create or substitute a project identifier.' },
+          toolsUsed: [], toolExecutionLogs: [], operationState: 'Waiting for Information',
+          provider: 'offline', providerStatus: 'Active Project Required', model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+      const projId = activeP.id;
 
       // 1. Generate / compile report & PDF
       const repRes = callTool('generate_engineering_report', { projectId: projId });
@@ -1392,7 +1378,14 @@ export class EngineeringAgent {
       (query.includes('calculations') || query.includes('drawings') || query.includes('generate'))
     ) {
       const activeP = this.getActiveProject();
-      const projId = activeP?.id;
+      if (!activeP) {
+        return {
+          message: { role: 'assistant', content: 'Select an active saved project before generating an engineering report. I will not create or substitute a project identifier.' },
+          toolsUsed: [], toolExecutionLogs: [], operationState: 'Waiting for Information',
+          provider: 'offline', providerStatus: 'Active Project Required', model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+      const projId = activeP.id;
 
       const repRes = callTool('generate_engineering_report', { projectId: projId });
       callTool('export_pdf_report', { projectId: projId });
@@ -1439,7 +1432,14 @@ export class EngineeringAgent {
       (query.includes('engineering drawing') && (query.includes('generate') || query.includes('create')))
     ) {
       const activeP = this.getActiveProject();
-      const projId = activeP?.id;
+      if (!activeP) {
+        return {
+          message: { role: 'assistant', content: 'Select an active saved project before generating a drawing preview. I will not create or substitute a project identifier.' },
+          toolsUsed: [], toolExecutionLogs: [], operationState: 'Waiting for Information',
+          provider: 'offline', providerStatus: 'Active Project Required', model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+      const projId = activeP.id;
 
       const dwgRes = callTool('generate_orthographic_drawing', { projectId: projId, sheetSize: 'A3', projection: 'first-angle' });
       const valDwgRes = callTool('validate_drawing_dimensions', { projectId: projId, toleranceClass: 'medium' });
