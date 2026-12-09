@@ -378,7 +378,7 @@ export class ReportService {
         projectId: reportData.projectId,
         revisionId: reportData.revision,
         documentType: 'REPORT_PDF',
-        title: `${reportData.projectName} - Certified PDF Report`,
+        title: `${reportData.projectName} - Engineering PDF Report`,
         sourceRevision: reportData.revision,
         isStale: false,
         status: 'CURRENT',
