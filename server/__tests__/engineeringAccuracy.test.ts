@@ -345,9 +345,13 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
       deflectionLimitRatio: 1000,
     });
     const check = report.verification.checks.find((item) => item.name === 'Structural Stress Solver Execution')!;
-    assert.ok(Math.abs(report.calculations.equivalentStressMPa - expected.combinedStress.result.trescaStressMPa) < 1e-9);
-    assert.ok(Math.abs(Number(check.evaluatedValue.match(/[0-9.]+/)?.[0]) - expected.combinedStress.result.trescaStressMPa) < 0.1);
-    assert.notStrictEqual(expected.combinedStress.result.trescaStressMPa, expected.combinedStress.result.vonMisesStressMPa);
+    const sigmaB = expected.bending.result.bendingStressMPa;
+    const tau = expected.torsion.result.shearStressMPa;
+    const expectedTresca = Math.sqrt(sigmaB ** 2 + 4 * tau ** 2);
+    const expectedVonMises = Math.sqrt(sigmaB ** 2 + 3 * tau ** 2);
+    assert.ok(Math.abs(report.calculations.equivalentStressMPa - expectedTresca) < 1e-9);
+    assert.ok(Math.abs(Number(check.evaluatedValue.match(/[0-9.]+/)?.[0]) - expectedTresca) < 0.1);
+    assert.notStrictEqual(expectedTresca, expectedVonMises);
   });
 
   it('keeps generated CAD preview features out of verified manufacturing dimensions in reports', () => {
