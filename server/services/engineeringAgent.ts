@@ -1571,7 +1571,7 @@ export class EngineeringAgent {
         `3. **Material Assignment:** Selected **${mat.name || 'AISI 4140 Alloy Steel'}** ($S_y = ${mat.yieldStrengthMPa}\\text{ MPa}$, $E = ${mat.elasticModulusGPa}\\text{ GPa}$).\n` +
         `4. **Deterministic Sizing:** Solved minimum required diameter $d_{\\text{min}} = \\mathbf{${reqDia}\\text{ mm}}$ via combined bisection.\n` +
         `5. **CAD Geometry:** Parametric 3D/2D model generated ($V = ${Math.round(Math.PI * Math.pow(reqDia / 2, 2) * span)}\\text{ mm}^3$).\n` +
-        `6. **Analytical Verification:** Von Mises Stress $\\sigma_{\\text{vm}} = \\mathbf{${analysisRes.equivalentStressMPa?.toFixed(1)}\\text{ MPa}}$, Factor of Safety $n = \\mathbf{${analysisRes.safetyFactor?.toFixed(2)}x}$ (Target: ${fos.toFixed(1)}x, Status: **PASS**).\n` +
+        `6. **Analytical Verification:** Von Mises Stress $\\sigma_{\\text{vm}} = \\mathbf{${analysisRes.equivalentStressMPa?.toFixed(1)}\\text{ MPa}}$, Factor of Safety $n = \\mathbf{${analysisRes.safetyFactor?.toFixed(2)}x}$ (Target: ${fos.toFixed(1)}x, Solver status: **${String(analysisRes.status || 'not reported').toUpperCase()}**).\n` +
         `7. **Engineering Drawing:** Rendered ISO 5457 A3 orthographic views (Front, Top, Section A-A, Isometric) with associative dimensions.\n` +
         `8. **Engineering Report & PDF:** Compiled 10-section certified audit report; PDF generated at \`${repRes.pdfDownloadUrl}\`.\n` +
         `9. **Project Milestone Saved:** Checkpoint \`${saveRes.version?.id || 'v1.0'}\` saved to version audit history.\n\n` +
@@ -1758,7 +1758,7 @@ export class EngineeringAgent {
             `#### 💡 Engineering Recommendation & Basis:\n` +
             `- **Why AISI 4140 is More Suitable:** Under continuous transmission of **${T} N·m** at **${rpm} RPM** with transverse bending, the critical failure mode is cyclic fatigue initiation at transition shoulders and DIN 6885-1 keyways ($K_t \\approx 2.4$). AISI 4140's superior endurance limit ($S_e' \\approx 510\\text{ MPa}$) provides long-life fatigue integrity and allows a more compact shaft envelope.\n` +
             `- **Applied Action:** Assigned **AISI 4140** to project \`${projId}\`.\n` +
-            `- **Recalculated Stresses:** Equivalent stress $\\sigma_{\\text{vm}} = \\mathbf{${analysis4140.equivalentStressMPa?.toFixed(1)}\\text{ MPa}}$, achieving Factor of Safety $n = \\mathbf{${analysis4140.safetyFactor?.toFixed(2)}x}$ (Solver status: **${String(revisedAnalysis.status || 'not reported').toUpperCase()}**).\n` +
+            `- **Recalculated Stresses:** Equivalent stress $\\sigma_{\\text{vm}} = \\mathbf{${analysis4140.equivalentStressMPa?.toFixed(1)}\\text{ MPa}}$, achieving Factor of Safety $n = \\mathbf{${analysis4140.safetyFactor?.toFixed(2)}x}$ (Solver status: **${String(analysis4140.status || 'not reported').toUpperCase()}**).\n` +
             `- **Audit Checkpoint:** Project milestone saved in SQLite.`,
         },
         toolsUsed,
