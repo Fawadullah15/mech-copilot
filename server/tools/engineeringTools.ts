@@ -3795,6 +3795,9 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       }
 
       const geom = computeShaftGeometryModel({ diameter: d, length: L } as any);
+      if (Math.abs(geom.mainDia - d) > 1e-9 || Math.abs(geom.totalLength - L) > 1e-9) {
+        return JSON.stringify({ success: false, tool: name, status: 'INPUT_OUT_OF_SUPPORTED_RANGE', error: 'The parametric geometry generator would clamp the requested dimensions; no substitute dimensions were returned.' });
+      }
       return JSON.stringify({
         success: true,
         tool: name,
@@ -3808,11 +3811,8 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'add_shaft_section') {
       const parsed = addShaftSectionSchema.parse(args);
-      let targetProj = parsed.projectId || context?.projectId ? getProjectById(parsed.projectId || context?.projectId || '') : null;
-      if (!targetProj) {
-        const all = listScopedProjects();
-        if (all.length > 0) targetProj = all[all.length - 1];
-      }
+      const targetProjectId = parsed.projectId || context?.projectId;
+      const targetProj = targetProjectId ? getProjectById(targetProjectId) : null;
       if (!targetProj) {
         return JSON.stringify({
           success: false,
@@ -3846,11 +3846,8 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
 
     if (name === 'remove_shaft_feature') {
       const parsed = removeShaftFeatureSchema.parse(args);
-      let targetProj = parsed.projectId || context?.projectId ? getProjectById(parsed.projectId || context?.projectId || '') : null;
-      if (!targetProj) {
-        const all = listScopedProjects();
-        if (all.length > 0) targetProj = all[all.length - 1];
-      }
+      const targetProjectId = parsed.projectId || context?.projectId;
+      const targetProj = targetProjectId ? getProjectById(targetProjectId) : null;
       if (!targetProj) {
         return JSON.stringify({
           success: false,
@@ -3979,20 +3976,31 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         return JSON.stringify({ success: false, tool: name, status: 'INPUT_INCOMPLETE', error: 'A project with recorded positive shaft diameter and length is required before drawing generation.' });
       }
 
-      const layout = computeDrawingLayout(params as any, parsed.sheetSize || 'A3', parsed.orientation || 'landscape', parsed.projection || 'first-angle');
+      const geom = computeShaftGeometryModel(params as any);
+      if (Math.abs(geom.mainDia - params.diameter) > 1e-9 || Math.abs(geom.totalLength - params.length) > 1e-9) {
+        return JSON.stringify({ success: false, tool: name, status: 'INPUT_OUT_OF_SUPPORTED_RANGE', error: 'The parametric drawing generator would clamp the saved shaft dimensions. Correct the project dimensions before generating a drawing.' });
+      }
+      const projection = parsed.projection || 'first-angle';
+      const projectionExplicit = parsed.projection !== undefined;
+      const layout = computeDrawingLayout(params as any, parsed.sheetSize || 'A3', parsed.orientation || 'landscape', projection);
       const dimensions = generateDrawingDimensions(layout, params as any);
 
       return JSON.stringify({
         success: true,
         tool: name,
         permission: meta.permission,
+        status: 'REVIEW_REQUIRED',
         sheetSize: layout.sheet.widthMm + 'x' + layout.sheet.heightMm + 'mm',
         scale: layout.scaleLabel,
+        projection,
+        projectionBasis: projectionExplicit ? 'Explicitly specified in the tool request.' : 'First-angle projection was used as a draft rendering assumption; confirm before release.',
         totalDimensions: dimensions.length,
+        scopeLimitations: ['Drawing is generated from the parametric shaft model, not an independently inspected CAD artifact.', 'Tolerances, fits, surface finish and manufacturing release are not verified by this operation.'],
         action: {
           type: 'drawing_generated',
           sheetSize: parsed.sheetSize || 'A3',
-          projection: parsed.projection || 'first-angle',
+          projection,
+          status: 'REVIEW_REQUIRED',
         },
       }, null, 2);
     }
@@ -4202,6 +4210,9 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         return JSON.stringify({ success: false, tool: name, status: 'INPUT_INCOMPLETE', error: 'Recorded positive shaft diameter and length are required for drawing validation.' });
       }
       const geom = computeShaftGeometryModel(params as any);
+      if (Math.abs(geom.mainDia - params.diameter!) > 1e-9 || Math.abs(geom.totalLength - params.length!) > 1e-9) {
+        return JSON.stringify({ success: false, tool: name, status: 'INPUT_OUT_OF_SUPPORTED_RANGE', error: 'The geometry generator would clamp the recorded dimensions; no drawing conformance result is available.' });
+      }
       const layout = computeDrawingLayout(params as any, 'A3', 'landscape', 'first-angle');
       const dimensions = generateDrawingDimensions(layout, params as any);
 
@@ -4211,20 +4222,25 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const isKeywayValid = geom.keywayLength < geom.mainLength;
 
       const issues: string[] = [];
-      if (!isClosureValid) issues.push(`Dimensional closure error: delta = ${closureDelta.toFixed(3)} mm`);
-      if (!isKeywayValid) issues.push(`Keyway exceeds main span: ${geom.keywayLength} mm > ${geom.mainLength} mm`);
+      if (!isClosureValid) issues.push(`Parametric dimension-chain closure error: delta = ${closureDelta.toFixed(3)} mm`);
+      if (!isKeywayValid) issues.push(`Parametric keyway exceeds main span: ${geom.keywayLength} mm > ${geom.mainLength} mm`);
 
       return JSON.stringify({
         success: true,
         tool: name,
         permission: meta.permission,
         projectId: targetId,
+        modelGeometryStatus: isClosureValid && isKeywayValid ? 'PASS' : 'FAIL',
         isClosureValid,
         isKeywayValid,
         closureDeltaMm: closureDelta,
-        totalDimensions: dimensions.length,
-        toleranceClass: parsed.toleranceClass || 'medium',
-        status: isClosureValid && isKeywayValid ? 'Passed' : 'Failed',
+        totalGeneratedDimensions: dimensions.length,
+        requestedToleranceClass: parsed.toleranceClass ?? null,
+        toleranceStatus: 'NOT_CHECKED',
+        drawingArtifactStatus: 'NOT_CHECKED',
+        overallStatus: isClosureValid && isKeywayValid ? 'REVIEW_REQUIRED' : 'FAIL',
+        status: isClosureValid && isKeywayValid ? 'REVIEW_REQUIRED' : 'Failed',
+        scopeLimitations: ['Only the generated parametric dimension chain and keyway span relationship were checked.', 'No independent CAD artifact, released drawing, tolerance measurements, fits or surface-finish evidence was supplied.'],
         issues,
       }, null, 2);
     }
