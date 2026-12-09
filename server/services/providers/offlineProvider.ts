@@ -58,7 +58,7 @@ export function processOfflineChat(
   const userId = execCtx?.userId || '';
   const userRole = execCtx?.userRole || 'viewer';
   const conversationId = execCtx?.conversationId;
-  const runOfflineTool = (toolName: string, rawArgs: string) =>
+  const runOfflineTool = (toolName: string, rawArgs: string, toolParameters: Record<string, any> | undefined = projectParams) =>
     executeGuardedTool(toolName, rawArgs, {
       provider: 'offline',
       projectId,
@@ -67,7 +67,7 @@ export function processOfflineChat(
       userRole,
       workspaceId: execCtx?.workspaceId,
       workspaceIds: execCtx?.workspaceIds,
-      parameters: projectParams,
+      parameters: toolParameters,
     });
   // Start from recorded project values only. Missing fields stay missing.
   const params: Record<string, any> = { ...(projectParams || {}) };
@@ -476,7 +476,7 @@ export function processOfflineChat(
       bendingLoadCase: params.bendingLoadCase,
       deflectionLimitRatio: params.deflectionLimitRatio,
       criterion: params.criterion,
-    })).rawResult;
+    }), params).rawResult;
     const parsedAnalysis = JSON.parse(rawAnalysis);
     if (parsedAnalysis.success === false || typeof parsedAnalysis.safetyFactor !== 'number' || !Number.isFinite(parsedAnalysis.safetyFactor)) {
       return {
