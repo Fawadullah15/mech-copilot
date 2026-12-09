@@ -136,7 +136,7 @@ export class ReportService {
       analysis,
       mat.yieldStrength,
       params.diameter,
-      params.safetyFactor || 2.0
+      params.safetyFactor
     );
     const verificationReport = runDesignVerification(params as any, mat, verificationAnalysis);
 
