@@ -99,7 +99,9 @@ describe('Task 5: Centralized Tool Permission Gate, Approval Endpoints & Real To
     const valid = executeGuardedTool('run_full_shaft_analysis', validArgs, ctx);
     assert.strictEqual(valid.executed, true, valid.error || 'Recorded shaft inputs should execute.');
     assert.strictEqual(valid.parsedResult.success, true);
-    assert.strictEqual(valid.parsedResult.overallStatus, 'pass');
+    assert.strictEqual(valid.parsedResult.solverStatus, 'pass');
+    assert.strictEqual(valid.parsedResult.overallStatus, 'REVIEW_REQUIRED');
+    assert.strictEqual(valid.parsedResult.designReleaseStatus, 'REVIEW_REQUIRED');
 
     const tampered = executeGuardedTool('run_full_shaft_analysis', {
       ...validArgs,
