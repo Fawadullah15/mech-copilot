@@ -832,6 +832,17 @@ export function processOfflineChat(
         model: 'Deterministic Physics Kernel v2.4',
       };
     }
+    if (verOutcome.error || !verOutcome.parsedResult || verOutcome.parsedResult.success === false) {
+      return {
+        message: { role: 'assistant', content: `Version checkpoint could not be saved: ${verOutcome.error || verOutcome.parsedResult?.error || 'the project record is unavailable'}` },
+        toolsUsed: ['save_design_version'],
+        toolExecutionLogs: buildToolLogs(['save_design_version']),
+        operationState: 'Failed',
+        provider: 'offline',
+        providerStatus: 'Version Save Failed',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
     const parsedVer = verOutcome.parsedResult;
 
     const content = `### 💾 Design Version Snapshot Saved\n\n` +
