@@ -30,7 +30,7 @@ export interface ShaftStressToolInput {
   diameterUnit?: LengthUnit;
   yieldStrength?: number;
   yieldStrengthUnit?: StressUnit;
-  targetSafetyFactor?: number;
+  targetSafetyFactor: number;
 }
 
 export interface RequiredDiameterToolInput {
@@ -64,7 +64,7 @@ export interface PowerToolInput {
 }
 
 export interface DeflectionToolInput {
-  loadModel?: ShaftBendingLoadCase;
+  loadModel: ShaftBendingLoadCase;
   force: number;
   forceUnit?: ForceUnit;
   length: number;
@@ -73,6 +73,7 @@ export interface DeflectionToolInput {
   diameterUnit?: LengthUnit;
   elasticModulus: number;
   elasticModulusUnit?: StressUnit;
+  deflectionLimitRatio?: number;
 }
 
 export interface FactorOfSafetyToolInput {
@@ -85,7 +86,7 @@ export interface FactorOfSafetyToolInput {
 export interface FullShaftAnalysisToolInput {
   torqueNm: number;
   radialForceN: number;
-  bendingLoadCase?: ShaftBendingLoadCase;
+  bendingLoadCase: ShaftBendingLoadCase;
   diameterMm: number;
   lengthMm: number;
   rpm: number;
@@ -93,8 +94,9 @@ export interface FullShaftAnalysisToolInput {
   tensileStrengthMPa: number;
   elasticModulusGPa: number;
   targetSafetyFactor: number;
-  operatingTempC?: number;
-  criterion?: YieldCriterion;
+  operatingTempC: number;
+  criterion: YieldCriterion;
+  deflectionLimitRatio: number;
 }
 
 /**
@@ -130,7 +132,7 @@ export function calculateRequiredShaftDiameter(
     input.torqueUnit || 'N·m',
     input.allowableShearStress,
     input.yieldStrength,
-    input.safetyFactor || 2.0
+    input.safetyFactor
   );
 }
 
@@ -181,7 +183,8 @@ export function calculateDeflection(
     force: { value: input.force, unit: input.forceUnit || 'N' },
     length: { value: input.length, unit: input.lengthUnit || 'mm' },
     diameter: { value: input.diameter, unit: input.diameterUnit || 'mm' },
-    elasticModulus: { value: input.elasticModulus, unit: input.elasticModulusUnit || 'GPa' }
+    elasticModulus: { value: input.elasticModulus, unit: input.elasticModulusUnit || 'GPa' },
+    deflectionLimitRatio: input.deflectionLimitRatio
   });
 }
 
@@ -216,7 +219,8 @@ export function runFullShaftAnalysis(
     tensileStrengthMPa: input.tensileStrengthMPa,
     elasticModulusGPa: input.elasticModulusGPa,
     targetSafetyFactor: input.targetSafetyFactor,
-    operatingTempC: input.operatingTempC || 20,
-    criterion: input.criterion || 'Von Mises'
+    operatingTempC: input.operatingTempC,
+    criterion: input.criterion,
+    deflectionLimitRatio: input.deflectionLimitRatio
   });
 }
