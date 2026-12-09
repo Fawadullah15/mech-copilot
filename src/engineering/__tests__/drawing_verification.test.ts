@@ -151,7 +151,8 @@ describe('Verification must not invent safety or deflection limits', () => {
   };
 
   it('does not apply a 2.0 target FoS when the project has no explicit target', () => {
-    const report = runDesignVerification({ ...complete, safetyFactor: undefined }, material, analysis);
+    const incompleteFoS = { ...complete, safetyFactor: undefined } as unknown as DesignParameters;
+    const report = runDesignVerification(incompleteFoS, material, analysis);
     const check = report.checks.find((item) => item.category === 'SAFETY_FACTOR')!;
     assert.strictEqual(check.status, 'Not checked');
     assert.match(check.requiredValue, /explicit positive target/i);
