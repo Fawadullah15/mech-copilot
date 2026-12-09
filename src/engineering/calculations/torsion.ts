@@ -161,7 +161,7 @@ export function calculateRequiredTorsionDiameter(
   torqueUnit: TorqueUnit = 'N·m',
   allowableShearStress?: number,
   yieldStrength?: number,
-  safetyFactor: number = 2.0
+  safetyFactor?: number
 ): {
   requiredDiameterMm: number;
   polarSectionModulusRequiredMm3: number;
@@ -169,14 +169,25 @@ export function calculateRequiredTorsionDiameter(
   formula: string;
   disclaimer: string;
 } {
+  if (!Number.isFinite(torque) || torque <= 0) {
+    throw new Error('A finite positive torque is required for torsion-only diameter sizing.');
+  }
   const T_Nm = toNewtonMeters({ value: torque, unit: torqueUnit });
 
-  let tau_allow_MPa = allowableShearStress ?? 0;
-  if (!tau_allow_MPa && yieldStrength) {
+  let tau_allow_MPa: number;
+  if (allowableShearStress !== undefined) {
+    if (!Number.isFinite(allowableShearStress) || allowableShearStress <= 0) {
+      throw new Error('Allowable shear stress must be a finite positive value in MPa.');
+    }
+    tau_allow_MPa = allowableShearStress;
+  } else {
+    if (typeof yieldStrength !== 'number' || !Number.isFinite(yieldStrength) || yieldStrength <= 0) {
+      throw new Error('Provide a verified positive material yield strength or an explicit allowable shear stress.');
+    }
+    if (typeof safetyFactor !== 'number' || !Number.isFinite(safetyFactor) || safetyFactor <= 0) {
+      throw new Error('A positive target factor of safety is required when allowable shear stress is derived from yield strength.');
+    }
     tau_allow_MPa = yieldStrength / (2 * safetyFactor);
-  }
-  if (tau_allow_MPa <= 0) {
-    tau_allow_MPa = 50; // Fallback safe default
   }
 
   const tau_allow_Pa = tau_allow_MPa * 1e6;
