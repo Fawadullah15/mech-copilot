@@ -1521,6 +1521,7 @@ export class EngineeringAgent {
         safetyFactor: fos,
         radialLoadN: radialLoad,
         lengthMm: span,
+        operatingTempC,
         bendingLoadCase,
         criterion,
         deflectionLimitRatio,
