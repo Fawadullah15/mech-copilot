@@ -308,7 +308,6 @@ export class AnalysisService {
             publicationDate: material.source.publicationDate || null,
             retrievalDate: material.source.retrievalDate || null,
             conditions: material.source.conditions || null,
-            revision: material.source.revision || null,
           } : null,
           verificationStatus: material.verificationStatus || 'unverified',
           maxOperatingTempC: material.maxOperatingTempC ?? null,
