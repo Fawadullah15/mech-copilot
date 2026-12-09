@@ -395,7 +395,8 @@ export function processOfflineChat(
   }
 
   // --- SCENARIO B: User Supplies Missing Information ---
-  const isSupplyingMissingInfo = hasExplicitMaterial && hasExplicitSpan && hasExplicitForce && hasExplicitFoS &&
+  const isSupplyingMissingInfo = hasExplicitMaterial && hasValidMaterialProperties && hasExplicitTorque &&
+    hasExplicitRpm && hasExplicitAppliedLoad && hasExplicitSpan && hasExplicitForce && hasExplicitFoS &&
     hasExplicitTemperature && hasExplicitLoadCase && hasExplicitCriterion && hasExplicitDeflectionLimit;
 
   if (isSupplyingMissingInfo && !query.includes('check') && !query.includes('recalculate')) {
