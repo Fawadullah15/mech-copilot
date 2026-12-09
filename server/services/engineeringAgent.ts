@@ -211,26 +211,54 @@ export class EngineeringAgent {
     const callTool = (name: string, args: any) => {
       if (!toolsUsed.includes(name)) toolsUsed.push(name);
       let toolArgs = args;
-      if (name === 'run_complete_shaft_analysis') {
+      if (name === 'run_complete_shaft_analysis' || name === 'run_full_shaft_analysis') {
         const saved = {
           ...(this.getActiveProject()?.parameters || {}),
           ...(this.context.parameters || {}),
         };
         // Copy only explicitly recorded project/context values. Missing values remain missing.
-        toolArgs = {
-          ...args,
-          diameterMm: args?.diameterMm ?? saved.diameter,
-          lengthMm: args?.lengthMm ?? saved.length,
-          torqueNm: args?.torqueNm ?? saved.torque,
-          radialForceN: args?.radialForceN ?? saved.force,
+        const merged = {
+          ...saved,
+          diameter: args?.diameterMm ?? saved.diameter,
+          length: args?.lengthMm ?? saved.length,
+          torque: args?.torqueNm ?? saved.torque,
+          force: args?.radialForceN ?? saved.force,
           rpm: args?.rpm ?? saved.rpm,
           materialId: args?.materialId ?? saved.materialId,
-          targetSafetyFactor: args?.targetSafetyFactor ?? saved.safetyFactor,
-          operatingTempC: args?.operatingTempC ?? saved.temperature,
+          safetyFactor: args?.targetSafetyFactor ?? saved.safetyFactor,
+          temperature: args?.operatingTempC ?? saved.temperature,
           bendingLoadCase: args?.bendingLoadCase ?? saved.bendingLoadCase,
           criterion: args?.criterion ?? saved.criterion,
           deflectionLimitRatio: args?.deflectionLimitRatio ?? saved.deflectionLimitRatio,
         };
+        try {
+          const { inputs, material } = resolveShaftAnalysisInputs(merged);
+          const common = {
+            ...args,
+            projectId: args?.projectId ?? this.context.projectId,
+            diameterMm: inputs.diameterMm,
+            lengthMm: inputs.lengthMm,
+            torqueNm: inputs.torqueNm,
+            radialForceN: inputs.radialForceN,
+            rpm: inputs.rpm,
+            targetSafetyFactor: inputs.targetSafetyFactor,
+            operatingTempC: inputs.operatingTempC,
+            bendingLoadCase: inputs.bendingLoadCase,
+            criterion: inputs.criterion,
+            deflectionLimitRatio: inputs.deflectionLimitRatio,
+          };
+          toolArgs = name === 'run_complete_shaft_analysis'
+            ? { ...common, materialId: material.id }
+            : {
+                ...common,
+                yieldStrengthMPa: material.yieldStrength,
+                tensileStrengthMPa: material.tensileStrength,
+                elasticModulusGPa: material.elasticModulus,
+              };
+        } catch {
+          // Let the tool's required schema return a missing-input error. Never fill gaps.
+          toolArgs = args;
+        }
       }
       const { output, log } = this.executeTool(name, toolArgs);
       if (name === 'create_project' && output?.projectId && !this.context.projectId) {
