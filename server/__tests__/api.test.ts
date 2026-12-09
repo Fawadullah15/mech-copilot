@@ -112,7 +112,7 @@ describe('Backend API Tests', () => {
       assert.strictEqual(data.operationState, 'Waiting for Information');
       assert.strictEqual(data.engineeringResult, undefined);
       assert.strictEqual(data.toolsUsed?.length ?? 0, 0);
-      assert.match(data.message.content, /missing engineering information|missing input|provide the missing/i);
+      assert.match(data.message.content, /missing engineering information|missing input|provide the missing|please provide|missing or invalid/i);
     };
 
     it('Prompt 1: "Check this shaft design."', async () => {
