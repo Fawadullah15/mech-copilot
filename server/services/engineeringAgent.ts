@@ -225,53 +225,73 @@ export class EngineeringAgent {
       if (!toolsUsed.includes(name)) toolsUsed.push(name);
       let toolArgs = args;
       if (name === 'run_complete_shaft_analysis' || name === 'run_full_shaft_analysis') {
+        const activeProject = this.context.projectId
+          ? getProjectById(this.context.projectId)
+          : this.getActiveProject();
+        const activeProjectId = this.context.projectId || activeProject?.id;
+        if (args?.projectId && activeProjectId && args.projectId !== activeProjectId) {
+          throw new Error('Shaft analysis blocked: tool arguments target a different project than the active project context.');
+        }
         const saved = {
-          ...(this.getActiveProject()?.parameters || {}),
+          ...(activeProject?.parameters || {}),
           ...(this.context.parameters || {}),
         };
-        // Copy only explicitly recorded project/context values. Missing values remain missing.
-        const merged = {
-          ...saved,
-          diameter: args?.diameterMm ?? saved.diameter,
-          length: args?.lengthMm ?? saved.length,
-          torque: args?.torqueNm ?? saved.torque,
-          force: args?.radialForceN ?? saved.force,
-          rpm: args?.rpm ?? saved.rpm,
-          materialId: args?.materialId ?? saved.materialId,
-          safetyFactor: args?.targetSafetyFactor ?? saved.safetyFactor,
-          temperature: args?.operatingTempC ?? saved.temperature,
-          bendingLoadCase: args?.bendingLoadCase ?? saved.bendingLoadCase,
-          criterion: args?.criterion ?? saved.criterion,
-          deflectionLimitRatio: args?.deflectionLimitRatio ?? saved.deflectionLimitRatio,
-        };
-        try {
-          const { inputs, material } = resolveShaftAnalysisInputs(merged);
-          const common = {
-            ...args,
-            projectId: args?.projectId ?? this.context.projectId,
-            diameterMm: inputs.diameterMm,
-            lengthMm: inputs.lengthMm,
-            torqueNm: inputs.torqueNm,
-            radialForceN: inputs.radialForceN,
-            rpm: inputs.rpm,
-            targetSafetyFactor: inputs.targetSafetyFactor,
-            operatingTempC: inputs.operatingTempC,
-            bendingLoadCase: inputs.bendingLoadCase,
-            criterion: inputs.criterion,
-            deflectionLimitRatio: inputs.deflectionLimitRatio,
-          };
-          toolArgs = name === 'run_complete_shaft_analysis'
-            ? { ...common, materialId: material.id }
-            : {
-                ...common,
-                yieldStrengthMPa: material.yieldStrength,
-                tensileStrengthMPa: material.tensileStrength,
-                elasticModulusGPa: material.elasticModulus,
-              };
-        } catch {
-          // Let the tool's required schema return a missing-input error. Never fill gaps.
-          toolArgs = args;
+
+        // The LLM may request analysis, but it may not introduce or change loads,
+        // geometry, material, or acceptance criteria inside an analysis call.
+        // Such changes must first be recorded by the project update tools.
+        const suppliedToRecorded: Array<[string, string]> = [
+          ['diameterMm', 'diameter'],
+          ['lengthMm', 'length'],
+          ['torqueNm', 'torque'],
+          ['radialForceN', 'force'],
+          ['rpm', 'rpm'],
+          ['materialId', 'materialId'],
+          ['targetSafetyFactor', 'safetyFactor'],
+          ['operatingTempC', 'temperature'],
+          ['bendingLoadCase', 'bendingLoadCase'],
+          ['criterion', 'criterion'],
+          ['deflectionLimitRatio', 'deflectionLimitRatio'],
+        ];
+        const conflicts = suppliedToRecorded
+          .filter(([toolKey, projectKey]) => {
+            const supplied = args?.[toolKey];
+            if (supplied === undefined) return false;
+            const recorded = saved[projectKey];
+            if (recorded === undefined || recorded === null) return true;
+            if (typeof supplied === 'number' && typeof recorded === 'number') {
+              return Math.abs(supplied - recorded) > Math.max(1e-9, Math.abs(recorded) * 1e-9);
+            }
+            return supplied !== recorded;
+          })
+          .map(([toolKey, projectKey]) => `${toolKey} does not match recorded project input ${projectKey}`);
+        if (conflicts.length > 0) {
+          throw new Error(`Shaft analysis blocked. Update and save project inputs before recalculation: ${conflicts.join('; ')}.`);
         }
+
+        const { inputs, material } = resolveShaftAnalysisInputs(saved);
+        const common = {
+          ...args,
+          projectId: activeProjectId,
+          diameterMm: inputs.diameterMm,
+          lengthMm: inputs.lengthMm,
+          torqueNm: inputs.torqueNm,
+          radialForceN: inputs.radialForceN,
+          rpm: inputs.rpm,
+          targetSafetyFactor: inputs.targetSafetyFactor,
+          operatingTempC: inputs.operatingTempC,
+          bendingLoadCase: inputs.bendingLoadCase,
+          criterion: inputs.criterion,
+          deflectionLimitRatio: inputs.deflectionLimitRatio,
+        };
+        toolArgs = name === 'run_complete_shaft_analysis'
+          ? { ...common, materialId: material.id }
+          : {
+              ...common,
+              yieldStrengthMPa: material.yieldStrength,
+              tensileStrengthMPa: material.tensileStrength,
+              elasticModulusGPa: material.elasticModulus,
+            };
       }
       const { output, log } = this.executeTool(name, toolArgs);
       toolLogs.push(log);
