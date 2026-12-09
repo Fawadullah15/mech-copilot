@@ -2135,8 +2135,30 @@ export class EngineeringAgent {
     if (lengthMatch) {
       const newL = parseFloat(lengthMatch[1]);
       const activeP = this.getActiveProject();
-      const projId = activeP?.id || this.context.projectId || 'proj-mem-test';
-      const prevL = activeP?.parameters?.length ?? currentParams.length;
+      if (!activeP) {
+        return {
+          message: { role: 'assistant', content: 'Select an active saved shaft project before changing its length. I will not create or substitute a project identifier.' },
+          toolsUsed: [],
+          toolExecutionLogs: [],
+          operationState: 'Waiting for Information',
+          provider: 'offline',
+          providerStatus: 'Active Project Required',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+      if (!Number.isFinite(newL) || newL <= 0) {
+        return {
+          message: { role: 'assistant', content: 'A finite positive shaft length in millimetres is required. No project changes were made.' },
+          toolsUsed: [],
+          toolExecutionLogs: [],
+          operationState: 'Waiting for Information',
+          provider: 'offline',
+          providerStatus: 'Valid Shaft Length Required',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+      const projId = activeP.id;
+      const prevL = activeP.parameters?.length ?? currentParams.length;
       const d = activeP?.parameters?.diameter ?? currentParams.diameter;
       const T = activeP?.parameters?.torque ?? currentParams.torque;
       const F = activeP?.parameters?.force ?? currentParams.force;
@@ -2167,7 +2189,7 @@ export class EngineeringAgent {
             `- **Bending Normal Stress ($\\sigma_b$):** **${analysisRes.bendingStressMPa?.toFixed(1)} MPa**\n` +
             `- **Max Centerline Deflection ($\\delta_{\\max}$):** **${analysisRes.maxDeflectionMm?.toFixed(3)} mm** (Limit: ${(newL / currentParams.deflectionLimitRatio).toFixed(3)} mm, L/${currentParams.deflectionLimitRatio})\n` +
             `- **Factor of Safety ($n$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Solver status: **${String(analysisRes.status || 'not reported').toUpperCase()}**)\\n\\n` +
-            `*Parametric CAD model regenerated and SQLite record updated.*`,
+            `*JSON CAD preview specification updated and project record saved. No solid mesh was generated or validated.*`,
         },
         toolsUsed,
         toolExecutionLogs: toolLogs,
