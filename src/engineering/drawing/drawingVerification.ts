@@ -21,7 +21,7 @@ export function runDesignVerification(
     geomMsg = 'Non-physical geometry: Diameter and length must be strictly positive.';
   } else if (slenderness > 40) {
     geomStatus = 'Warning';
-    geomMsg = `High slenderness ratio (L/D = ${slenderness.toFixed(1)} > 40). Excessive deflection or whirling vibration risk.`;
+    geomMsg = `High slenderness ratio (L/D = ${slenderness.toFixed(1)} > 40). Shaft stiffness and critical-speed analysis are required; whirling vibration is not calculated here.`;
   } else if (slenderness < 1.5) {
     geomStatus = 'Warning';
     geomMsg = `Low slenderness ratio (L/D = ${slenderness.toFixed(1)} < 1.5). Short stub shaft; shear deformation governs over bending.`;
@@ -121,7 +121,7 @@ export function runDesignVerification(
     title: 'Material Specification & Properties',
     status: matStatus,
     evaluatedValue: material ? `${material.name} (Sy=${material.yieldStrength} MPa)` : 'Unassigned',
-    requiredValue: 'Assigned certified grade with Sy > 0 MPa',
+    requiredValue: 'Assigned catalog grade with finite positive Sy, Su and E',
     message: matMsg,
     standardReference: 'ISO 683-1 / ASTM A29',
     timestamp: now,
@@ -261,14 +261,14 @@ export function runDesignVerification(
   checks.push({
     id: 'chk-warnings',
     category: 'WARNINGS',
-    title: 'Operational Deflection & Vibration Limit',
+    title: 'Deflection Limit Compliance',
     status: warnStatus,
     evaluatedValue: evaluatedWarnStr,
     requiredValue: typeof limitRatio === 'number' && Number.isFinite(limitRatio) && limitRatio > 0
       ? `Deflection ≤ L/${limitRatio}`
       : 'Explicit positive deflection limit ratio required',
     message: warnMsg,
-    standardReference: 'AGMA 9005-E02 / ISO 10816',
+    standardReference: 'Explicit project deflection ratio; vibration not evaluated',
     timestamp: now,
   });
 
