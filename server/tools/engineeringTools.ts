@@ -5000,12 +5000,12 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       if (Math.abs(geom.totalLength - L) > 1e-9 || Math.abs(geom.mainDia - d) > 1e-9) {
         return JSON.stringify({ success: false, tool: name, status: 'INPUT_OUT_OF_PREVIEW_RANGE', error: 'The visual CAD preview would clamp the recorded diameter or length. No geometry preview was generated.' });
       }
-      const cylindricalEnvelopeVolumeMm3 = Math.PI * Math.pow(d / 2, 2) * L;
+      const plainCylinderVolumeMm3 = Math.PI * Math.pow(d / 2, 2) * L;
       const material = p?.parameters?.materialId
         ? resolveEngineeringMaterial(p.parameters.materialId)
         : null;
-      const cylindricalEnvelopeMassUpperBoundKg = material && Number.isFinite(material.density) && material.density > 0
-        ? Math.round((cylindricalEnvelopeVolumeMm3 * 1e-9 * material.density) * 1000) / 1000
+      const plainCylinderMassEstimateKg = material && Number.isFinite(material.density) && material.density > 0
+        ? Math.round((plainCylinderVolumeMm3 * 1e-9 * material.density) * 1000) / 1000
         : null;
 
       if (p && (parsed.diameterMm || parsed.lengthMm)) {
@@ -5030,8 +5030,8 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           previewJournalLengthMm: geom.journalLength,
           previewFeaturesAreEngineeringInputs: false,
         },
-        cylindricalEnvelopeVolumeMm3,
-        cylindricalEnvelopeMassUpperBoundKg,
+        plainCylinderVolumeMm3,
+        plainCylinderMassEstimateKg,
         meshStatus: 'NOT_GENERATED',
         notEvaluatedChecks: ['Manufacturing dimensions and tolerances', 'Keyway/shoulder stress concentrations', 'Actual solid volume and mass', 'Mesh validity and CAD export inspection'],
         action: {
@@ -5113,12 +5113,12 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       if (Math.abs(geom.totalLength - L) > 1e-9 || Math.abs(geom.mainDia - d) > 1e-9) {
         return JSON.stringify({ success: false, tool: name, status: 'INPUT_OUT_OF_PREVIEW_RANGE', error: 'The visual CAD preview would clamp the recorded diameter or length. No geometry data was returned.' });
       }
-      const cylindricalEnvelopeVolumeMm3 = Math.PI * Math.pow(d / 2, 2) * L;
+      const plainCylinderVolumeMm3 = Math.PI * Math.pow(d / 2, 2) * L;
       const material = p?.parameters?.materialId
         ? resolveEngineeringMaterial(p.parameters.materialId)
         : null;
-      const cylindricalEnvelopeMassUpperBoundKg = material && Number.isFinite(material.density) && material.density > 0
-        ? Math.round((cylindricalEnvelopeVolumeMm3 * 1e-9 * material.density) * 1000) / 1000
+      const plainCylinderMassEstimateKg = material && Number.isFinite(material.density) && material.density > 0
+        ? Math.round((plainCylinderVolumeMm3 * 1e-9 * material.density) * 1000) / 1000
         : null;
 
       return JSON.stringify({
@@ -5138,8 +5138,8 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           keywayLengthMm: geom.keywayLength,
         },
         geometryPurpose: 'VISUAL_PREVIEW_ONLY',
-        cylindricalEnvelopeVolumeMm3,
-        cylindricalEnvelopeMassUpperBoundKg,
+        plainCylinderVolumeMm3,
+        plainCylinderMassEstimateKg,
         notEvaluatedChecks: ['Manufacturing dimensions and tolerances', 'Keyway/shoulder stress concentrations', 'Actual solid volume and mass', 'Mesh validity and CAD export inspection'],
       }, null, 2);
     }
