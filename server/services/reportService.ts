@@ -174,7 +174,7 @@ export class ReportService {
       executiveSummary: {
         objective: `Evaluate static shaft stress and deflection for the recorded envelope and operating inputs. This report is not a complete component design or manufacturing approval.`,
         operatingConditions: `Continuous operation at ${designParams.rpm} RPM with ${designParams.torque} N*m torque and ${designParams.force} N transverse radial load.`,
-        materialSummary: `${mat.name} (${(mat as any).standard || mat.designation || 'Catalog standard not recorded'}) with Sy = ${mat.yieldStrength} MPa, Su = ${mat.tensileStrength} MPa`,
+        materialSummary: `${mat.name} (${mat.specification || mat.standardDesignation || mat.designation || 'Catalog standard not recorded'}) with Sy = ${mat.yieldStrength} MPa, Su = ${mat.tensileStrength} MPa`,
         mainDimensions: `Recorded envelope: length = ${designParams.length} mm, main diameter = ${designParams.diameter} mm. Journal, shoulder, keyway and gear dimensions are not specified in the approved project inputs.`,
         outcome: `${designParams.criterion} equivalent stress of ${analysis.combinedStress.result.equivalentStressMPa.toFixed(1)} MPa gives a calculated FoS of ${analysis.safetyFactor.result.factorOfSafety.toFixed(2)}x against the stated target of ${designParams.safetyFactor.toFixed(1)}x. Solver status: ${analysis.overallStatus.toUpperCase()}.`,
         warnings: [
@@ -194,12 +194,19 @@ export class ReportService {
       material: {
         id: mat.id,
         name: mat.name,
-        standard: (mat as any).standard || mat.designation || 'Catalog standard not recorded',
+        standard: mat.specification || mat.standardDesignation || mat.designation || 'Catalog standard not recorded',
         yieldStrengthMPa: mat.yieldStrength,
         tensileStrengthMPa: mat.tensileStrength,
         elasticModulusGPa: mat.elasticModulus,
         poissonsRatio: mat.poissonsRatio ?? undefined,
         densityKgM3: mat.density,
+        condition: mat.condition || mat.heatTreatmentConditions || null,
+        verificationStatus: mat.verificationStatus || 'unverified',
+        sourceCitation: mat.sourceCitation || mat.source?.sourceName || 'Source citation not recorded',
+        sourceReferenceUrl: mat.source?.referenceUrl || null,
+        sourcePublicationDate: mat.source?.publicationDate || null,
+        sourceRetrievalDate: mat.source?.retrievalDate || null,
+        sourceConditions: mat.source?.conditions || null,
       },
       geometry: {
         totalLengthMm: geom.totalLength,
