@@ -1971,16 +1971,16 @@ export class EngineeringAgent {
         message: {
           role: 'assistant',
           content: `### 📐 Parametric CAD Model Generated\n\n` +
-            `The solid shaft geometry has been synthesized and compiled into the 3D CAD workspace:\n\n` +
+            `The shaft preview was generated from the recorded envelope dimensions. This is a geometry preview, not an engineering drawing or manufacturing release:\n\n` +
             `#### Model Envelope & Mesh Telemetry:\n` +
             `- **Outer Shaft Diameter ($d$):** **⌀${d} mm**\n` +
             `- **Total Span Length ($L$):** **${L} mm**\n` +
-            `- **Journal Diameter:** ⌀${geomRes.dimensions?.journalDiameterMm || (d * 0.9).toFixed(1)} mm\n` +
-            `- **Bounding Box:** ${dimsRes.dimensions?.boundingBox?.widthMm || d} × ${dimsRes.dimensions?.boundingBox?.heightMm || d} × ${dimsRes.dimensions?.boundingBox?.lengthMm || L} mm\n` +
-            `- **Volume:** **${geomRes.volumeMm3?.toLocaleString()} mm³**\n` +
-            `- **Estimated Mass:** **${geomRes.estimatedMassKg} kg** (AISI 4140 Steel, $\\rho = 7850\\text{ kg/m}^3$)\n` +
-            `- **Mesh Status:** **VALID** (${regenRes.vertexCount || 384} vertices)\n\n` +
-            `*Parametric CAD model ready in 3D viewport.*`,
+            `- **Journal Diameter:** Not specified as a verified project dimension\n` +
+            `- **Bounding Box:** ${dimsRes.dimensions?.boundingBox ? `${dimsRes.dimensions.boundingBox.widthMm} × ${dimsRes.dimensions.boundingBox.heightMm} × ${dimsRes.dimensions.boundingBox.lengthMm} mm` : 'Not reported by geometry inspection'}\n` +
+            `- **Volume:** **${typeof geomRes.volumeMm3 === 'number' && Number.isFinite(geomRes.volumeMm3) ? `${geomRes.volumeMm3.toLocaleString()} mm³` : 'Not reported'}**\n` +
+            `- **Estimated Mass:** **${typeof geomRes.estimatedMassKg === 'number' && Number.isFinite(geomRes.estimatedMassKg) ? `${geomRes.estimatedMassKg} kg, using the selected catalog material density` : 'Not evaluated, selected material density is unavailable'}**\n` +
+            `- **Mesh Status:** ${regenRes.meshStatus || 'Not independently reported'} (${typeof regenRes.vertexCount === 'number' && Number.isFinite(regenRes.vertexCount) && regenRes.vertexCount > 0 ? `${regenRes.vertexCount} vertices` : 'vertex count not reported'})\n\n` +
+            `*CAD preview generated. Journal fits, shoulders, keyways, tolerances and drawing compliance remain unevaluated unless explicitly specified and checked.*`,
         },
         toolsUsed,
         toolExecutionLogs: toolLogs,
