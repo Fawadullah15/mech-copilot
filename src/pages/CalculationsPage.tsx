@@ -44,6 +44,7 @@ export default function CalculationsPage() {
 
   // 2. Bending
   const bending = calculateShaftBending({
+    loadCase: designParams.bendingLoadCase,
     force: { value: F, unit: 'N' },
     length: { value: L, unit: 'mm' },
     diameter: { value: d, unit: 'mm' },
@@ -52,7 +53,7 @@ export default function CalculationsPage() {
 
   // 3. Combined Multiaxial Stress
   const combined = calculateCombinedStress({
-    bendingStressMPa: bending.result.bendingStressMPa,
+    bendingStressMPa: designParams.bendingLoadCase ? bending.result.bendingStressMPa : Number.NaN,
     shearStressMPa: torsion.result.shearStressMPa,
     yieldStrengthMPa: yieldStrength,
     criterion,
@@ -61,6 +62,7 @@ export default function CalculationsPage() {
 
   // 4. Deflection
   const deflection = calculateShaftDeflection({
+    loadModel: designParams.bendingLoadCase,
     force: { value: F, unit: 'N' },
     length: { value: L, unit: 'mm' },
     diameter: { value: d, unit: 'mm' },
