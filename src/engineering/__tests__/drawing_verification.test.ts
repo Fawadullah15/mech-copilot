@@ -227,7 +227,7 @@ describe('Verification input completeness for safety criteria', () => {
       rpm: 1000, safetyFactor: 0.9, temperature: 20,
       bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises',
       deflectionLimitRatio: 1000,
-    }, validMaterial, undefined);
+    }, undefined, undefined);
     assert.strictEqual(report.checks.find((item) => item.category === 'INPUTS')!.status, 'Failed');
   });
 });
