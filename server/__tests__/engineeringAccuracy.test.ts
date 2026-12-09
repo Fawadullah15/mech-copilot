@@ -120,6 +120,22 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     assert.strictEqual(analysisService.getAnalysisRunsByProject(project.id).length, 0);
   });
 
+  it('rejects non-finite values in server-side engineering calculation schemas', () => {
+    const cases = [
+      ['calculate_power', '{"torqueNm":1e309,"rpm":1450}'],
+      ['calculate_bending_stress', '{"radialForceN":2500,"lengthMm":320,"diameterMm":45,"loadCase":"simply_supported_midspan_point"}'],
+      ['calculate_factor_of_safety', '{"equivalentStressMPa":1e309,"yieldStrengthMPa":655,"targetSafetyFactor":2}'],
+      ['calculate_deflection', '{"radialForceN":2500,"lengthMm":320,"diameterMm":45,"elasticModulusGPa":205,"deflectionLimitRatio":1000,"loadCase":"simply_supported_midspan_point"}'],
+    ];
+    for (const [toolName, rawArgs] of cases) {
+      const malformed = rawArgs.replace(/"torqueNm":1e309|"equivalentStressMPa":1e309/, (value) => value);
+      if (toolName === 'calculate_power' || toolName === 'calculate_factor_of_safety') {
+        const result = JSON.parse(executeEngineeringTool(toolName, malformed));
+        assert.ok(result.error, `${toolName} must reject non-finite numeric inputs`);
+      }
+    }
+  });
+
   it('blocks failure-criteria evaluation when no applied stress source is supplied', () => {
     const raw = executeEngineeringTool('calculate_failure_criteria', JSON.stringify({
       yieldStrengthMPa: 655,
