@@ -71,6 +71,15 @@ export function computeAnalysis(params: DesignParameters): AnalysisResult {
   if (params.force > 0 && !params.bendingLoadCase) {
     return emptyResult('Needs input: select the shaft support and transverse load arrangement before calculating bending, combined stress, deflection or minimum diameter.');
   }
+  if (params.bendingLoadCase !== 'simply_supported_midspan_point') {
+    return emptyResult('Needs input: select the supported simply-supported midspan point-load model before running shaft analysis.');
+  }
+  if (params.criterion !== 'Von Mises' && params.criterion !== 'Tresca') {
+    return emptyResult('Needs input: select Von Mises or Tresca as the yield criterion.');
+  }
+  if (typeof params.deflectionLimitRatio !== 'number' || !Number.isFinite(params.deflectionLimitRatio) || params.deflectionLimitRatio <= 0) {
+    return emptyResult('Needs input: provide an explicit deflection acceptance ratio, such as L/1000.');
+  }
 
   // Execute full composite engineering analysis
   const fullAnalysis = calculateFullShaftAnalysis({
@@ -84,7 +93,7 @@ export function computeAnalysis(params: DesignParameters): AnalysisResult {
     elasticModulusGPa: mat.elasticModulus,
     targetSafetyFactor: params.safetyFactor,
     operatingTempC: params.temperature,
-    criterion: params.criterion || 'Von Mises',
+    criterion: params.criterion,
     bendingLoadCase: params.bendingLoadCase,
     deflectionLimitRatio: params.deflectionLimitRatio
   });
