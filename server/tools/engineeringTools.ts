@@ -5323,6 +5323,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const limitRatio = parsed.deflectionLimitRatio;
       const allowableDeflection_mm = parsed.lengthMm / limitRatio;
       const compliant = deltaMax_mm <= allowableDeflection_mm;
+      ensureFiniteCalculation(name, { E_Pa, d_m, L_m, I_m4, deltaMax_m, deltaMax_mm, slopeRad, allowableDeflection_mm });
 
       return JSON.stringify({
         success: true,
