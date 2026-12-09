@@ -117,6 +117,9 @@ export class AnalysisService {
         )
         .map(([label]) => label);
 
+      if (params.torque === 0 && params.force === 0) {
+        missingOrInvalid.push('at least one nonzero applied load (transmitted torque or transverse force)');
+      }
       if (params.bendingLoadCase !== 'simply_supported_midspan_point') {
         missingOrInvalid.push('explicit supported load case (simply_supported_midspan_point)');
       }
