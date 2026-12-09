@@ -1035,44 +1035,87 @@ export function executeDomainExtensionTool(name: string, args: any, context?: an
   }
 
   if (name === 'calculate_fatigue_and_stress_concentration') {
-    const matId = String(input.materialId || project?.parameters?.materialId || 'aisi-4140');
-    const fatMat = getMaterialFatigueData(matId) || getMaterialFatigueData('aisi-4140')!;
-    const d = Number(input.diameterMm || project?.parameters?.diameter || 45);
+    const matId = input.materialId ?? project?.parameters?.materialId;
+    const d = input.diameterMm ?? project?.parameters?.diameter;
+    const operatingTempC = input.operatingTempC ?? project?.parameters?.temperature;
+    const rpm = input.rpm ?? project?.parameters?.rpm;
+    const altStress = input.alternatingStressMpa;
+    const meanStress = input.meanStressMpa;
+    const kf = input.kf;
+    const reliabilityPercent = input.reliabilityPercent;
+    const surfaceFinish = input.surfaceFinish;
+    const criterion = input.criterion;
+    const loadingMode = input.loadingMode;
+    const missing: string[] = [];
+    if (typeof matId !== 'string' || !matId.trim()) missing.push('materialId');
+    if (typeof d !== 'number' || !Number.isFinite(d) || d <= 0) missing.push('diameterMm');
+    if (typeof operatingTempC !== 'number' || !Number.isFinite(operatingTempC) || operatingTempC <= -273.15) missing.push('operatingTempC');
+    if (typeof rpm !== 'number' || !Number.isFinite(rpm) || rpm <= 0) missing.push('rpm');
+    if (typeof altStress !== 'number' || !Number.isFinite(altStress) || altStress < 0) missing.push('alternatingStressMpa');
+    if (typeof meanStress !== 'number' || !Number.isFinite(meanStress)) missing.push('meanStressMpa');
+    if (typeof kf !== 'number' || !Number.isFinite(kf) || kf <= 0) missing.push('verified fatigue stress concentration factor Kf');
+    if (typeof reliabilityPercent !== 'number' || !Number.isFinite(reliabilityPercent) || reliabilityPercent <= 0 || reliabilityPercent >= 100) missing.push('reliabilityPercent');
+    if (typeof surfaceFinish !== 'string' || !surfaceFinish.trim()) missing.push('surfaceFinish');
+    if (criterion !== 'goodman' && criterion !== 'gerber' && criterion !== 'soderberg') missing.push('fatigue criterion (Goodman, Gerber or Soderberg)');
+    if (loadingMode !== 'bending' && loadingMode !== 'axial' && loadingMode !== 'torsion') missing.push('loadingMode');
+    if (missing.length) {
+      return { success: false, status: 'INPUT_INCOMPLETE', missingInputs: missing, error: 'Fatigue evaluation requires verified stress, material, geometry, temperature, reliability and loading inputs. No fatigue life estimate was generated.' };
+    }
+    const fatMat = getMaterialFatigueData(matId);
+    if (!fatMat) {
+      return { success: false, status: 'INPUT_INCOMPLETE', error: `No fatigue data is available for material '${matId}'. Do not substitute another material.` };
+    }
     const marin = calculateMarinFactors({
       unmodifiedEnduranceLimitMpa: fatMat.unmodifiedEnduranceLimitMpa,
       sutMpa: fatMat.tensileStrengthMpa,
       diameterMm: d,
-      surfaceFinish: input.surfaceFinish || 'machined',
-      operatingTempC: Number(project?.parameters?.temperature || 25),
-      reliabilityPercent: 99,
-      loadingMode: 'bending',
+      surfaceFinish,
+      operatingTempC,
+      reliabilityPercent,
+      loadingMode,
     });
-    const modSe = marin.modifiedEnduranceLimitMpa;
-    const altStress = Number(input.alternatingStressMpa || 95);
-    const meanStress = Number(input.meanStressMpa || 45);
     const evalRes = evaluateFatigueLife({
       nominalAlternatingStressMpa: altStress,
       nominalMeanStressMpa: meanStress,
-      kf: Number(input.kf || 1.6),
-      modifiedEnduranceLimitMpa: modSe,
+      kf,
+      modifiedEnduranceLimitMpa: marin.modifiedEnduranceLimitMpa,
       material: fatMat,
-      criterion: 'goodman',
-      rpm: Number(input.rpm || project?.parameters?.rpm || 1450),
+      criterion,
+      rpm,
     });
     return { success: true, materialId: fatMat.materialId, marinFactors: marin, fatigueResult: evalRes };
   }
 
   if (name === 'calculate_vibration_critical_speed') {
-    const d = Number(input.diameterMm || project?.parameters?.diameter || 45);
-    const len = Number(input.lengthMm || project?.parameters?.length || 320);
-    const rpm = Number(input.rpm || project?.parameters?.rpm || 1450);
-    const matId = String(input.materialId || project?.parameters?.materialId || 'aisi-4140');
+    const d = input.diameterMm ?? project?.parameters?.diameter;
+    const len = input.lengthMm ?? project?.parameters?.length;
+    const rpm = input.rpm ?? project?.parameters?.rpm;
+    const matId = input.materialId ?? project?.parameters?.materialId;
+    const innerDiameter = input.innerDiameterMm;
+    const leftSupportZ = input.leftSupportPositionMm;
+    const rightSupportZ = input.rightSupportPositionMm;
+    const leftStiffness = input.leftSupportRadialStiffnessNPerM;
+    const rightStiffness = input.rightSupportRadialStiffnessNPerM;
+    const missing: string[] = [];
+    if (typeof d !== 'number' || !Number.isFinite(d) || d <= 0) missing.push('diameterMm');
+    if (typeof len !== 'number' || !Number.isFinite(len) || len <= 0) missing.push('lengthMm');
+    if (typeof rpm !== 'number' || !Number.isFinite(rpm) || rpm <= 0) missing.push('rpm');
+    if (typeof matId !== 'string' || !matId.trim()) missing.push('materialId');
+    if (typeof innerDiameter !== 'number' || !Number.isFinite(innerDiameter) || innerDiameter < 0 || innerDiameter >= d) missing.push('innerDiameterMm (zero for a solid shaft)');
+    if (typeof leftSupportZ !== 'number' || !Number.isFinite(leftSupportZ) || leftSupportZ < 0) missing.push('leftSupportPositionMm');
+    if (typeof rightSupportZ !== 'number' || !Number.isFinite(rightSupportZ) || rightSupportZ <= leftSupportZ || rightSupportZ > len) missing.push('rightSupportPositionMm');
+    if (typeof leftStiffness !== 'number' || !Number.isFinite(leftStiffness) || leftStiffness <= 0) missing.push('leftSupportRadialStiffnessNPerM');
+    if (typeof rightStiffness !== 'number' || !Number.isFinite(rightStiffness) || rightStiffness <= 0) missing.push('rightSupportRadialStiffnessNPerM');
+    if (missing.length) {
+      return { success: false, status: 'INPUT_INCOMPLETE', missingInputs: missing, error: 'Critical-speed analysis requires shaft geometry, material, operating speed and actual bearing support positions/stiffness. No idealized support defaults were applied.' };
+    }
     const mat = resolveEngineeringMaterial(matId);
+    if (!mat) return { success: false, status: 'INPUT_INCOMPLETE', error: `Material '${matId}' was not found in the catalog.` };
     const rotorInput = {
-      segments: [{ id: 'seg-1', length: len, outerDiameter: d, innerDiameter: 0, materialId: mat.id, elasticModulus: mat.elasticModulus, density: mat.density || 7850 }],
+      segments: [{ id: 'seg-1', length: len, outerDiameter: d, innerDiameter, materialId: mat.id, elasticModulus: mat.elasticModulus, density: mat.density }],
       supports: [
-        { id: 'brg-a', stationZ: Math.round(len * 0.1), type: 'rigid_pinned' as const, radialStiffness: 1e8, label: 'Bearing A' },
-        { id: 'brg-b', stationZ: Math.round(len * 0.9), type: 'rigid_pinned' as const, radialStiffness: 1e8, label: 'Bearing B' },
+        { id: 'brg-a', stationZ: leftSupportZ, type: input.leftSupportType || 'rigid_pinned', radialStiffness: leftStiffness, label: input.leftSupportLabel || 'Bearing A' },
+        { id: 'brg-b', stationZ: rightSupportZ, type: input.rightSupportType || 'rigid_pinned', radialStiffness: rightStiffness, label: input.rightSupportLabel || 'Bearing B' },
       ],
       operatingSpeedRpm: rpm,
     };
