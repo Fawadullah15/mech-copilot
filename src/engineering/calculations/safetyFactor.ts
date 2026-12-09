@@ -16,15 +16,24 @@ import { formatEngineeringValue } from '../units';
 export function calculateFactorOfSafety(
   inputs: SafetyFactorInputs
 ): EngineeringCalculationResult<SafetyFactorResultData> {
-  const strengthMPa = Number.isFinite(inputs.strengthMPa) ? inputs.strengthMPa : 655;
-  const appliedStressMPa = Number.isFinite(inputs.appliedStressMPa) ? inputs.appliedStressMPa : 0;
-  const targetSafetyFactor =
-    Number.isFinite(inputs.targetSafetyFactor) && inputs.targetSafetyFactor > 0 ? inputs.targetSafetyFactor : 2.0;
+  const strengthMPa = inputs.strengthMPa;
+  const appliedStressMPa = inputs.appliedStressMPa;
+  const targetSafetyFactor = inputs.targetSafetyFactor;
   const type = inputs.type ?? 'yield';
+
+  if (!Number.isFinite(strengthMPa) || strengthMPa <= 0) {
+    throw new Error('A verified positive material strength in MPa is required for factor-of-safety evaluation.');
+  }
+  if (!Number.isFinite(appliedStressMPa) || appliedStressMPa <= 0) {
+    throw new Error('A finite positive applied equivalent stress in MPa is required for factor-of-safety evaluation; zero or missing stress is not a valid design result.');
+  }
+  if (!Number.isFinite(targetSafetyFactor) || targetSafetyFactor <= 0) {
+    throw new Error('An explicit finite positive target factor of safety is required for factor-of-safety evaluation.');
+  }
 
   const warnings: string[] = [];
 
-  const FoS = appliedStressMPa > 0 ? strengthMPa / appliedStressMPa : 999;
+  const FoS = strengthMPa / appliedStressMPa;
   const marginPercent = ((FoS - targetSafetyFactor) / targetSafetyFactor) * 100;
   const allowableStressMPa = strengthMPa / targetSafetyFactor;
 
