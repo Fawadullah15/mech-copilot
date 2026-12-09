@@ -74,12 +74,12 @@ export const createProjectSchema = z.object({
   length: z.number().positive().optional().describe('Initial shaft span length in mm'),
   torque: z.number().nonnegative().optional().describe('Applied torque in N·m'),
   force: z.number().nonnegative().optional().describe('Radial transverse force in N'),
-  rpm: z.number().nonnegative().optional().describe('Operating speed in RPM'),
+  rpm: z.number().positive().optional().describe('Operating speed in RPM'),
   safetyFactor: z.number().positive().optional().describe('Target factor of safety'),
-  temperature: z.number().optional().describe('Operating temperature in °C'),
+  temperature: z.number().gt(-273.15).optional().describe('Operating temperature in °C'),
   bendingLoadCase: z.enum(['simply_supported_midspan_point']).optional().describe('Explicit support and transverse load model'),
   criterion: z.enum(['Von Mises', 'Tresca']).optional().describe('Failure criterion'),
-  deflectionLimitRatio: z.number().positive().optional().describe('Deflection screening ratio L/R (default 1000)'),
+  deflectionLimitRatio: z.number().positive().optional().describe('Explicit deflection screening ratio L/R'),
 });
 
 export const getProjectSchema = z.object({
@@ -101,9 +101,9 @@ export const updateProjectSchema = z.object({
   length: z.number().positive().optional().describe('Shaft span length in mm'),
   torque: z.number().nonnegative().optional().describe('Transmitted torque in N·m'),
   force: z.number().nonnegative().optional().describe('Radial bending force in N'),
-  rpm: z.number().nonnegative().optional().describe('Rotational speed in RPM'),
+  rpm: z.number().positive().optional().describe('Rotational speed in RPM'),
   safetyFactor: z.number().positive().optional().describe('Target factor of safety'),
-  temperature: z.number().optional().describe('Operating temperature in °C'),
+  temperature: z.number().gt(-273.15).optional().describe('Operating temperature in °C'),
   criterion: z.enum(['Von Mises', 'Tresca']).optional().describe('Yield failure criterion'),
   deflectionLimitRatio: z.number().positive().optional().describe('Deflection screening ratio'),
 });
@@ -165,7 +165,7 @@ export const createShaftSchema = z.object({
   materialId: z.string().optional().describe('Assigned material identifier, if known'),
   torqueNm: z.number().nonnegative().optional().describe('Applied torque in N·m, if known'),
   radialForceN: z.number().nonnegative().optional().describe('Transverse radial force in N, if known'),
-  rpm: z.number().nonnegative().optional().describe('Rotational speed in RPM, if known'),
+  rpm: z.number().positive().optional().describe('Rotational speed in RPM, if known'),
   safetyFactor: z.number().positive().optional().describe('Required factor of safety, if known'),
 });
 
@@ -175,7 +175,7 @@ export const updateShaftSchema = z.object({
   lengthMm: z.number().positive().optional().describe('New shaft length in mm'),
   torqueNm: z.number().nonnegative().optional().describe('New torque in N·m'),
   radialForceN: z.number().nonnegative().optional().describe('New radial force in N'),
-  rpm: z.number().nonnegative().optional().describe('New RPM'),
+  rpm: z.number().positive().optional().describe('New RPM'),
 });
 
 export const addShaftSectionSchema = z.object({
@@ -233,7 +233,6 @@ export const calculateCombinedStressSchema = z.object({
 export const calculateFactorOfSafetySchema = z.object({
   equivalentStressMPa: z.number().positive().describe('Equivalent stress in MPa (von Mises or Tresca)'),
   yieldStrengthMPa: z.number().positive().describe('Material tensile yield strength Sy in MPa'),
-  targetSafetyFactor: z.number().positive().describe('Explicit target factor of safety'),
   targetSafetyFactor: z.number().positive().describe('Explicit required design safety factor'),
 });
 
@@ -247,7 +246,7 @@ export const calculateRequiredDiameterSchema = z.object({
   yieldStrengthMPa: z.number().positive().optional().describe('Verified material yield strength in MPa'),
   safetyFactor: z.number().positive().describe('Explicit target factor of safety'),
   criterion: z.enum(['Tresca', 'Von Mises']).describe('Explicit failure criterion'),
-  elasticModulusGPa: z.number().optional().describe('Material elastic modulus in GPa'),
+  elasticModulusGPa: z.number().positive().optional().describe('Material elastic modulus in GPa'),
   deflectionLimitRatio: z.number().positive().optional().describe('Explicit deflection limit ratio; omit only to report deflection as not evaluated'),
 });
 
@@ -266,7 +265,7 @@ export const validateDesignSchema = z.object({
   lengthMm: z.number().positive().optional().describe('Shaft length in mm'),
   torqueNm: z.number().nonnegative().optional().describe('Torque in N·m'),
   radialForceN: z.number().nonnegative().optional().describe('Radial force in N'),
-  rpm: z.number().nonnegative().optional().describe('RPM'),
+  rpm: z.number().positive().optional().describe('RPM'),
   materialId: z.string().optional().describe('Material identifier'),
   safetyFactor: z.number().positive().optional().describe('Target safety factor'),
   bendingLoadCase: z.enum(['simply_supported_midspan_point']).optional().describe('Explicit support and transverse load model'),
