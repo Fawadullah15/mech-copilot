@@ -229,12 +229,12 @@ class PDFWriter {
     if (isPass) {
       lines.push('0.85 0.95 0.88 rg 40 370 515.28 50 re f');
       lines.push('0.15 0.60 0.25 RG 1.5 w 40 370 515.28 50 re S');
-      lines.push('BT /F2 12 Tf 55 400 Td (DESIGN STATUS: COMPLIANT / PASSED) Tj ET');
+      lines.push('BT /F2 12 Tf 55 400 Td (STATIC CHECK STATUS: PASSED) Tj ET');
       lines.push('BT /F1 9 Tf 55 385 Td (Only the listed static checks were evaluated. Unchecked failure modes and manufacturing controls remain outside this report.) Tj ET');
     } else {
       lines.push('0.98 0.92 0.85 rg 40 370 515.28 50 re f');
       lines.push('0.85 0.45 0.10 RG 1.5 w 40 370 515.28 50 re S');
-      lines.push(`BT /F2 12 Tf 55 400 Td (DESIGN STATUS: ${this.escape(report.verification.overallStatus.toUpperCase())}) Tj ET`);
+      lines.push(`BT /F2 12 Tf 55 400 Td (STATIC CHECK STATUS: ${this.escape(report.verification.overallStatus.toUpperCase())}) Tj ET`);
       lines.push('BT /F1 9 Tf 55 385 Td (Attention required: verification flagged active warnings or incomplete checks.) Tj ET');
     }
 
@@ -259,7 +259,7 @@ class PDFWriter {
     lines.push(`BT /F1 9.5 Tf 50 664 Td (Specified Design Safety Factor:) Tj /F2 9.5 Tf 260 664 Td (${report.designRequirements.targetSafetyFactor.toFixed(2)}x) Tj ET`);
 
     // Section 3: Material Information
-    lines.push('BT /F2 13 Tf 40 625 Td (3. CERTIFIED MATERIAL PROPERTIES) Tj ET');
+    lines.push('BT /F2 13 Tf 40 625 Td (3. VERIFIED CATALOG MATERIAL PROPERTIES) Tj ET');
     lines.push('0.14 0.38 0.92 RG 1 w 40 618 515.28 0 re S');
 
     lines.push(`BT /F1 9.5 Tf 50 600 Td (Assigned Material Grade:) Tj /F2 9.5 Tf 260 600 Td (${this.escape(report.material.name)}) Tj ET`);
