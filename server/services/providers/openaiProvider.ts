@@ -260,14 +260,14 @@ export async function processOpenAIChat(
       return {
         message: {
           role: 'assistant',
-          content: `### 🔒 Permission Denied\n\n${blockedError}`,
+          content: `### Engineering tool execution blocked\n\n${blockedError}`,
         },
         toolsUsed,
         toolExecutionLogs,
         operationState: 'Failed',
         engineeringResult,
         provider: 'openai',
-        providerStatus: 'Permission Denied',
+        providerStatus: 'Tool Execution Blocked',
         model,
       };
     }
