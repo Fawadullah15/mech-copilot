@@ -3256,6 +3256,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         typeof value !== 'number' || !Number.isFinite(value) ||
         (rule === 'positive' ? value <= 0 : value < 0)
       ).map(([label]) => label);
+      if (params.torque === 0 && params.force === 0) missing.push('at least one nonzero applied load');
       if (params.bendingLoadCase !== 'simply_supported_midspan_point') missing.push('explicit supported load case');
       if (params.criterion !== 'Von Mises' && params.criterion !== 'Tresca') missing.push('explicit yield criterion');
 
@@ -5329,6 +5330,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         material: { id: mat.id, name: mat.name },
         torsionalShearMPa: analysis.torsion.result.shearStressMPa,
         bendingStressMPa: analysis.bending.result.bendingStressMPa,
+        bendingMomentNm: analysis.bending.result.bendingMomentNm,
         equivalentStressMPa: analysis.combinedStress.result.equivalentStressMPa,
         maxDeflectionMm: analysis.deflection.result.maxDeflectionMm,
         allowableDeflectionMm: analysis.deflection.result.allowableDeflectionMm,
