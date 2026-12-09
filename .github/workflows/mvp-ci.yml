@@ -28,8 +28,17 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Set up Python for CAD fixtures
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
       - name: Install dependencies
         run: npm ci
+      - name: Install OpenCASCADE Python bindings
+        run: python -m pip install --disable-pip-version-check cadquery-ocp
+      - name: Generate deterministic CAD fixtures
+        run: python server/__tests__/fixtures/generateOcpFixtures.py .
       - name: Run complete test suite
         run: npm test
       - name: Build production frontend
