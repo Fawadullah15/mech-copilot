@@ -122,6 +122,21 @@ describe('Torsional Stress (Textbook Verification)', () => {
     // d_min = (16 * 1000 / (pi * 62.5e6))^(1/3) = 0.04335 m = 43.35 mm
     assert.ok(Math.abs(req.requiredDiameterMm - 43.35) < 0.2);
   });
+
+  it('refuses to invent allowable shear stress or a target safety factor', () => {
+    assert.throws(
+      () => calculateRequiredTorsionDiameter(1000),
+      /verified positive material yield strength or an explicit allowable shear stress/i
+    );
+    assert.throws(
+      () => calculateRequiredTorsionDiameter(1000, 'N·m', undefined, 250),
+      /positive target factor of safety is required/i
+    );
+    assert.throws(
+      () => calculateRequiredTorsionDiameter(0, 'N·m', 62.5),
+      /finite positive torque is required/i
+    );
+  });
 });
 
 describe('Bending Stress (Textbook Verification)', () => {
