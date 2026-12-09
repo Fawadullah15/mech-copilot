@@ -123,6 +123,9 @@ export class AnalysisService {
         )
         .map(([label]) => label);
 
+      if (typeof params.safetyFactor === 'number' && params.safetyFactor < 1) {
+        missingOrInvalid.push('target factor of safety of at least 1.0');
+      }
       if (params.torque === 0 && params.force === 0) {
         missingOrInvalid.push('at least one nonzero applied load (transmitted torque or transverse force)');
       }
