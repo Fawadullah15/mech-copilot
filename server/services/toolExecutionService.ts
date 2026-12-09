@@ -200,7 +200,7 @@ export function startAgentExecution(
 
 export function finishAgentExecution(
   agentExecutionId: string,
-  status: 'completed' | 'awaiting_approval' | 'approved' | 'rejected' | 'executed' | 'failed' | 'interrupted',
+  status: 'attempted' | 'completed' | 'awaiting_approval' | 'approved' | 'rejected' | 'executed' | 'failed' | 'interrupted',
   summary: string,
   database: DatabaseSync = getDb()
 ): void {
