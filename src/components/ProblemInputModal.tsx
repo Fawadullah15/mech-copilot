@@ -16,7 +16,7 @@ const EXAMPLE_PROBLEMS = [
 ];
 
 export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModalProps) {
-  const { createNewProject, applyRecommendation, runAnalysis, sendCopilotMessage, setActivePage, setCopilotOpen, updateDesignParam } = useApp();
+  const { createNewProject, applyRecommendation, sendCopilotMessage, setActivePage, setCopilotOpen, allMaterials } = useApp();
   const [projectName, setProjectName] = useState('');
   const [engineeringPurpose, setEngineeringPurpose] = useState('');
   const [inputProblem, setInputProblem] = useState('');
@@ -38,12 +38,18 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
     setSubmitting(true);
     try {
       const patch: Record<string, any> = { bendingLoadCase };
-      if (parsed.torque) patch.torque = parsed.torque;
-      if (parsed.rpm) patch.rpm = parsed.rpm;
-      if (parsed.safetyFactor) patch.safetyFactor = parsed.safetyFactor;
-      if (parsed.diameter) patch.diameter = parsed.diameter;
-      if (parsed.length) patch.length = parsed.length;
-      if (parsed.material) patch.material = parsed.material;
+      if (parsed.torque !== undefined) patch.torque = parsed.torque;
+      if (parsed.rpm !== undefined) patch.rpm = parsed.rpm;
+      if (parsed.safetyFactor !== undefined) patch.safetyFactor = parsed.safetyFactor;
+      if (parsed.diameter !== undefined) patch.diameter = parsed.diameter;
+      if (parsed.length !== undefined) patch.length = parsed.length;
+      const matchedMaterial = parsed.material
+        ? allMaterials.find((material) =>
+            material.name.toLowerCase().includes(parsed.material!.toLowerCase()) ||
+            parsed.material!.toLowerCase().includes(material.name.toLowerCase())
+          )
+        : undefined;
+      if (matchedMaterial) patch.materialId = matchedMaterial.id;
 
       if (projectName.trim()) {
         await createNewProject({
@@ -51,11 +57,12 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
           description: engineeringPurpose.trim() || inputProblem.trim(),
           type: projectName.toLowerCase().includes('gear') ? 'Gearbox Design' : 'Shaft Design',
           parameters: {
-            ...(parsed.torque ? { torque: parsed.torque } : {}),
-            ...(parsed.rpm ? { rpm: parsed.rpm } : {}),
-            ...(parsed.safetyFactor ? { safetyFactor: parsed.safetyFactor } : {}),
-            ...(parsed.diameter ? { diameter: parsed.diameter } : {}),
-            ...(parsed.length ? { length: parsed.length } : {}),
+            ...(parsed.torque !== undefined ? { torque: parsed.torque } : {}),
+            ...(parsed.rpm !== undefined ? { rpm: parsed.rpm } : {}),
+            ...(parsed.safetyFactor !== undefined ? { safetyFactor: parsed.safetyFactor } : {}),
+            ...(parsed.diameter !== undefined ? { diameter: parsed.diameter } : {}),
+            ...(parsed.length !== undefined ? { length: parsed.length } : {}),
+            ...(matchedMaterial ? { materialId: matchedMaterial.id } : {}),
             bendingLoadCase,
           },
         });
