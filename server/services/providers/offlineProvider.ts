@@ -344,8 +344,8 @@ export function processOfflineChat(
   // Weight reduction is a constrained optimization request, not a simple geometry edit.
   // Do not propose a lighter shaft until the baseline and acceptance constraints are recorded.
   const isWeightOptimizationRequest =
-    /\\b(reduce|minimi[sz]e|lighten|lower)\\b/i.test(query) &&
-    /\\b(weight|mass)\\b/i.test(query);
+    /\b(reduce|minimi[sz]e|lighten|lower)\b/i.test(query) &&
+    /\b(weight|mass)\b/i.test(query);
   if (isWeightOptimizationRequest) {
     const optimizationMissing = [
       ...fullAnalysisMissing,
@@ -358,7 +358,7 @@ export function processOfflineChat(
     return {
       message: {
         role: 'assistant',
-        content: `### Engineering information required for weight optimization\\n\\nNo geometry change or lighter material has been proposed. The baseline shaft and optimization constraints must be recorded first.\\n\\nMissing or unverified inputs: ${optimizationMissing.join('; ')}.\\n\\nPlease provide these constraints before an optimization study is run.`,
+        content: `### Engineering information required for weight optimization\n\\nNo geometry change or lighter material has been proposed. The baseline shaft and optimization constraints must be recorded first.\n\\nMissing or unverified inputs: ${optimizationMissing.join('; ')}.\n\nPlease provide these constraints before an optimization study is run.`,
       },
       toolsUsed: [],
       toolExecutionLogs: [],
