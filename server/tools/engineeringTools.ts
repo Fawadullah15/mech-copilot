@@ -83,7 +83,7 @@ export const createProjectSchema = z.object({
 });
 
 export const getProjectSchema = z.object({
-  projectId: z.string().optional().describe('Project identifier. Defaults to active or most recent project.'),
+  projectId: z.string().optional().describe('Explicit project identifier; otherwise the authenticated active project context is used.'),
   name: z.string().optional().describe('Optional project name lookup if ID is unknown.'),
 });
 
@@ -315,7 +315,7 @@ export const generateOrthographicDrawingSchema = z.object({
   projectId: z.string().optional().describe('Project identifier'),
   sheetSize: z.enum(['A4', 'A3', 'A2']).optional().default('A3').describe('Standard ISO drawing sheet size'),
   orientation: z.enum(['landscape', 'portrait']).optional().default('landscape').describe('Sheet orientation'),
-  projection: z.enum(['first-angle', 'third-angle']).optional().default('first-angle').describe('Orthographic projection standard'),
+  projection: z.enum(['first-angle', 'third-angle']).optional().describe('Orthographic projection standard; if omitted, a draft uses first-angle and requires confirmation before release'),
 });
 
 export const generateEngineeringReportSchema = z.object({
@@ -348,7 +348,7 @@ export const preparePrintDocumentSchema = z.object({
 
 export const validateDrawingDimensionsSchema = z.object({
   projectId: z.string().optional().describe('Project identifier for drawing validation.'),
-  toleranceClass: z.enum(['fine', 'medium', 'coarse']).optional().default('medium').describe('ISO 2768 tolerance class'),
+  toleranceClass: z.enum(['fine', 'medium', 'coarse']).optional().describe('Requested ISO 2768 class; this tool does not verify tolerance conformance'),
 });
 
 // Existing backward-compatibility schemas
@@ -626,7 +626,7 @@ export const toolMetadataRegistry: Record<string, ToolMetadata> = {
   get_project: {
     name: 'get_project',
     category: 'Project',
-    description: 'Retrieves current project parameters, metadata, and status from database.',
+    description: 'Retrieves current project parameters, metadata, and status from an explicit project or authenticated active project context.',
     permission: 'READ_ONLY',
     requiresApproval: false,
   },
@@ -972,7 +972,7 @@ export const toolMetadataRegistry: Record<string, ToolMetadata> = {
   validate_drawing_dimensions: {
     name: 'validate_drawing_dimensions',
     category: 'Drawing & Reporting',
-    description: 'Verifies drawing dimensional closure, keyway span fitting, and ISO 2768 tolerances.',
+    description: 'Checks the generated parametric model dimension chain and keyway span fit. It does not verify drawing tolerance conformance or an independent CAD artifact.',
     permission: 'READ_ONLY',
     requiresApproval: false,
   },
@@ -3475,15 +3475,16 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         return JSON.stringify({ success: false, error: `Material "${parsed.materialId}" not recognized.` });
       }
 
-      let targetId = parsed.projectId;
+      const targetId = parsed.projectId || context?.projectId;
       if (!targetId) {
-        const all = listScopedProjects();
-        if (all.length > 0) targetId = all[all.length - 1].id;
+        return JSON.stringify({ success: false, error: 'Select an explicit project or active project context before changing its material.' });
       }
-
-      if (targetId) {
-        updateProject(targetId, { parameters: { materialId: match.id } });
+      const verifiedMaterial = resolveEngineeringMaterial(parsed.materialId);
+      if (!verifiedMaterial || verifiedMaterial.verificationStatus !== 'verified' ||
+          !(verifiedMaterial.sourceCitation?.trim() || verifiedMaterial.source?.sourceName?.trim())) {
+        return JSON.stringify({ success: false, error: 'Material selection blocked: choose a verified catalog material with a traceable source citation.' });
       }
+      updateProject(targetId, { parameters: { materialId: verifiedMaterial.id } });
 
       return JSON.stringify({
         success: true,
@@ -3593,11 +3594,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         targetId = context?.projectId;
       }
       if (!targetId) {
-        const all = listScopedProjects();
-        if (all.length > 0) targetId = all[0].id;
-      }
-      if (!targetId) {
-        return JSON.stringify({ success: false, error: 'No active project found in database.' });
+        return JSON.stringify({ success: false, error: 'An explicit projectId, unique project name, or authenticated active project context is required.' });
       }
 
       const proj = getProjectById(targetId);
@@ -3625,11 +3622,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const parsed = updateProjectSchema.parse(args);
       let targetId = parsed.projectId || context?.projectId;
       if (!targetId) {
-        const all = listScopedProjects();
-        if (all.length > 0) targetId = all[0].id;
-      }
-      if (!targetId) {
-        return JSON.stringify({ success: false, error: 'No project found to update.' });
+        return JSON.stringify({ success: false, error: 'An explicit projectId or authenticated active project context is required before updating project inputs.' });
       }
 
       const paramKeys = new Set([
@@ -3683,13 +3676,9 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'save_project' || name === 'save_design_version') {
       const parsed = saveProjectSchema.parse(args);
-      let targetId = parsed.projectId;
+      const targetId = parsed.projectId || context?.projectId;
       if (!targetId) {
-        const all = listScopedProjects();
-        if (all.length > 0) targetId = all[all.length - 1].id;
-      }
-      if (!targetId) {
-        return JSON.stringify({ success: false, error: 'No project found to save.' });
+        return JSON.stringify({ success: false, error: 'An explicit projectId or authenticated active project context is required before saving a design version.' });
       }
 
       const proj = getProjectById(targetId);
@@ -3793,11 +3782,8 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       let d = parsed.diameterMm;
       let L = parsed.lengthMm;
       if (d === undefined || L === undefined) {
-        let p = parsed.projectId ? getProjectById(parsed.projectId) : null;
-        if (!p) {
-          const all = listScopedProjects();
-          if (all.length > 0) p = all[all.length - 1];
-        }
+        const projectId = parsed.projectId || context?.projectId;
+        const p = projectId ? getProjectById(projectId) : null;
         if (p) {
           d = d ?? p.parameters.diameter;
           L = L ?? p.parameters.length;
@@ -3982,11 +3968,8 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'generate_orthographic_drawing') {
       const parsed = generateOrthographicDrawingSchema.parse(args);
-      let targetProj = parsed.projectId ? getProjectById(parsed.projectId) : null;
-      if (!targetProj) {
-        const all = listScopedProjects();
-        if (all.length > 0) targetProj = all[all.length - 1];
-      }
+      const projectId = parsed.projectId || context?.projectId;
+      const targetProj = projectId ? getProjectById(projectId) : null;
       const params = {
         diameter: targetProj?.parameters.diameter,
         length: targetProj?.parameters.length,
@@ -4019,15 +4002,8 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'generate_engineering_report') {
       const parsed = generateEngineeringReportSchema.parse(args);
-      let targetId = parsed.projectId;
-      let proj = targetId ? getProjectById(targetId) : null;
-      if (!proj) {
-        const all = listScopedProjects();
-        if (all.length > 0) {
-          proj = all[all.length - 1];
-          targetId = proj.id;
-        }
-      }
+      const targetId = parsed.projectId || context?.projectId;
+      const proj = targetId ? getProjectById(targetId) : null;
       if (!proj || !targetId) {
         return JSON.stringify({ success: false, tool: name, status: 'INPUT_INCOMPLETE', error: 'A valid project with complete shaft design inputs is required before report generation.' });
       }
@@ -4076,12 +4052,19 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'export_pdf_report') {
       const parsed = exportPdfReportSchema.parse(args);
-      let targetId = parsed.projectId;
+      const targetId = parsed.projectId || context?.projectId;
       if (!targetId) {
-        const all = listScopedProjects();
-        if (all.length > 0) targetId = all[all.length - 1].id;
+        return JSON.stringify({ success: false, tool: name, status: 'INPUT_INCOMPLETE', error: 'An explicit projectId or authenticated active project context is required before PDF export.' });
       }
-      targetId = targetId || 'default-proj';
+      const targetProject = getProjectById(targetId);
+      if (!targetProject) {
+        return JSON.stringify({ success: false, tool: name, status: 'INPUT_INCOMPLETE', error: 'The selected project could not be loaded.' });
+      }
+      try {
+        resolveShaftAnalysisInputs(targetProject.parameters || {});
+      } catch (error: any) {
+        return JSON.stringify({ success: false, tool: name, status: 'INPUT_INCOMPLETE', error: error?.message || 'Complete verified shaft inputs are required before PDF export.' });
+      }
       const docBundle = reportService.generateAndSaveReportDocuments(targetId, {
         generatedBy: context?.userId,
         aiAssisted: true,
@@ -4113,12 +4096,19 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'prepare_print_document') {
       const parsed = preparePrintDocumentSchema.parse(args);
-      let targetId = parsed.projectId;
+      const targetId = parsed.projectId || context?.projectId;
       if (!targetId) {
-        const all = listScopedProjects();
-        if (all.length > 0) targetId = all[all.length - 1].id;
+        return JSON.stringify({ success: false, tool: name, status: 'INPUT_INCOMPLETE', error: 'An explicit projectId or authenticated active project context is required before preparing a print document.' });
       }
-      targetId = targetId || 'default-proj';
+      const targetProject = getProjectById(targetId);
+      if (!targetProject) {
+        return JSON.stringify({ success: false, tool: name, status: 'INPUT_INCOMPLETE', error: 'The selected project could not be loaded.' });
+      }
+      try {
+        resolveShaftAnalysisInputs(targetProject.parameters || {});
+      } catch (error: any) {
+        return JSON.stringify({ success: false, tool: name, status: 'INPUT_INCOMPLETE', error: error?.message || 'Complete verified shaft inputs are required before printing.' });
+      }
       const docBundle = reportService.generateAndSaveReportDocuments(targetId, {
         generatedBy: context?.userId,
         aiAssisted: true,
@@ -4154,15 +4144,8 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'run_design_verification') {
       const parsed = runDesignVerificationSchema.parse(args);
-      let targetId = parsed.projectId;
-      let proj = targetId ? getProjectById(targetId) : null;
-      if (!proj) {
-        const all = listScopedProjects();
-        if (all.length > 0) {
-          proj = all[all.length - 1];
-          targetId = proj.id;
-        }
-      }
+      const targetId = parsed.projectId || context?.projectId;
+      const proj = targetId ? getProjectById(targetId) : null;
       if (!proj) {
         return JSON.stringify({ success: false, tool: name, error: 'A project with recorded shaft design inputs is required for verification.' }, null, 2);
       }
@@ -4208,15 +4191,8 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'validate_drawing_dimensions') {
       const parsed = validateDrawingDimensionsSchema.parse(args);
-      let targetId = parsed.projectId;
-      let proj = targetId ? getProjectById(targetId) : null;
-      if (!proj) {
-        const all = listScopedProjects();
-        if (all.length > 0) {
-          proj = all[all.length - 1];
-          targetId = proj.id;
-        }
-      }
+      const targetId = parsed.projectId || context?.projectId;
+      const proj = targetId ? getProjectById(targetId) : null;
       const params = {
         diameter: proj?.parameters.diameter,
         length: proj?.parameters.length,
@@ -4258,11 +4234,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'export_drawing') {
       const parsed = exportDrawingSchema.parse(args);
-      let targetId = parsed.projectId || context?.projectId;
-      if (!targetId) {
-        const all = listScopedProjects();
-        if (all.length > 0) targetId = all[all.length - 1].id;
-      }
+      const targetId = parsed.projectId || context?.projectId;
       if (!targetId) {
         return JSON.stringify({
           success: false,
@@ -4311,13 +4283,9 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'get_project_revision_history') {
       const parsed = getProjectRevisionHistorySchema.parse(args);
-      let targetId = parsed.projectId;
+      const targetId = parsed.projectId || context?.projectId;
       if (!targetId) {
-        const all = listScopedProjects();
-        if (all.length > 0) targetId = all[all.length - 1].id;
-      }
-      if (!targetId) {
-        return JSON.stringify({ success: true, versions: [] });
+        return JSON.stringify({ success: false, error: 'An explicit projectId or authenticated active project context is required to retrieve revision history.' });
       }
 
       const versions = getVersionsByProjectId(targetId);
@@ -5771,7 +5739,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // PROMPT 13 PROJECT LIFECYCLE & PERSISTENT CONTEXT TOOLS
     // ------------------------------------------------------------------------
     const resolveAuthorizedProjectId = (explicitId?: string, writeRequired = false): string => {
-      const candidateId = explicitId || context?.projectId || listScopedProjects()[0]?.id;
+      const candidateId = explicitId || context?.projectId;
       if (!candidateId) {
         throw new Error('No accessible project found in workspace.');
       }
