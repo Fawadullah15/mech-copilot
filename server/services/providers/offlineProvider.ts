@@ -358,7 +358,7 @@ export function processOfflineChat(
     if (!hasExplicitAppliedLoad) missing.push('At least one nonzero applied load (torque or transverse force)');
     if (!hasExplicitSpan) missing.push('Shaft Span Length (Distance between bearing supports in mm)');
     if (!hasExplicitForce) missing.push('Transverse Radial Load (Bending force from gears/pulleys in N)');
-    if (!hasExplicitFoS) missing.push('Design Factor of Safety (Target safety margin)');
+    if (!hasExplicitFoS) missing.push('Target factor of safety of at least 1.0');
     if (!hasExplicitTemperature) missing.push('Operating temperature (°C)');
     if (!hasExplicitLoadCase) missing.push('Explicit simply-supported midspan point-load arrangement');
     if (!hasExplicitCriterion) missing.push('Yield criterion (Von Mises or Tresca)');
@@ -768,7 +768,7 @@ export function processOfflineChat(
     const missingSizing: string[] = [];
     if (!activeMat && !(typeof params.yieldStrengthMPa === 'number' && params.yieldStrengthMPa > 0)) missingSizing.push('catalog material or explicit yield strength');
     if (typeof params.torque !== 'number' || !Number.isFinite(params.torque) || params.torque < 0) missingSizing.push('transmitted torque');
-    if (!hasExplicitFoS) missingSizing.push('target factor of safety');
+    if (!hasExplicitFoS) missingSizing.push('target factor of safety of at least 1.0');
     if (!hasExplicitCriterion) missingSizing.push('yield criterion');
     if ((params.force !== undefined || params.length !== undefined) &&
         (typeof params.force !== 'number' || typeof params.length !== 'number' || params.length <= 0 || !hasExplicitLoadCase)) {
@@ -1039,7 +1039,7 @@ export function processOfflineChat(
     const missing: string[] = [];
     if (typeof params.torque !== 'number' || !Number.isFinite(params.torque) || params.torque < 0) missing.push('transmitted torque (N·m)');
     if (typeof yieldStrengthForSizing !== 'number' || !Number.isFinite(yieldStrengthForSizing) || yieldStrengthForSizing <= 0) missing.push('catalog material or explicit yield strength (MPa)');
-    if (!hasExplicitFoS) missing.push('target factor of safety');
+    if (!hasExplicitFoS) missing.push('target factor of safety of at least 1.0');
     if (!hasExplicitCriterion) missing.push('yield criterion (Von Mises or Tresca)');
     const hasBendingInputs = params.force !== undefined || params.length !== undefined;
     if (hasBendingInputs) {
