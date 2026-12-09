@@ -128,7 +128,7 @@ export interface DeflectionInputs {
   length: ValueWithUnit<LengthUnit> | number; // mm
   diameter: ValueWithUnit<LengthUnit> | number; // mm
   elasticModulus: ValueWithUnit<StressUnit> | number; // GPa
-  loadModel: ShaftBendingLoadCase;
+  loadModel?: ShaftBendingLoadCase;
   deflectionLimitRatio?: number; // Optional acceptance limit; no implicit ratio is applied
 }
 
