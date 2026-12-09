@@ -33,10 +33,11 @@ jobs:
         with:
           python-version: '3.11'
           cache: pip
+          cache-dependency-path: server/workers/requirements.txt
       - name: Install dependencies
         run: npm ci
       - name: Install OpenCASCADE Python bindings
-        run: python -m pip install --disable-pip-version-check cadquery-ocp
+        run: python -m pip install --disable-pip-version-check -r server/workers/requirements.txt
       - name: Generate deterministic CAD fixtures
         run: python server/__tests__/fixtures/generateOcpFixtures.py .
       - name: Run complete test suite
