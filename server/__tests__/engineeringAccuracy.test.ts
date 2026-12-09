@@ -272,7 +272,8 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
       analysisStatus: 'pass',
     })));
     assert.strictEqual(result.success, true);
-    assert.strictEqual(result.overallStatus, 'PASS');
+    assert.strictEqual(result.overallStatus, 'REVIEW_REQUIRED');
+    assert.strictEqual(result.staticChecksStatus, 'PASS');
   });
 
   it('calculate_required_shaft_diameter combined sizing requires yieldStrengthMPa or project material', () => {
