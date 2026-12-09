@@ -2127,21 +2127,33 @@ export class EngineeringAgent {
       const hasDrawing = docs.some((d) => d.documentType.startsWith('DRAWING') && !d.isStale);
       const hasReport = docs.some((d) => d.documentType.startsWith('REPORT') && !d.isStale);
 
-      const activeMat = this.resolveMaterialForProject(currentParams);
+      const activeMat = typeof currentParams.materialId === 'string'
+        ? materials.find((m) => m.id === currentParams.materialId)
+        : undefined;
+      const hasOperatingInputs = [currentParams.torque, currentParams.rpm, currentParams.force]
+        .every((value) => typeof value === 'number' && Number.isFinite(value));
+      const hasGeometry = [currentParams.diameter, currentParams.length]
+        .every((value) => typeof value === 'number' && Number.isFinite(value) && value > 0);
+      const hasAnalysisInputs = hasOperatingInputs && hasGeometry && !!activeMat &&
+        typeof currentParams.safetyFactor === 'number' && currentParams.safetyFactor > 0 &&
+        currentParams.bendingLoadCase === 'simply_supported_midspan_point' &&
+        (currentParams.criterion === 'Von Mises' || currentParams.criterion === 'Tresca') &&
+        typeof currentParams.deflectionLimitRatio === 'number' && currentParams.deflectionLimitRatio > 0 &&
+        typeof currentParams.temperature === 'number' && currentParams.temperature > -273.15;
       return {
         message: {
           role: 'assistant',
-          content: `### 🔍 Engineering Deliverables & Completion Audit\n\n` +
-            `Audit of project **${activeP?.name || 'Active Shaft Project'}** (\`${projId || 'Unsaved'}\`):\n\n` +
+          content: `### Engineering Deliverables & Completion Audit\n\n` +
+            `Audit of project **${activeP?.name || 'Active Project'}** (\`${projId || 'Unsaved'}\`):\n\n` +
             `| Engineering Deliverable | Status | Detail |\n` +
             `| :--- | :--- | :--- |\n` +
-            `| **Operating Requirements** | ✅ Complete | Torque: ${currentParams.torque} N·m, Speed: ${currentParams.rpm} RPM, Load: ${currentParams.force} N |\n` +
-            `| **Material Specification** | ✅ Complete | ${activeMat.name} ($S_y = ${activeMat.yieldStrength}\\text{ MPa}$) |\n` +
-            `| **Parametric CAD Geometry** | ✅ Complete | ⌀${currentParams.diameter} mm × ${currentParams.length} mm |\n` +
-            `| **Structural Mechanics Analysis** | ✅ Complete | Von Mises stress evaluated, FoS confirmed |\n` +
-            `| **Technical 2D Drawing (ISO 5457)** | ${hasDrawing ? '✅ Up-to-date' : '⚠️ Pending / Outdated'} | ${hasDrawing ? 'Drawing generated' : 'Run "Generate the complete engineering drawing"'} |\n` +
-            `| **10-Section Engineering Report** | ${hasReport ? '✅ Up-to-date' : '⚠️ Pending / Outdated'} | ${hasReport ? 'Report & PDF ready' : 'Run "Prepare the complete engineering report"'} |\n\n` +
-            `${hasDrawing && hasReport ? '🎉 **All engineering deliverables are complete and up-to-date!**' : '👉 **Next Recommended Step:** Generate remaining drawings or reports.'}`,
+            `| **Operating Requirements** | ${hasOperatingInputs ? 'Recorded' : 'Incomplete'} | Torque: ${currentParams.torque ?? 'Missing'} N·m, Speed: ${currentParams.rpm ?? 'Missing'} RPM, Load: ${currentParams.force ?? 'Missing'} N |\n` +
+            `| **Material Specification** | ${activeMat ? 'Selected' : 'Missing'} | ${activeMat?.name || 'Select a material from the catalog'}; Sy: ${activeMat?.yieldStrength ?? 'N/A'} MPa |\n` +
+            `| **Parametric CAD Geometry** | ${hasGeometry ? 'Recorded' : 'Incomplete'} | ${currentParams.diameter ?? 'Missing'} mm × ${currentParams.length ?? 'Missing'} mm |\n` +
+            `| **Structural Mechanics Analysis** | ${hasAnalysisInputs ? 'Inputs complete, result not verified here' : 'Blocked by missing inputs'} | No passing result is claimed by this audit |\n` +
+            `| **Technical 2D Drawing (ISO 5457)** | ${hasDrawing ? 'Up-to-date' : 'Pending / Outdated'} | ${hasDrawing ? 'Drawing generated' : 'No current drawing record'} |\n` +
+            `| **Engineering Report** | ${hasReport ? 'Up-to-date' : 'Pending / Outdated'} | ${hasReport ? 'Report saved' : 'No current report record'} |\n\n` +
+            `${hasDrawing && hasReport && hasAnalysisInputs ? 'Inputs and deliverables have records; engineering approval remains a separate review.' : 'Complete the missing engineering inputs and run a verified analysis before treating this project as ready.'}`,
         },
         toolsUsed: [],
         toolExecutionLogs: [],
