@@ -2972,6 +2972,14 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     }
 
     const meta = getToolMetadata(name);
+    const ensureFiniteCalculation = (toolName: string, values: Record<string, unknown>): void => {
+      const nonFinite = Object.entries(values)
+        .filter(([, value]) => typeof value === 'number' && !Number.isFinite(value))
+        .map(([key]) => key);
+      if (nonFinite.length > 0) {
+        throw new Error(`${toolName} produced non-finite result values: ${nonFinite.join(', ')}. The result is unavailable and must not be used.`);
+      }
+    };
     const listScopedProjects = () =>
       getAllProjects({
         workspaceIds: context?.workspaceIds,
@@ -3113,6 +3121,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const powerWatts = parsed.torqueNm * omegaRadPerSec;
       const powerKw = powerWatts / 1000;
       const powerHp = powerWatts / 745.699872;
+      ensureFiniteCalculation(name, { omegaRadPerSec, powerWatts, powerKw, powerHp });
 
       return JSON.stringify({
         success: true,
@@ -3137,6 +3146,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const J = (Math.PI * Math.pow(d, 4)) / 32;
       const Zp = (Math.PI * Math.pow(d, 3)) / 16;
       const shearStressMPa = (16 * parsed.torqueNm * 1000) / (Math.PI * Math.pow(d, 3));
+      ensureFiniteCalculation(name, { J, Zp, shearStressMPa });
 
       return JSON.stringify({
         success: true,
@@ -3163,6 +3173,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const I = (Math.PI * Math.pow(d, 4)) / 64;
       const Z = (Math.PI * Math.pow(d, 3)) / 32;
       const bendingStressMPa = (32 * MmaxNm * 1000) / (Math.PI * Math.pow(d, 3));
+      ensureFiniteCalculation(name, { MmaxNm, I, Z, bendingStressMPa });
 
       return JSON.stringify({
         success: true,
@@ -3196,6 +3207,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const vonMises = Math.sqrt(Math.pow(sigmaB, 2) + 3 * Math.pow(tau, 2));
       const tresca = Math.sqrt(Math.pow(sigmaB, 2) + 4 * Math.pow(tau, 2));
       const maxShear = Math.sqrt(Math.pow(sigmaB / 2, 2) + Math.pow(tau, 2));
+      ensureFiniteCalculation(name, { MmaxNm, sigmaB, tau, principal1, principal2, vonMises, tresca, maxShear });
 
       return JSON.stringify({
         success: true,
@@ -3228,6 +3240,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const target = parsed.targetSafetyFactor;
       const marginPct = ((parsed.yieldStrengthMPa - parsed.equivalentStressMPa) / parsed.equivalentStressMPa) * 100;
       const numericalStatus = fos >= target ? 'pass' : fos >= 1.0 ? 'warning' : 'fail';
+      ensureFiniteCalculation(name, { fos, marginPct });
 
       return JSON.stringify({
         success: true,
@@ -3261,6 +3274,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const allowRatio = parsed.deflectionLimitRatio;
       const maxAllowableMm = L / allowRatio;
       const compliant = deltaMm <= maxAllowableMm;
+      ensureFiniteCalculation(name, { E, I, deltaMm, thetaRad, maxAllowableMm });
 
       return JSON.stringify({
         success: true,
@@ -3339,6 +3353,12 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         deflectionLimitRatio: inputs.deflectionLimitRatio,
       };
       const analysisRes = calculateFullShaftAnalysis(inputs);
+      ensureFiniteCalculation(name, {
+        equivalentStressMPa: analysisRes.combinedStress.result.equivalentStressMPa,
+        factorOfSafety: analysisRes.combinedStress.result.factorOfSafety,
+        bendingStressMPa: analysisRes.bending.result.bendingStressMPa,
+        deflectionMm: analysisRes.deflection.result.maxDeflectionMm,
+      });
       const report = runDesignVerification(params, mat, {
         vonMisesStress: analysisRes.combinedStress.result.equivalentStressMPa,
         yieldStrength: mat.yieldStrength,
@@ -3418,6 +3438,15 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       }
 
       const analysis = calculateFullShaftAnalysis(recordedInputs);
+      ensureFiniteCalculation(name, {
+        equivalentStressMPa: analysis.combinedStress.result.equivalentStressMPa,
+        factorOfSafety: analysis.combinedStress.result.factorOfSafety,
+        torsionalStressMPa: analysis.torsion.result.shearStressMPa,
+        bendingStressMPa: analysis.bending.result.bendingStressMPa,
+        bendingMomentNm: analysis.bending.result.bendingMomentNm,
+        maxDeflectionMm: analysis.deflection.result.maxDeflectionMm,
+        powerKW: analysis.power.result.powerKW,
+      });
 
       return JSON.stringify({
         success: true,
@@ -5362,6 +5391,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const fosVm = Sy / vonMises;
       const fosTr = Sy / tresca;
       const governingFoS = Math.min(fosVm, fosTr);
+      ensureFiniteCalculation(name, { vonMises, tresca, fosVm, fosTr, governingFoS });
 
       return JSON.stringify({
         success: true,
@@ -5423,6 +5453,13 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         }, null, 2);
       }
       const analysis = calculateFullShaftAnalysis(analysisInputs);
+      ensureFiniteCalculation(name, {
+        equivalentStressMPa: analysis.combinedStress.result.equivalentStressMPa,
+        factorOfSafety: analysis.combinedStress.result.factorOfSafety,
+        bendingStressMPa: analysis.bending.result.bendingStressMPa,
+        maxDeflectionMm: analysis.deflection.result.maxDeflectionMm,
+        powerKW: analysis.power.result.powerKW,
+      });
 
       let savedRunId: string | null = null;
       let persistenceError: string | null = null;
