@@ -5286,7 +5286,9 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           tool: name,
           permission: meta.permission,
           status: 'NO_PROJECT',
-          meshValid: false,
+          geometryEnvelopeValid: false,
+          meshStatus: 'NOT_GENERATED',
+          meshValidationPerformed: false,
           hasPendingChanges: false,
         }, null, 2);
       }
@@ -5295,7 +5297,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const latestModel = cadModels[0] || null;
       const d = Number(p.parameters?.diameter ?? 0);
       const L = Number(p.parameters?.length ?? 0);
-      const meshValid = Number.isFinite(d) && d > 0 && Number.isFinite(L) && L > 0;
+      const geometryEnvelopeValid = Number.isFinite(d) && d > 0 && Number.isFinite(L) && L > 0;
       const hasPendingChanges = !latestModel || new Date(p.lastModified).getTime() > new Date(latestModel.updatedAt).getTime();
 
       return JSON.stringify({
@@ -5303,12 +5305,15 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         tool: name,
         permission: meta.permission,
         projectId: p.id,
-        cadModelId: latestModel?.id || null,
+        previewSpecId: latestModel?.id || null,
         checksum: latestModel?.checksum || null,
-        status: latestModel ? (hasPendingChanges ? 'OUTDATED' : 'READY') : 'NOT_GENERATED',
-        meshValid,
+        status: latestModel ? (hasPendingChanges ? 'PREVIEW_SPEC_OUTDATED' : 'PREVIEW_SPEC_SAVED') : 'PREVIEW_SPEC_NOT_SAVED',
+        geometryPurpose: 'VISUAL_PREVIEW_ONLY',
+        geometryEnvelopeValid,
+        meshStatus: 'NOT_GENERATED',
+        meshValidationPerformed: false,
         hasPendingChanges,
-        lastRegenerated: latestModel?.updatedAt || null,
+        lastPreviewSpecSavedAt: latestModel?.updatedAt || null,
       }, null, 2);
     }
 
@@ -5321,6 +5326,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const powerW = parsed.torqueNm * omega;
       const powerKw = powerW / 1000;
       const powerHp = powerKw / 0.7457;
+      ensureFiniteCalculation(name, { omega, powerW, powerKw, powerHp });
 
       return JSON.stringify({
         success: true,
