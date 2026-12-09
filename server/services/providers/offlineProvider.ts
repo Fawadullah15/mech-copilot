@@ -490,8 +490,16 @@ export function processOfflineChat(
     !query.includes('recalculate');
 
   if (isGeometryModification) {
-    const currentD = projectParams?.diameter || 45;
+    const currentD = params.diameter;
     const targetD = params.diameter;
+    if (typeof currentD !== 'number' || !Number.isFinite(currentD) || currentD <= 0 ||
+        typeof params.torque !== 'number' || !Number.isFinite(params.torque) || params.torque < 0) {
+      return {
+        message: { role: 'assistant', content: 'A recorded baseline shaft diameter and valid torque are required before proposing a diameter change. No sample baseline was assumed.' },
+        toolsUsed: [], toolExecutionLogs: [], operationState: 'Waiting for Information',
+        provider: 'offline', providerStatus: 'Baseline Geometry Required', model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
     const currentTau = (16 * params.torque * 1000) / (Math.PI * Math.pow(currentD, 3));
     const targetTau = (16 * params.torque * 1000) / (Math.PI * Math.pow(targetD, 3));
     const tauDeltaPct = ((targetTau - currentTau) / currentTau) * 100;
@@ -562,8 +570,15 @@ export function processOfflineChat(
     if (/1045/i.test(query)) targetId = 'aisi-1045';
     else if (/4340/i.test(query)) targetId = 'aisi-4340';
     else if (/titanium|ti-6al/i.test(query)) targetId = 'ti-6al-4v';
-    const targetMat = resolveEngineeringMaterial(targetId) || activeMat;
+    const targetMat = resolveEngineeringMaterial(targetId);
     const currentMat = activeMat;
+    if (!currentMat || !targetMat) {
+      return {
+        message: { role: 'assistant', content: 'A valid current catalog material and proposed catalog material are required before comparing or changing materials. No substitute material was selected.' },
+        toolsUsed: [], toolExecutionLogs: [], operationState: 'Waiting for Information',
+        provider: 'offline', providerStatus: 'Material Selection Required', model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
 
     const content = `### 🔩 Proposed Reversible Material Substitution\n\n` +
       `You requested to change the shaft material from **${currentMat.name}** to **${targetMat.name}**.\n\n` +
@@ -639,14 +654,17 @@ export function processOfflineChat(
       JSON.stringify({
         name: 'Solid Drive Shaft Assembly',
         description: `Industrial shaft sized for ${params.torque} N·m @ ${params.rpm} RPM`,
-        materialId: params.materialId || 'aisi-4140',
+        materialId: params.materialId,
         diameter: params.diameter,
         length: params.length,
         torque: params.torque,
         force: params.force,
         rpm: params.rpm,
         safetyFactor: requestedFoS,
-        criterion: params.criterion || 'Von Mises',
+        temperature: params.temperature,
+        bendingLoadCase: params.bendingLoadCase,
+        deflectionLimitRatio: params.deflectionLimitRatio,
+        criterion: params.criterion,
       })
     );
     if (projOutcome.awaitingApproval && projOutcome.proposedChange) {
