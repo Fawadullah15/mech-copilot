@@ -576,6 +576,7 @@ export const calculateFailureCriteriaSchema = z.object({
   radialForceN: z.number().optional().describe('Radial bending force in N'),
   diameterMm: z.number().optional().describe('Shaft diameter in mm'),
   lengthMm: z.number().optional().describe('Shaft length in mm'),
+  loadCase: z.enum(['simply_supported_midspan_point']).optional().describe('Required when deriving bending stress from radial force and span'),
 });
 
 export const runCompleteShaftAnalysisSchema = z.object({
@@ -5187,12 +5188,25 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
 
     if (name === 'calculate_failure_criteria') {
       const parsed = calculateFailureCriteriaSchema.parse(args);
-      let sigmaB = parsed.normalStressMPa || 0;
-      let tau = parsed.shearStressMPa || 0;
-      if (parsed.torqueNm && parsed.diameterMm) {
+      let sigmaB = parsed.normalStressMPa ?? 0;
+      let tau = parsed.shearStressMPa ?? 0;
+      if (parsed.torqueNm !== undefined || parsed.diameterMm !== undefined) {
+        if (parsed.torqueNm === undefined || parsed.diameterMm === undefined ||
+            !Number.isFinite(parsed.torqueNm) || parsed.torqueNm < 0 ||
+            !Number.isFinite(parsed.diameterMm) || parsed.diameterMm <= 0) {
+          return JSON.stringify({ success: false, tool: name, error: 'Provide a nonnegative torque and positive diameter together, or provide shear stress directly.' });
+        }
         tau = (16 * parsed.torqueNm * 1000) / (Math.PI * Math.pow(parsed.diameterMm, 3));
       }
-      if (parsed.radialForceN && parsed.lengthMm && parsed.diameterMm) {
+      if (parsed.radialForceN !== undefined || parsed.lengthMm !== undefined) {
+        if (parsed.radialForceN === undefined || parsed.lengthMm === undefined ||
+            parsed.diameterMm === undefined || parsed.radialForceN < 0 ||
+            parsed.lengthMm <= 0 || parsed.diameterMm <= 0) {
+          return JSON.stringify({ success: false, tool: name, error: 'Provide nonnegative radial force, positive span and positive diameter together, or provide normal stress directly.' });
+        }
+        if (parsed.loadCase !== 'simply_supported_midspan_point') {
+          return JSON.stringify({ success: false, tool: name, error: 'An explicit supported load case is required before deriving bending moment from force and span.' });
+        }
         const M = (parsed.radialForceN * (parsed.lengthMm / 1000)) / 4;
         sigmaB = (32 * M * 1000) / (Math.PI * Math.pow(parsed.diameterMm, 3));
       }
