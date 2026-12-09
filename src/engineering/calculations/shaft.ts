@@ -284,6 +284,7 @@ export function calculateFullShaftAnalysis(
     torqueNm: inputs.torqueNm,
     radialForceN: inputs.radialForceN,
     lengthMm: inputs.lengthMm,
+    bendingLoadCase: inputs.bendingLoadCase,
     yieldStrengthMPa: inputs.yieldStrengthMPa,
     targetSafetyFactor: inputs.targetSafetyFactor,
     criterion,
