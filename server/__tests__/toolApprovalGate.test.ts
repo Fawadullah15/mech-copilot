@@ -108,6 +108,18 @@ describe('Task 5: Centralized Tool Permission Gate, Approval Endpoints & Real To
     assert.strictEqual(tampered.executed, false);
     assert.strictEqual(tampered.blocked, true);
     assert.match(tampered.error || '', /torqueNm does not match recorded project input/i);
+
+    const unbound = executeGuardedTool('run_full_shaft_analysis', validArgs, {
+      provider: 'openai', userId: ownerUserId, userRole: 'owner',
+    });
+    assert.strictEqual(unbound.executed, false);
+    assert.match(unbound.error || '', /select an active project or provide server-recorded engineering inputs/i);
+
+    const wrongMaterial = executeGuardedTool('run_full_shaft_analysis', {
+      ...validArgs, yieldStrengthMPa: 900,
+    }, ctx);
+    assert.strictEqual(wrongMaterial.executed, false);
+    assert.match(wrongMaterial.error || '', /yieldStrengthMPa conflicts with the verified selected material record/i);
   });
 
   it('prevents unapproved OpenAI tool mutations, persists agent/tool execution logs with secret redaction, and executes only after HTTP approval', async () => {
