@@ -9,7 +9,6 @@ import { getMaterialById } from './materials';
 import { calculateFullShaftAnalysis } from '../engineering';
 import {
   calculateMarinFactors,
-  evaluateFatigueLife,
   evaluateStressLife,
   getMaterialFatigueData,
   type MaterialFatigueData,
@@ -129,42 +128,8 @@ export function computeAnalysis(params: DesignParameters): AnalysisResult {
   const d_m = params.diameter / 1000;
   const torqueCapacity = (tauAllow * 1e6 * Math.PI * Math.pow(d_m, 3)) / 16;
 
-  // Rotating bending produces fully reversed alternating stress (sigma_a = sigma_b),
-  // while steady transmitted torque contributes steady von Mises mean stress (sigma_m = sqrt(3)*tau).
-  const fatigueMat = buildFatigueMaterialProfile(mat);
-  const marin = calculateMarinFactors({
-    unmodifiedEnduranceLimitMpa: fatigueMat.unmodifiedEnduranceLimitMpa,
-    sutMpa: mat.tensileStrength,
-    diameterMm: params.diameter,
-    surfaceFinish: 'machined',
-    loadingMode: 'combined',
-    operatingTempC: params.temperature,
-    reliabilityPercent: 90,
-  });
-
-  const fatigueEval = evaluateFatigueLife({
-    nominalAlternatingStressMpa: bendingStress,
-    nominalMeanStressMpa: Math.sqrt(3) * shearStress,
-    kf: 1.0,
-    modifiedEnduranceLimitMpa: marin.modifiedEnduranceLimitMpa,
-    material: fatigueMat,
-    criterion: 'goodman',
-    rpm: params.rpm,
-  });
-
-  let fatigueLife: number;
-  if (fatigueEval.estimatedCycles === 'infinite') {
-    fatigueLife = 1e7;
-  } else if (fatigueEval.estimatedCycles === 'lcf_out_of_domain') {
-    fatigueLife = 500;
-  } else {
-    fatigueLife = Math.max(1000, Math.round(fatigueEval.estimatedCycles));
-  }
-
-  let statusMessage = fullAnalysis.summary;
-  if (fullAnalysis.overallStatus === 'pass') {
-    statusMessage = 'Design meets all safety requirements. ' + fullAnalysis.summary;
-  }
+  // Component fatigue life is deliberately not calculated here. The dedicated
+  // fatigue workflow requires explicit notch, surface, reliability and load-spectrum inputs.
 
   return {
     vonMisesStress: Math.round(eqStress * 10) / 10,
@@ -175,7 +140,6 @@ export function computeAnalysis(params: DesignParameters): AnalysisResult {
     factorOfSafety: Math.round(factorOfSafety * 100) / 100,
     maxDeflection: Math.round(maxDeflection * 1000) / 1000,
     torqueCapacity: Math.round(torqueCapacity),
-    fatigueLife: Math.round(fatigueLife),
     shearStress: Math.round(shearStress * 10) / 10,
     bendingStress: Math.round(bendingStress * 10) / 10,
     status: fullAnalysis.overallStatus,
