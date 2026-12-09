@@ -305,8 +305,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
       elasticModulusGPa: 205,
       targetSafetyFactor: 2.0,
       operatingTempC: 60,
-      criterion: 'Von Mises'
-    
+      criterion: 'Von Mises',
       deflectionLimitRatio: 1000,
     });
     assert.ok(
@@ -327,8 +326,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
       elasticModulusGPa: 205,
       targetSafetyFactor: 2.0,
       operatingTempC: 60,
-      criterion: 'Von Mises'
-    
+      criterion: 'Von Mises',
       deflectionLimitRatio: 1000,
     });
     assert.ok(
@@ -352,8 +350,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
       elasticModulusGPa: 205,
       targetSafetyFactor: 2.0,
       operatingTempC: 60,
-      criterion: 'Von Mises'
-    
+      criterion: 'Von Mises',
       deflectionLimitRatio: 1000,
     });
 
