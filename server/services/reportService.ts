@@ -159,7 +159,7 @@ export class ReportService {
 
     // 5. Revision & history
     const versions = getVersionsByProjectId(targetProjId);
-    const latestVersion = versions.length > 0 ? versions[0].version : 'REV-A';
+    const latestVersion = versions.length > 0 ? versions[0].version : 'UNVERSIONED';
 
     const now = new Date().toISOString();
     const dateStr = now.split('T')[0];
@@ -170,7 +170,7 @@ export class ReportService {
       partName: 'Solid Circular Shaft Analysis (Preview Only)',
       revision: latestVersion,
       date: dateStr,
-      preparedBy: 'Mechanical Copilot Autonomous Engineering Agent',
+      preparedBy: 'Quantum MechAI deterministic reporting service',
       executiveSummary: {
         objective: `Evaluate static shaft stress and deflection for the recorded envelope and operating inputs. This report is not a complete component design or manufacturing approval.`,
         operatingConditions: `Continuous operation at ${designParams.rpm} RPM with ${designParams.torque} N*m torque and ${designParams.force} N transverse radial load.`,
@@ -288,7 +288,7 @@ export class ReportService {
     reportDownloadUrl: string;
   } {
     const database = getDb();
-    const generatedBy = options.generatedBy || 'user-default-owner';
+    const generatedBy = options.generatedBy || 'system';
     const reportData = this.compileProjectReport(projectId);
 
     // Ensure calculations produced finite engineering numbers before persisting an artifact
