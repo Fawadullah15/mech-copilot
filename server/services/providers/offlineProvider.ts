@@ -1266,13 +1266,33 @@ export function processOfflineChat(
 
   // 7. Routing: Material selection comparison
   if (query.includes('material') || query.includes('alloy')) {
-    const content = activeMat
-      ? `The active project material is **${activeMat.name}**. The local materials catalog can provide its recorded yield strength, tensile strength, elastic modulus and density. A material recommendation requires the actual load spectrum, temperature, heat treatment, fatigue requirements, corrosion environment and cost constraints. I will not recommend a substitute from a generic ranking.`
-      : 'No material is selected for this project. Please provide an exact catalog grade or the candidate grades you want compared. A safe recommendation also needs the load spectrum, temperature, heat treatment, fatigue requirements, corrosion environment and cost constraints.';
+    let materialContent = 'No material is selected for this project. Please provide an exact catalog grade or the candidate grades you want compared. A safe recommendation also needs the load spectrum, temperature, heat treatment, fatigue requirements, corrosion environment and cost constraints.';
+    let materialTools: string[] = [];
+    let materialLogs: ToolExecutionLogEntry[] = [];
+
+    if (activeMat) {
+      const lookup = runOfflineTool('get_material_properties', JSON.stringify({ materialId: activeMat.id }));
+      materialTools = ['get_material_properties'];
+      if (lookup.blocked || lookup.error || !lookup.executed || lookup.parsedResult?.success !== true) {
+        return {
+          message: { role: 'assistant', content: `Material catalog lookup failed: ${lookup.error || lookup.parsedResult?.error || 'no verified catalog result returned'}.` },
+          toolsUsed: materialTools,
+          toolExecutionLogs: buildToolLogs(materialTools, 'failed'),
+          operationState: 'Failed',
+          provider: 'offline',
+          providerStatus: 'Material Lookup Failed',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+      const p = lookup.parsedResult;
+      materialLogs = buildToolLogs(materialTools);
+      materialContent = `The active project material is **${p.name}**. Recorded catalog properties: yield strength **${p.yieldStrengthMPa} MPa**, tensile strength **${p.tensileStrengthMPa} MPa**, elastic modulus **${p.elasticModulusGPa} GPa**, density **${p.densityKgM3} kg/m³**. These are catalog values, not temperature-corrected properties. A material recommendation requires the actual load spectrum, operating temperature, heat treatment, fatigue requirements, corrosion environment and cost constraints. I will not recommend a substitute from a generic ranking.`;
+    }
+
     return {
-      message: { role: 'assistant', content },
-      toolsUsed: activeMat ? ['get_material_properties'] : [],
-      toolExecutionLogs: activeMat ? buildToolLogs(['get_material_properties']) : [],
+      message: { role: 'assistant', content: materialContent },
+      toolsUsed: materialTools,
+      toolExecutionLogs: materialLogs,
       operationState: 'Waiting for Information',
       provider: 'offline',
       providerStatus: 'Material Requirements Needed',
