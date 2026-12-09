@@ -252,16 +252,19 @@ export class EngineeringAgent {
         actions,
         callTool
       );
+      const executionStatus =
+        outcome.operationState === 'Failed' ? 'failed' :
+        outcome.operationState === 'Waiting for Information' ? 'attempted' : 'completed';
       finishAgentExecution(
         agentExecutionId,
-        outcome.operationState === 'Failed' ? 'failed' : 'completed',
+        executionStatus,
         outcome.providerStatus || 'Workflow executed'
       );
       return outcome;
     } catch (err: any) {
       const msg = err?.message || String(err);
       const waitingForInputs = msg.startsWith('ENGINEERING_INPUT_REQUIRED:');
-      finishAgentExecution(agentExecutionId, waitingForInputs ? 'waiting_for_information' : 'failed', msg);
+      finishAgentExecution(agentExecutionId, waitingForInputs ? 'attempted' : 'failed', msg);
       return {
         message: {
           role: 'assistant',
