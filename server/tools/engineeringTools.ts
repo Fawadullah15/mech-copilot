@@ -4422,14 +4422,9 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
 
     // Helper to resolve target project
     const resolveTargetProject = (overrideId?: string) => {
-      let targetId = overrideId || args.projectId || context?.projectId;
-      if (!targetId) {
-        const all = getAllProjects({
-          workspaceIds: context?.workspaceIds,
-          userId: context?.userId,
-        });
-        if (all.length > 0) targetId = all[all.length - 1].id;
-      }
+      // Never infer a target project from recency. Only an explicit tool argument
+      // or authenticated active-project context may select engineering state.
+      const targetId = overrideId || args.projectId || context?.projectId;
       if (!targetId) return null;
       return getProjectById(targetId);
     };
