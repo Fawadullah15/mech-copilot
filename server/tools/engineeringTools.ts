@@ -1123,7 +1123,7 @@ export const toolMetadataRegistry: Record<string, ToolMetadata> = {
   update_shaft_geometry: {
     name: 'update_shaft_geometry',
     category: 'CAD',
-    description: 'Modifies geometric envelope dimensions of the active CAD model.',
+    description: 'Updates recorded envelope dimensions used by the visual-only CAD preview. It does not modify or validate a solid CAD mesh.',
     permission: 'REVERSIBLE',
     requiresApproval: true,
   },
@@ -2385,7 +2385,7 @@ export const engineeringTools = [
     type: 'function' as const,
     function: {
       name: 'create_shaft_geometry',
-      description: 'Generates parametric 3D/2D shaft CAD model from input parameters, computing volume and bounding envelope.',
+      description: 'Generates a visual-only parametric shaft preview from the recorded envelope. Generated journals, shoulders and keyways are not verified engineering dimensions; volume and mass are envelope estimates.',
       parameters: {
         type: 'object',
         properties: {
@@ -2400,7 +2400,7 @@ export const engineeringTools = [
     type: 'function' as const,
     function: {
       name: 'update_shaft_geometry',
-      description: 'Modifies geometric envelope dimensions of the active CAD model.',
+      description: 'Updates recorded envelope dimensions used by the visual-only CAD preview. It does not modify or validate a solid CAD mesh.',
       parameters: {
         type: 'object',
         properties: {
@@ -2431,7 +2431,7 @@ export const engineeringTools = [
     type: 'function' as const,
     function: {
       name: 'get_model_geometry',
-      description: 'Returns current CAD geometry tree, section coordinates, volume, and mass properties.',
+      description: 'Returns visual-only preview geometry and generated feature defaults. It does not provide verified solid volume or mass properties.',
       parameters: {
         type: 'object',
         properties: {
@@ -2446,7 +2446,7 @@ export const engineeringTools = [
     type: 'function' as const,
     function: {
       name: 'regenerate_model',
-      description: 'Forces complete CAD geometry recomputation and parametric mesh regeneration.',
+      description: 'Stores a JSON geometry and tessellation preview specification. It does not generate or validate a solid mesh.',
       parameters: {
         type: 'object',
         properties: {
@@ -2461,7 +2461,7 @@ export const engineeringTools = [
     type: 'function' as const,
     function: {
       name: 'get_model_dimensions',
-      description: 'Returns bounding box dimensions and envelope coordinates of the CAD model.',
+      description: 'Returns input-derived envelope bounds. It does not inspect or measure a generated CAD mesh.',
       parameters: {
         type: 'object',
         properties: {
@@ -2505,7 +2505,7 @@ export const engineeringTools = [
     type: 'function' as const,
     function: {
       name: 'get_model_status',
-      description: 'Returns CAD mesh validity, generation status, and regeneration timestamp.',
+      description: 'Returns the saved JSON preview-spec status. Mesh generation and mesh validation are not performed by this workflow.',
       parameters: {
         type: 'object',
         properties: {
