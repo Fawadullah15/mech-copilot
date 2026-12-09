@@ -760,9 +760,17 @@ export function executeDomainExtensionTool(name: string, args: any, context?: an
 
   if (name === 'check_machine_compatibility') {
     const machines = manufacturingResourceService.listMachines({ workspaceIds });
-    const reqLength = Number(input.lengthMm || project?.parameters?.length || 320);
-    const reqDia = Number(input.diameterMm || project?.parameters?.diameter || 45);
-    const reqRpm = Number(input.rpm || project?.parameters?.rpm || 1450);
+    const reqLength = input.lengthMm ?? project?.parameters?.length;
+    const reqDia = input.diameterMm ?? project?.parameters?.diameter;
+    const reqRpm = input.rpm ?? project?.parameters?.rpm;
+    const missing = [
+      ['lengthMm', reqLength],
+      ['diameterMm', reqDia],
+      ['rpm', reqRpm],
+    ].filter(([_, value]) => typeof value !== 'number' || !Number.isFinite(value) || value <= 0).map(([key]) => key);
+    if (missing.length) {
+      return { success: false, status: 'INPUT_INCOMPLETE', missingInputs: missing, error: 'Machine compatibility requires recorded shaft dimensions and operating speed. No sample values were substituted.' };
+    }
     const compatible = machines.filter(
       (m: any) =>
         (m.travelXMm ?? 0) >= reqLength &&
@@ -898,14 +906,29 @@ export function executeDomainExtensionTool(name: string, args: any, context?: an
   }
 
   if (name === 'calculate_bearing_life_and_loads') {
-    const shaftLength = Number(input.lengthMm || project?.parameters?.length || 320);
-    const shaftDiameter = Number(input.diameterMm || project?.parameters?.diameter || 45);
-    const rpm = Number(input.rpm || project?.parameters?.rpm || 1450);
-    const force = Number(input.radialForceN || input.force || project?.parameters?.force || 2500);
+    const shaftLength = input.lengthMm ?? project?.parameters?.length;
+    const shaftDiameter = input.diameterMm ?? project?.parameters?.diameter;
+    const rpm = input.rpm ?? project?.parameters?.rpm;
+    const force = input.radialForceN ?? input.force ?? project?.parameters?.force;
+    const missing = [
+      ['lengthMm', shaftLength, true],
+      ['diameterMm', shaftDiameter, true],
+      ['rpm', rpm, true],
+      ['radialForceN', force, false],
+    ].filter(([_, value, positive]) =>
+      typeof value !== 'number' || !Number.isFinite(value) || (positive ? value <= 0 : value < 0)
+    ).map(([key]) => key);
+    if (missing.length) {
+      return { success: false, status: 'INPUT_INCOMPLETE', missingInputs: missing, error: 'Bearing load/life analysis requires explicit shaft geometry, speed and radial load. No sample loads were applied.' };
+    }
     const catalog = getAllBearings();
-    const bearing =
-      catalog.find((b) => Math.abs(b.d - shaftDiameter) <= 10 && b.type === 'deep_groove_ball') || catalog[0];
-    if (!bearing) return { error: 'No catalog bearings available.', status: 'INPUT_INCOMPLETE' };
+    const candidates = catalog
+      .filter((b) => b.type === 'deep_groove_ball')
+      .sort((a, b) => Math.abs(a.d - shaftDiameter) - Math.abs(b.d - shaftDiameter));
+    const bearing = candidates[0];
+    if (!bearing || Math.abs(bearing.d - shaftDiameter) > 10) {
+      return { success: false, status: 'INPUT_INCOMPLETE', error: 'No suitable catalog bearing is available near the specified shaft seat diameter. Select a bearing explicitly.' };
+    }
     const result = runCompleteBearingAnalysis({
       shaftLength,
       shaftDiameter,
@@ -920,9 +943,19 @@ export function executeDomainExtensionTool(name: string, args: any, context?: an
   }
 
   if (name === 'calculate_shaft_hub_connection') {
-    const d = Number(input.diameterMm || input.nominalDiameterMm || project?.parameters?.diameter || 45);
-    const torque = Number(input.torqueNm || input.torque || project?.parameters?.torque || 500);
-    const mat = resolveEngineeringMaterial(input.materialId || project?.parameters?.materialId || 'aisi-4140');
+    const d = input.diameterMm ?? input.nominalDiameterMm ?? project?.parameters?.diameter;
+    const torque = input.torqueNm ?? input.torque ?? project?.parameters?.torque;
+    const materialId = input.materialId ?? project?.parameters?.materialId;
+    const safetyFactor = input.safetyFactor ?? project?.parameters?.safetyFactor;
+    const missing: string[] = [];
+    if (typeof d !== 'number' || !Number.isFinite(d) || d <= 0) missing.push('shaft diameter');
+    if (typeof torque !== 'number' || !Number.isFinite(torque) || torque <= 0) missing.push('transmitted torque');
+    if (typeof safetyFactor !== 'number' || !Number.isFinite(safetyFactor) || safetyFactor <= 0) missing.push('target factor of safety');
+    const mat = typeof materialId === 'string' ? resolveEngineeringMaterial(materialId) : null;
+    if (!mat) missing.push('selected catalog material');
+    if (missing.length) {
+      return { success: false, status: 'INPUT_INCOMPLETE', missingInputs: missing, error: 'Shaft-hub connection analysis requires explicit geometry, torque, material and safety factor.' };
+    }
     const rec = getRecommendedKeyDimensions(d);
     const result = calculateParallelKey({
       shaftDiameter: d,
