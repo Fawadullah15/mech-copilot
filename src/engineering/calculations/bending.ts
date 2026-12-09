@@ -22,11 +22,41 @@ export function calculateShaftBending(
   const d_m = toMeters(inputs.diameter, 'mm');
   const d_mm = d_m * 1000;
 
+  if (
+    inputs.force !== undefined &&
+    inputs.length !== undefined &&
+    inputs.loadCase !== 'simply_supported_midspan_point'
+  ) {
+    return {
+      calculationType: 'bendingStress',
+      name: 'Shaft Bending Stress',
+      model: 'Unsupported or unspecified beam load case',
+      formula: 'sigma_b = M / Z = 32M / (pi d^3)',
+      inputs,
+      normalizedInputsSI: { diameterM: d_m, bendingMomentNm: 0 },
+      result: {
+        bendingMomentNm: 0,
+        areaMomentOfInertiaM4: 0,
+        areaMomentOfInertiaMm4: 0,
+        sectionModulusM3: 0,
+        sectionModulusMm3: 0,
+        bendingStressPa: 0,
+        bendingStressMPa: 0,
+      },
+      displayValue: 'Needs load case',
+      displayUnit: 'MPa',
+      assumptions: [],
+      warnings: ['Select the supported simply-supported midspan point-load case, or provide a verified peak bending moment. No bending result was calculated.'],
+      disclaimer: 'Engineering calculation — incomplete inputs — not a design result.',
+      status: 'fail',
+    };
+  }
+
   // Determine bending moment M (Nm)
   let M_Nm = 0;
   if (inputs.bendingMoment !== undefined) {
     M_Nm = toNewtonMeters(inputs.bendingMoment, 'N·m');
-  } else if (inputs.force !== undefined && inputs.length !== undefined) {
+  } else if (inputs.force !== undefined && inputs.length !== undefined && inputs.loadCase === 'simply_supported_midspan_point') {
     const F_N = toNewtons(inputs.force, 'N');
     const L_m = toMeters(inputs.length, 'mm');
     M_Nm = (F_N * L_m) / 4;
