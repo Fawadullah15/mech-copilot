@@ -3288,76 +3288,47 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       }
 
       const saved = targetProj.parameters || {};
-      const params = {
-        diameter: parsed.diameterMm ?? saved.diameter,
-        length: parsed.lengthMm ?? saved.length,
-        torque: parsed.torqueNm ?? saved.torque,
-        force: parsed.radialForceN ?? saved.force,
-        rpm: parsed.rpm ?? saved.rpm,
-        safetyFactor: parsed.safetyFactor ?? saved.safetyFactor,
-        materialId: parsed.materialId ?? saved.materialId,
-        temperature: parsed.temperature ?? saved.temperature,
-        bendingLoadCase: parsed.bendingLoadCase ?? saved.bendingLoadCase,
-        criterion: parsed.criterion ?? saved.criterion,
-        deflectionLimitRatio: parsed.deflectionLimitRatio ?? saved.deflectionLimitRatio,
+      const inputConflicts = [
+        ['diameterMm', 'diameter'], ['lengthMm', 'length'], ['torqueNm', 'torque'],
+        ['radialForceN', 'force'], ['rpm', 'rpm'], ['safetyFactor', 'safetyFactor'],
+        ['materialId', 'materialId'], ['temperature', 'temperature'],
+        ['bendingLoadCase', 'bendingLoadCase'], ['criterion', 'criterion'],
+        ['deflectionLimitRatio', 'deflectionLimitRatio'],
+      ].filter(([toolKey, projectKey]) => {
+        const supplied = (parsed as any)[toolKey];
+        const recorded = saved[projectKey];
+        if (supplied === undefined) return false;
+        if (typeof supplied === 'number' && typeof recorded === 'number') {
+          return Math.abs(supplied - recorded) > Math.max(1e-9, Math.abs(recorded) * 1e-9);
+        }
+        return supplied !== recorded;
+      }).map(([toolKey, projectKey]) => `${toolKey} conflicts with saved project input ${projectKey}`);
+      if (inputConflicts.length > 0) {
+        return JSON.stringify({ success: false, tool: name, error: `Design verification blocked. ${inputConflicts.join('; ')}. Update and save the project first.` }, null, 2);
+      }
+
+      let resolved;
+      try {
+        resolved = resolveShaftAnalysisInputs(saved);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        return JSON.stringify({ success: false, tool: name, error: detail }, null, 2);
+      }
+      const { inputs, material: mat } = resolved;
+      const params: DesignParameters = {
+        materialId: mat.id,
+        diameter: inputs.diameterMm,
+        length: inputs.lengthMm,
+        torque: inputs.torqueNm,
+        force: inputs.radialForceN,
+        rpm: inputs.rpm,
+        safetyFactor: inputs.targetSafetyFactor,
+        temperature: inputs.operatingTempC,
+        bendingLoadCase: inputs.bendingLoadCase,
+        criterion: inputs.criterion,
+        deflectionLimitRatio: inputs.deflectionLimitRatio,
       };
-
-      const requiredValues: Array<[string, unknown, 'positive' | 'nonnegative' | 'temperature']> = [
-        ['diameter (mm)', params.diameter, 'positive'],
-        ['span length (mm)', params.length, 'positive'],
-        ['torque (N·m)', params.torque, 'nonnegative'],
-        ['radial force (N)', params.force, 'nonnegative'],
-        ['rotational speed (RPM)', params.rpm, 'positive'],
-        ['target factor of safety', params.safetyFactor, 'positive'],
-        ['operating temperature (°C)', params.temperature, 'temperature'],
-        ['deflection limit ratio', params.deflectionLimitRatio, 'positive'],
-      ];
-      const missing = requiredValues.filter(([_, value, rule]) =>
-        typeof value !== 'number' || !Number.isFinite(value) ||
-        (rule === 'positive' ? value <= 0 : rule === 'temperature' ? value <= -273.15 : value < 0)
-      ).map(([label]) => label);
-      if (typeof params.safetyFactor === 'number' && params.safetyFactor < 1) missing.push('target factor of safety of at least 1.0');
-      if (params.torque === 0 && params.force === 0) missing.push('at least one nonzero applied load');
-      if (params.bendingLoadCase !== 'simply_supported_midspan_point') missing.push('explicit supported load case');
-      if (params.criterion !== 'Von Mises' && params.criterion !== 'Tresca') missing.push('explicit yield criterion');
-
-      const mat = typeof params.materialId === 'string'
-        ? resolveEngineeringMaterial(params.materialId)
-        : null;
-      if (!mat) {
-        missing.push('a selected material present in the engineering materials catalog');
-      } else {
-        if (mat.verificationStatus !== 'verified') missing.push('material record marked verified');
-        if (!(mat.sourceCitation?.trim() || mat.source?.sourceName?.trim())) missing.push('traceable material property source citation');
-        if (!Number.isFinite(mat.yieldStrength) || mat.yieldStrength <= 0 ||
-            !Number.isFinite(mat.tensileStrength) || mat.tensileStrength <= 0 ||
-            !Number.isFinite(mat.elasticModulus) || mat.elasticModulus <= 0) {
-          missing.push('valid yield strength, tensile strength and elastic modulus for the selected material');
-        }
-        if (typeof mat.maxOperatingTempC === 'number' && Number.isFinite(params.temperature) && params.temperature > mat.maxOperatingTempC) {
-          missing.push(`operating temperature at or below the material catalog limit (${mat.maxOperatingTempC}°C)`);
-        }
-      }
-      if (missing.length > 0) {
-        return JSON.stringify({ success: false, tool: name, error: `Design verification blocked. Missing or invalid: ${missing.join('; ')}. No default engineering values were applied.` }, null, 2);
-      }
-
-      const analysisRes = calculateFullShaftAnalysis({
-        torqueNm: params.torque,
-        radialForceN: params.force,
-        bendingLoadCase: params.bendingLoadCase,
-        diameterMm: params.diameter,
-        lengthMm: params.length,
-        rpm: params.rpm,
-        yieldStrengthMPa: mat!.yieldStrength,
-        tensileStrengthMPa: mat!.tensileStrength,
-        elasticModulusGPa: mat!.elasticModulus,
-        targetSafetyFactor: params.safetyFactor,
-        operatingTempC: params.temperature,
-        criterion: params.criterion,
-        deflectionLimitRatio: params.deflectionLimitRatio,
-      });
-
+      const analysisRes = calculateFullShaftAnalysis(inputs);
       const report = runDesignVerification(params, mat, {
         vonMisesStress: analysisRes.combinedStress.result.equivalentStressMPa,
         yieldStrength: mat.yieldStrength,
@@ -3367,7 +3338,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         shearStress: analysisRes.torsion.result.shearStressMPa,
         bendingStress: analysisRes.bending.result.bendingStressMPa,
         status: analysisRes.overallStatus,
-        statusMessage: analysisRes.overallStatus,
+        statusMessage: analysisRes.summary,
       });
 
       return JSON.stringify({
@@ -3961,7 +3932,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const parsed = regenerateGeometrySchema.parse(args);
       const d = parsed.diameterMm;
       const L = parsed.lengthMm;
-      if (!Number.isFinite(d) || d <= 0 || !Number.isFinite(L) || L <= 0) {
+      if (typeof d !== 'number' || !Number.isFinite(d) || d <= 0 || typeof L !== 'number' || !Number.isFinite(L) || L <= 0) {
         return JSON.stringify({ success: false, tool: name, error: 'Positive diameterMm and lengthMm are required. No sample geometry was used.' });
       }
       const geom = computeShaftGeometryModel({ diameter: d, length: L } as any);
@@ -5562,8 +5533,13 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           message: 'The supplied factor of safety conflicts with the value independently derived from the selected material strength and equivalent stress.',
         }, null, 2);
       }
+      if (typeof targetFoS !== 'number' || !Number.isFinite(targetFoS) || targetFoS < 1 ||
+          typeof deflectionLimitRatio !== 'number' || !Number.isFinite(deflectionLimitRatio) || deflectionLimitRatio <= 0 ||
+          typeof operatingTempC !== 'number' || !Number.isFinite(operatingTempC) || operatingTempC <= -273.15) {
+        return JSON.stringify({ success: false, tool: name, overallStatus: 'UNAVAILABLE', message: 'Explicit target factor of safety, deflection limit ratio and operating temperature are required.' }, null, 2);
+      }
       const achievedFoS = calculatedFoS;
-      const allowableDeflection = validL / (deflectionLimitRatio as number);
+      const allowableDeflection = validL / deflectionLimitRatio;
 
       const stressPass = validSigma <= validSy / targetFoS;
       const fosPass = achievedFoS >= targetFoS;
