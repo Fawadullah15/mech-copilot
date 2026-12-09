@@ -197,7 +197,7 @@ class PDFWriter {
 
     // Title Block
     lines.push('BT /F2 20 Tf 40 760 Td (MECHANICAL ENGINEERING AUDIT REPORT) Tj ET');
-    lines.push('BT /F1 11 Tf 40 742 Td (ISO 5457 / DIN 743 CERTIFIED DESIGN SPECIFICATION) Tj ET');
+    lines.push('BT /F1 11 Tf 40 742 Td (STATIC SHAFT ANALYSIS - NOT FOR MANUFACTURING RELEASE) Tj ET');
 
     // Metadata Table Box
     lines.push('0.92 0.94 0.97 rg 40 640 515.28 85 re f');
@@ -230,7 +230,7 @@ class PDFWriter {
       lines.push('0.85 0.95 0.88 rg 40 370 515.28 50 re f');
       lines.push('0.15 0.60 0.25 RG 1.5 w 40 370 515.28 50 re S');
       lines.push('BT /F2 12 Tf 55 400 Td (DESIGN STATUS: COMPLIANT / PASSED) Tj ET');
-      lines.push('BT /F1 9 Tf 55 385 Td (All applicable stress, factor of safety, and geometric constraint checks verified successfully.) Tj ET');
+      lines.push('BT /F1 9 Tf 55 385 Td (Only the listed static checks were evaluated. Unchecked failure modes and manufacturing controls remain outside this report.) Tj ET');
     } else {
       lines.push('0.98 0.92 0.85 rg 40 370 515.28 50 re f');
       lines.push('0.85 0.45 0.10 RG 1.5 w 40 370 515.28 50 re S');
@@ -328,11 +328,11 @@ class PDFWriter {
     const lines: string[] = [];
     this.addHeader(lines, 'DESIGN VERIFICATION MATRIX & DRAWINGS');
 
-    lines.push('BT /F2 13 Tf 40 740 Td (6. COMPREHENSIVE DESIGN VERIFICATION MATRIX) Tj ET');
+    lines.push('BT /F2 13 Tf 40 740 Td (6. ENGINEERING CHECK STATUS SUMMARY) Tj ET');
     lines.push('0.14 0.38 0.92 RG 1 w 40 733 515.28 0 re S');
 
     let y = 710;
-    for (const chk of report.verification.checks.slice(0, 6)) {
+    for (const chk of report.verification.checks) {
       const isPassed = chk.status === 'Passed';
       lines.push(`0.96 0.97 0.98 rg 40 ${y - 5} 515.28 22 re f`);
       lines.push(`0.85 0.88 0.92 RG 0.5 w 40 ${y - 5} 515.28 22 re S`);
@@ -353,7 +353,7 @@ class PDFWriter {
     y -= 18;
     lines.push(`BT /F1 9.5 Tf 50 ${y} Td (Projection Method:) Tj /F2 9.5 Tf 240 ${y} Td (${this.escape(report.drawing.projection)}) Tj ET`);
     y -= 18;
-    lines.push(`BT /F1 9.5 Tf 50 ${y} Td (Drawing Views Rendered:) Tj /F2 9.5 Tf 240 ${y} Td (${this.escape(report.drawing.views.join(', '))}) Tj ET`);
+    lines.push(`BT /F1 9.5 Tf 50 ${y} Td (Views in Layout Preview:) Tj /F2 9.5 Tf 240 ${y} Td (${this.escape(report.drawing.views.join(', '))}) Tj ET`);
     y -= 18;
     lines.push(`BT /F1 9.5 Tf 50 ${y} Td (Generated Preview Dimensions:) Tj /F2 9.5 Tf 240 ${y} Td (${report.drawing.dimensionCount} preview dimensions, not verified for manufacture) Tj ET`);
 
@@ -368,7 +368,7 @@ class PDFWriter {
     const lines: string[] = [];
     this.addHeader(lines, 'DESIGN CONCLUSIONS & TRACEABILITY');
 
-    lines.push('BT /F2 13 Tf 40 740 Td (8. DESIGN CONCLUSION & MANUFACTURING RELEASE) Tj ET');
+    lines.push('BT /F2 13 Tf 40 740 Td (8. DESIGN CONCLUSION & REVIEW STATUS) Tj ET');
     lines.push('0.14 0.38 0.92 RG 1 w 40 733 515.28 0 re S');
 
     lines.push('BT /F2 10 Tf 40 710 Td (Summary Evaluation:) Tj ET');
@@ -385,10 +385,10 @@ class PDFWriter {
     lines.push('0.96 0.97 0.98 rg 40 450 515.28 110 re f');
     lines.push('0.80 0.84 0.90 RG 1 w 40 450 515.28 110 re S');
 
-    lines.push('BT /F2 11 Tf 55 535 Td (FORMAL ENGINEERING SIGN-OFF) Tj ET');
+    lines.push('BT /F2 11 Tf 55 535 Td (ENGINEERING REVIEW SIGN-OFF REQUIRED) Tj ET');
     lines.push('BT /F1 9 Tf 55 515 Td (Lead Structural Engineer: _______________________________    Date: ______________) Tj ET');
     lines.push('BT /F1 9 Tf 55 490 Td (Manufacturing Quality Auditor: ___________________________    Date: ______________) Tj ET');
-    lines.push(`BT /F1 8.5 Tf 55 465 Td (Disclaimer: Deterministic solid mechanics verification per ISO/DIN standards. Certified for manufacturing release.) Tj ET`);
+    lines.push(`BT /F1 8.5 Tf 55 465 Td (Disclaimer: Static shaft analysis only. Not certified or approved for manufacturing release. Independent engineering review and all required fatigue, dynamic, drawing and tolerance checks remain mandatory.) Tj ET`);
 
     // Section 9: Traceability & Revision Audit
     lines.push('BT /F2 13 Tf 40 410 Td (9. AUDIT TRAIL & REVISION TRACEABILITY) Tj ET');
@@ -397,7 +397,7 @@ class PDFWriter {
     lines.push(`BT /F1 9 Tf 50 380 Td (Active Revision Identifier:) Tj /F2 9 Tf 240 380 Td (${this.escape(report.traceability.revisionCode)}) Tj ET`);
     lines.push(`BT /F1 9 Tf 50 365 Td (Calculation Kernel Solved At:) Tj /F2 9 Tf 240 365 Td (${this.escape(report.traceability.calculationTimestamp)}) Tj ET`);
     lines.push(`BT /F1 9 Tf 50 350 Td (Report Document Compiled At:) Tj /F2 9 Tf 240 350 Td (${this.escape(report.traceability.reportTimestamp)}) Tj ET`);
-    lines.push(`BT /F1 9 Tf 50 335 Td (SHA-256 Cryptographic Checksum:) Tj /F2 8 Tf 240 335 Td (${this.escape(report.traceability.hash || 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855')} Tj ET`);
+    lines.push(`BT /F1 9 Tf 50 335 Td (SHA-256 Cryptographic Checksum:) Tj /F2 8 Tf 240 335 Td (${this.escape(report.traceability.hash || 'Not generated')} Tj ET`);
 
     this.addFooter(lines, 5, 5, report);
     return lines.join('\n');
