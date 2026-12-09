@@ -230,7 +230,7 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
   // PHASE 3 - TEST 6: Complete Engineering Documentation
   // ==========================================================================
   describe('TEST 6: Complete Engineering Documentation', () => {
-    it('compiles 10-section report, generates certified PDF-1.4 with SHA-256 hash, and provides download link', async () => {
+    it('compiles 10-section report, generates PDF-1.4 with SHA-256 hash, and provides download link', async () => {
       const proj = createProject({
         name: 'Report Acceptance Test Project',
         parameters: { ...COMPLETE_SHAFT_INPUTS, diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140', safetyFactor: 2.0 },
