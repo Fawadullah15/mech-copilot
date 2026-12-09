@@ -289,6 +289,7 @@ export async function processGeminiChat(
           else blockedError = outcome.error || `Tool ${toolName} requested approval without a valid approval proposal.`;
         } else if (outcome.blocked || !outcome.executed || parsedResult?.success === false || parsedResult?.error) {
           blockedError = outcome.error || parsedResult?.error || `Tool ${toolName} did not complete successfully. Dependent operations were stopped.`;
+          if (!outcome.blocked) toolExecutionLogs[toolExecutionLogs.length - 1].status = 'failed';
         }
 
         if (parsedResult?.action) {
