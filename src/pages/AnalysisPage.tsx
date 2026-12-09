@@ -7,6 +7,10 @@ import {
   CartesianGrid,
   Tooltip,
   ResponsiveContainer,
+  LineChart,
+  Line,
+  ReferenceLine,
+  Legend,
 } from 'recharts';
 import {
   CheckCircle,
