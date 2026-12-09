@@ -27,6 +27,7 @@ export function evaluateEngineeringWarnings(
     ['positive shaft span', Number.isFinite(params.length) && params.length > 0],
     ['nonnegative torque', Number.isFinite(params.torque) && params.torque >= 0],
     ['nonnegative radial force', Number.isFinite(params.force) && params.force >= 0],
+    ['at least one nonzero applied load', params.torque > 0 || params.force > 0],
     ['positive rotational speed', Number.isFinite(params.rpm) && params.rpm > 0],
     ['positive factor of safety', Number.isFinite(params.safetyFactor) && params.safetyFactor > 0],
     ['operating temperature', Number.isFinite(params.temperature) && params.temperature > -273.15],
