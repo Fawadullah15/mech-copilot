@@ -544,7 +544,7 @@ describe('Strict shaft sizing intake and explicit load-case contract', () => {
         torqueNm: 500,
         lengthMm: 320,
         yieldStrengthMPa: undefined as unknown as number,
-        targetSafetyFactor: 2.0
+        targetSafetyFactor: 2.0,
       
       criterion: 'Von Mises'
     }),
@@ -559,7 +559,7 @@ describe('Strict shaft sizing intake and explicit load-case contract', () => {
         radialForceN: 12000,
         lengthMm: 320,
         yieldStrengthMPa: 655,
-        targetSafetyFactor: 2.0
+        targetSafetyFactor: 2.0,
       
       criterion: 'Von Mises'
     }),
@@ -572,7 +572,7 @@ describe('Strict shaft sizing intake and explicit load-case contract', () => {
       () => solveMinimumShaftDiameterCombined({
         torqueNm: 500,
         bendingMomentNm: 960,
-        yieldStrengthMPa: 655
+        yieldStrengthMPa: 655,
       
       criterion: 'Von Mises'
     }),
@@ -583,7 +583,7 @@ describe('Strict shaft sizing intake and explicit load-case contract', () => {
         torqueNm: Number.NaN,
         bendingMomentNm: 960,
         yieldStrengthMPa: 655,
-        targetSafetyFactor: 2
+        targetSafetyFactor: 2,
       
       criterion: 'Von Mises'
     }),
@@ -651,7 +651,7 @@ describe('Beam model input safeguards', () => {
         tensileStrengthMPa: 1020,
         elasticModulusGPa: 205,
         targetSafetyFactor: 2,
-        operatingTempC: 60
+        operatingTempC: 60,
       
       criterion: 'Von Mises',
       deflectionLimitRatio: 1000,
