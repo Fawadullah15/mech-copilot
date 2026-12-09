@@ -3305,6 +3305,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const analysis = calculateFullShaftAnalysis({
         torqueNm: parsed.torqueNm,
         radialForceN: parsed.radialForceN,
+        bendingLoadCase: parsed.bendingLoadCase,
         diameterMm: parsed.diameterMm,
         lengthMm: parsed.lengthMm,
         rpm: parsed.rpm,
@@ -3313,8 +3314,8 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         elasticModulusGPa: parsed.elasticModulusGPa,
         targetSafetyFactor: parsed.targetSafetyFactor,
         operatingTempC: parsed.operatingTempC,
-        criterion: (parsed.criterion as YieldCriterion) || 'Von Mises',
-        deflectionLimitRatio: parsed.deflectionLimitRatio || 1000,
+        criterion: parsed.criterion as YieldCriterion,
+        deflectionLimitRatio: parsed.deflectionLimitRatio,
       });
 
       return JSON.stringify({
@@ -3331,7 +3332,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         bendingMomentNm: Math.round(analysis.bending.result.bendingMomentNm * 10) / 10,
         flexuralDeflectionMm: Math.round(analysis.deflection.result.maxDeflectionMm * 1000) / 1000,
         maxDeflectionMm: Math.round(analysis.deflection.result.maxDeflectionMm * 1000) / 1000,
-        failureCriterion: parsed.criterion || 'Von Mises',
+        failureCriterion: parsed.criterion,
       }, null, 2);
     }
 
