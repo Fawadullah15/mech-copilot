@@ -216,7 +216,7 @@ export const calculateBendingStressSchema = z.object({
   radialForceN: z.number().nonnegative().describe('Transverse radial load in N'),
   lengthMm: z.number().positive().describe('Shaft span length between bearing supports in mm'),
   diameterMm: z.number().positive().describe('Shaft diameter in mm'),
-  loadCase: z.enum(['center_point', 'distributed']).optional().default('center_point').describe('Loading configuration'),
+  loadCase: z.enum(['simply_supported_midspan_point']).describe('Required explicit beam model: simply supported span with one point load at midspan'),
 });
 
 export const calculateCombinedStressSchema = z.object({
@@ -224,34 +224,37 @@ export const calculateCombinedStressSchema = z.object({
   radialForceN: z.number().nonnegative().describe('Transverse radial load in N'),
   lengthMm: z.number().positive().describe('Shaft span length in mm'),
   diameterMm: z.number().positive().describe('Shaft diameter in mm'),
-  criterion: z.enum(['Von Mises', 'Tresca']).optional().default('Von Mises').describe('Yield failure criterion'),
+  bendingLoadCase: z.enum(['simply_supported_midspan_point']).describe('Required explicit support/load model'),
+  criterion: z.enum(['Von Mises', 'Tresca']).describe('Explicit yield failure criterion'),
 });
 
 export const calculateFactorOfSafetySchema = z.object({
   equivalentStressMPa: z.number().positive().describe('Equivalent stress in MPa (von Mises or Tresca)'),
   yieldStrengthMPa: z.number().positive().describe('Material tensile yield strength Sy in MPa'),
-  targetSafetyFactor: z.number().positive().optional().default(2.0).describe('Required design safety factor'),
+  targetSafetyFactor: z.number().positive().describe('Explicit required design safety factor'),
 });
 
 export const calculateRequiredDiameterSchema = z.object({
   torqueNm: z.number().describe('Applied torque in N·m'),
   radialForceN: z.number().optional().describe('Radial bending force in N (optional, for combined sizing)'),
   lengthMm: z.number().optional().describe('Shaft span length in mm (optional, for combined sizing)'),
-  bendingMomentNm: z.number().optional().describe('Peak bending moment in N·m (optional)'),
-  allowableShearStressMPa: z.number().optional().describe('Allowable shear stress in MPa'),
-  yieldStrengthMPa: z.number().optional().describe('Material yield strength in MPa'),
-  safetyFactor: z.number().default(2.0).describe('Target factor of safety (default 2.0)'),
+  bendingMomentNm: z.number().nonnegative().optional().describe('Verified peak bending moment in N·m (optional; provide this or force/span with bendingLoadCase)'),
+  bendingLoadCase: z.enum(['simply_supported_midspan_point']).optional().describe('Required when radialForceN and lengthMm are used to derive bending moment'),
+  allowableShearStressMPa: z.number().positive().optional().describe('Verified allowable shear stress in MPa for torsion-only sizing'),
+  yieldStrengthMPa: z.number().positive().optional().describe('Verified material yield strength in MPa'),
+  safetyFactor: z.number().positive().describe('Explicit target factor of safety'),
   criterion: z.enum(['Tresca', 'Von Mises']).optional().default('Von Mises').describe('Failure criterion'),
   elasticModulusGPa: z.number().optional().describe('Material elastic modulus in GPa'),
-  deflectionLimitRatio: z.number().optional().describe('Deflection limit ratio (default 1000)'),
+  deflectionLimitRatio: z.number().positive().optional().describe('Explicit deflection limit ratio; omit only to report deflection as not evaluated'),
 });
 
 export const calculateDeflectionSchema = z.object({
   radialForceN: z.number().nonnegative().describe('Transverse radial load in N'),
   lengthMm: z.number().positive().describe('Shaft span length in mm'),
   diameterMm: z.number().positive().describe('Shaft diameter in mm'),
-  elasticModulusGPa: z.number().positive().optional().default(205).describe('Material elastic modulus in GPa'),
-  deflectionLimitRatio: z.number().positive().optional().default(1000).describe('Allowable deflection ratio L/R (default 1000)'),
+  elasticModulusGPa: z.number().positive().describe('Verified material elastic modulus in GPa'),
+  deflectionLimitRatio: z.number().positive().describe('Explicit allowable deflection ratio L/R'),
+  loadCase: z.enum(['simply_supported_midspan_point']).describe('Required explicit beam model'),
 });
 
 export const validateDesignSchema = z.object({
