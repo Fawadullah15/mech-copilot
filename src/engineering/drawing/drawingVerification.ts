@@ -176,7 +176,7 @@ export function runDesignVerification(
       fosMsg = `Calculated FoS (${fosVal.toFixed(2)}) is below the specified target (${targetFos.toFixed(2)}).`;
     } else {
       fosStatus = 'Failed';
-      fosMsg = `Calculated FoS (${fosVal.toFixed(2)}) is below 1.0 and the specified target (${targetFos.toFixed(2)}).`;
+      fosMsg = `CRITICAL FAILURE: Calculated FoS (${fosVal.toFixed(2)}) is below 1.0 and the specified target (${targetFos.toFixed(2)}).`;
     }
   } else {
     fosMsg = 'FoS compliance was not evaluated because a valid analysis result and explicit positive target factor of safety are both required.';
@@ -197,10 +197,14 @@ export function runDesignVerification(
   });
 
   // 7. DRAWING: Technical Drawing Consistency
-  const drawStatus: 'Passed' | 'Warning' | 'Failed' | 'Not checked' = 'Not checked';
-  const drawMsg = drawingConfig
+  let drawStatus: 'Passed' | 'Warning' | 'Failed' | 'Not checked' = 'Not checked';
+  let drawMsg = drawingConfig
     ? 'Drawing configuration was supplied, but no generated drawing artifact or dimensional inspection evidence was provided to this verification function.'
     : 'No drawing artifact or drawing inspection evidence was supplied; drawing compliance was not evaluated.';
+  if (drawingConfig?.isDraft) {
+    drawStatus = 'Warning';
+    drawMsg = 'Drawing is marked DRAFT; final drawing compliance has not been evaluated.';
+  }
 
   checks.push({
     id: 'chk-drawing',
