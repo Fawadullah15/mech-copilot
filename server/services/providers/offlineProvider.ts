@@ -66,39 +66,15 @@ export function processOfflineChat(
       workspaceIds: execCtx?.workspaceIds,
       parameters: projectParams,
     });
-  const params = {
-    torque: 500,
-    force: 12000,
-    diameter: 47,
-    length: 320,
-    rpm: 1450,
-    safetyFactor: 2.0,
-    temperature: 60,
-    criterion: 'Von Mises',
-    materialId: 'aisi-4140',
-    ...(projectParams || {})
-  };
-
-  const activeMat = resolveEngineeringMaterial(params.materialId);
-  if (!activeMat) {
-    return {
-      message: {
-        role: 'assistant',
-        content: `### ❌ Unrecognized Material ID: \`${params.materialId}\`\n\nCannot perform engineering stress or sizing calculations without a valid material record from the certified materials catalog.`,
-      },
-      toolsUsed: [],
-      toolExecutionLogs: [],
-      operationState: 'Failed',
-      provider: 'offline',
-      providerStatus: 'Material Lookup Failed',
-      model: 'Deterministic Physics Kernel v2.4',
-    };
-  }
-
-  const yieldStrength = activeMat.yieldStrength;
-  const tensileStrength = activeMat.tensileStrength;
-  const elasticModulus = activeMat.elasticModulus;
-  const materialDisplayName = activeMat.name;
+  // Start from recorded project values only. Missing fields stay missing.
+  const params: Record<string, any> = { ...(projectParams || {}) };
+  let activeMat = typeof params.materialId === 'string' && params.materialId.trim()
+    ? resolveEngineeringMaterial(params.materialId)
+    : null;
+  let yieldStrength = activeMat?.yieldStrength;
+  let tensileStrength = activeMat?.tensileStrength;
+  let elasticModulus = activeMat?.elasticModulus;
+  let materialDisplayName = activeMat?.name || 'No material selected';
 
   // 1. Check for explicit unsupported calculation queries
   if (
@@ -298,13 +274,42 @@ export function processOfflineChat(
   let requestedFoS = params.safetyFactor;
   if (fosMatch) {
     requestedFoS = parseFloat(fosMatch[1]);
+    params.safetyFactor = requestedFoS;
   }
 
-  // Explicit parameters presence checks
-  const hasExplicitMaterial = /aisi|4140|1045|4340|aluminum|6061|steel|alloy|ti-6al|titanium/i.test(query);
-  const hasExplicitSpan = /span|length|\b\d+\s*mm\s*span\b/i.test(query);
-  const hasExplicitForce = /radial|force|\bkn\b|\b\d+\s*n\s*radial\b/i.test(query);
-  const hasExplicitFoS = /safety\s*factor|fos|factor\s*of\s*safety/i.test(query);
+  // Parse the additional boundary conditions required by the deterministic shaft solver.
+  const tempMatch = query.match(/(?:operating\s*)?temperature\s*(?:of|=|:)?\s*(-?\d+(?:\.\d+)?)\s*(?:°?c|celsius)/i);
+  if (tempMatch) params.temperature = Number(tempMatch[1]);
+  if (/\b4140\b/i.test(query)) params.materialId = 'aisi-4140';
+  else if (/\b4340\b/i.test(query)) params.materialId = 'aisi-4340';
+  else if (/\b1045\b/i.test(query)) params.materialId = 'aisi-1045';
+  else if (/\b6061(?:-t6)?\b/i.test(query)) params.materialId = 'al-6061-t6';
+  else if (/\bti-6al-4v\b|titanium\s+grade\s*5/i.test(query)) params.materialId = 'ti-6al-4v';
+  if (/simply\s+supported/i.test(query) && /(mid\s*span|midspan|central\s+point\s+load|center\s+point\s+load)/i.test(query)) {
+    params.bendingLoadCase = 'simply_supported_midspan_point';
+  }
+  if (/\btresca\b/i.test(query)) params.criterion = 'Tresca';
+  else if (/von\s*mises/i.test(query)) params.criterion = 'Von Mises';
+  const deflectionMatch = query.match(/(?:deflection\s*(?:limit|ratio)\s*(?:of|=|:)?\s*L\s*\/\s*|L\s*\/\s*)(\d+)/i);
+  if (deflectionMatch) params.deflectionLimitRatio = Number(deflectionMatch[1]);
+
+  activeMat = typeof params.materialId === 'string' && params.materialId.trim()
+    ? resolveEngineeringMaterial(params.materialId)
+    : null;
+  yieldStrength = activeMat?.yieldStrength;
+  tensileStrength = activeMat?.tensileStrength;
+  elasticModulus = activeMat?.elasticModulus;
+  materialDisplayName = activeMat?.name || 'No material selected';
+
+  // Explicit parameters presence checks. Generic words such as "steel" do not identify a grade.
+  const hasExplicitMaterial = !!activeMat;
+  const hasExplicitSpan = typeof params.length === 'number' && Number.isFinite(params.length) && params.length > 0;
+  const hasExplicitForce = typeof params.force === 'number' && Number.isFinite(params.force) && params.force >= 0;
+  const hasExplicitFoS = typeof requestedFoS === 'number' && Number.isFinite(requestedFoS) && requestedFoS > 0;
+  const hasExplicitTemperature = typeof params.temperature === 'number' && Number.isFinite(params.temperature) && params.temperature > -273.15;
+  const hasExplicitLoadCase = params.bendingLoadCase === 'simply_supported_midspan_point';
+  const hasExplicitCriterion = params.criterion === 'Von Mises' || params.criterion === 'Tresca';
+  const hasExplicitDeflectionLimit = typeof params.deflectionLimitRatio === 'number' && Number.isFinite(params.deflectionLimitRatio) && params.deflectionLimitRatio > 0;
 
   // --- SCENARIO A: Basic Shaft Request with Missing Parameters ---
   const isBasicShaftRequest =
