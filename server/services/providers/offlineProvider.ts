@@ -1036,62 +1036,77 @@ export function processOfflineChat(
 
   // 5. Routing: Factor of safety explanation
   if (query.includes('factor of safety') || query.includes('safety factor') || query.includes('fos')) {
-    const d_m = params.diameter / 1000;
-    const L_m = params.length / 1000;
-    const M_Nm = (params.force * L_m) / 4;
-    const Z_m3 = (Math.PI * Math.pow(d_m, 3)) / 32;
-    const Zp_m3 = (Math.PI * Math.pow(d_m, 3)) / 16;
-    const sigma_b_MPa = (M_Nm / Z_m3) / 1e6;
-    const tau_MPa = (params.torque / Zp_m3) / 1e6;
-    const vonMises_MPa = Math.sqrt(Math.pow(sigma_b_MPa, 2) + 3 * Math.pow(tau_MPa, 2));
-    const activeFoS = vonMises_MPa > 0 ? yieldStrength / vonMises_MPa : 999;
-
-    const content = `### 🔍 Factor of Safety Evaluation\n\n` +
-      `Under combined bending and torsion, the equivalent von Mises stress is evaluated against the material yield limit:\n\n` +
-      `$$n = \\frac{S_y}{\\sigma_{\\text{vm}}}$$\n\n` +
-      `#### Current Configuration State:\n` +
-      `- **Material:** ${materialDisplayName} ($S_y = ${yieldStrength}\\text{ MPa}$)\n` +
-      `- **Diameter:** ⌀${params.diameter} mm\n` +
-      `- **Applied Torque:** ${params.torque} N·m (Bending Moment: ${M_Nm.toFixed(1)} N·m)\n` +
-      `- **Bending Stress ($\\sigma_b$):** ${sigma_b_MPa.toFixed(1)} MPa\n` +
-      `- **Torsional Shear Stress ($\\tau$):** ${tau_MPa.toFixed(1)} MPa\n` +
-      `- **Von Mises Equivalent Stress ($\\sigma_{\\text{vm}}$):** **${vonMises_MPa.toFixed(1)} MPa**\n` +
-      `- **Active FoS:** **${activeFoS.toFixed(2)}x** vs Target **${params.safetyFactor.toFixed(1)}x**\n\n` +
-      `#### Mechanical Principles:\n` +
-      `1. **Diameter Sensitivity:** Stress scales inversely with the cube of diameter ($\\sigma \\propto 1/d^3$). Increasing diameter from 45 mm to 50 mm reduces von Mises stress from 117.7 MPa to 85.8 MPa (+37% increase in FoS).\n` +
-      `2. **Stress Concentrations:** Keyways, shoulders, and snap ring grooves introduce local stress concentration factors ($K_t \\approx 1.8 - 2.5$). Shoulder fillet radius should be kept $\\ge 0.05d$.`;
-
+    if (fullAnalysisMissing.length) {
+      return {
+        message: { role: 'assistant', content: `Factor of safety cannot be evaluated yet. Missing or invalid: ${fullAnalysisMissing.join('; ')}. No default values or assumed beam model were applied.` },
+        toolsUsed: [], toolExecutionLogs: [], operationState: 'Waiting for Information',
+        provider: 'offline', providerStatus: 'Awaiting Engineering Inputs', model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
+    const analysisArgs = {
+      torqueNm: params.torque,
+      radialForceN: params.force,
+      diameterMm: params.diameter,
+      lengthMm: params.length,
+      rpm: params.rpm,
+      yieldStrengthMPa: yieldStrength,
+      tensileStrengthMPa: tensileStrength,
+      elasticModulusGPa: elasticModulus,
+      targetSafetyFactor: requestedFoS,
+      operatingTempC: params.temperature,
+      bendingLoadCase: params.bendingLoadCase,
+      criterion: params.criterion,
+      deflectionLimitRatio: params.deflectionLimitRatio,
+    };
+    const raw = runOfflineTool('run_full_shaft_analysis', JSON.stringify(analysisArgs)).rawResult;
+    const parsed = JSON.parse(raw);
+    if (parsed.success === false || typeof parsed.safetyFactor !== 'number' || !Number.isFinite(parsed.safetyFactor)) {
+      return {
+        message: { role: 'assistant', content: `Factor of safety calculation failed: ${parsed.error || 'the deterministic solver returned no valid FoS'}.` },
+        toolsUsed: ['run_full_shaft_analysis'], toolExecutionLogs: buildToolLogs(['run_full_shaft_analysis']),
+        operationState: 'Failed', provider: 'offline', providerStatus: 'Calculation Failed', model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
+    const content = `### Factor of Safety Evaluation (${params.criterion})\\n\\n` +
+      `- **Material:** ${materialDisplayName} (Sy = ${yieldStrength} MPa)\\n` +
+      `- **Shaft:** ${params.diameter} mm diameter × ${params.length} mm span\\n` +
+      `- **Loads:** ${params.torque} N·m torque; ${params.force} N radial force\\n` +
+      `- **Bending moment:** ${parsed.bendingMomentNm} N·m under ${params.bendingLoadCase}\\n` +
+      `- **Equivalent stress:** ${parsed.equivalentStressMPa} MPa\\n` +
+      `- **Calculated factor of safety:** **${parsed.safetyFactor.toFixed(2)}**\\n` +
+      `- **Required factor of safety:** ${requestedFoS}\\n` +
+      `- **Maximum deflection:** ${parsed.maxDeflectionMm} mm\\n` +
+      `- **Solver status:** ${String(parsed.overallStatus || 'not reported').toUpperCase()}\\n\\n` +
+      `This is a static calculation only. Fatigue, keyway/shoulder stress concentrations, bearing reactions and manufacturing release are not established by this result.`;
     return {
-      message: {
-        role: 'assistant',
-        content
-      },
-      toolsUsed: [],
-      toolExecutionLogs: [],
+      message: { role: 'assistant', content },
+      toolsUsed: ['run_full_shaft_analysis'],
+      toolExecutionLogs: buildToolLogs(['run_full_shaft_analysis']),
       operationState: 'Completed',
-      provider: 'offline',
-      providerStatus: 'Offline Mode',
-      model: 'Deterministic Physics Kernel v2.4'
+      engineeringResult: { tool: 'run_full_shaft_analysis', inputs: analysisArgs, outputs: parsed },
+      provider: 'offline', providerStatus: 'Engineering Calculation Completed', model: 'Deterministic Physics Kernel v2.4',
     };
   }
 
   // 6. Routing: Shaft analysis / verification / recalculation
   if (
-    query.includes('check') ||
-    query.includes('verify') ||
-    query.includes('review') ||
-    query.includes('assess') ||
-    query.includes('analyze') ||
-    query.includes('recalculate') ||
-    isDiaChange ||
-    /change|set|update|increase|decrease|switch/i.test(query)
+    query.includes('check') || query.includes('verify') || query.includes('review') ||
+    query.includes('assess') || query.includes('analyze') || query.includes('recalculate') ||
+    isDiaChange || /change|set|update|increase|decrease|switch/i.test(query)
   ) {
-    let pendingParamProposal: ProposedEngineeringChange | undefined = undefined;
+    if (fullAnalysisMissing.length) {
+      return {
+        message: { role: 'assistant', content: `I cannot run the full shaft verification yet. Missing or invalid: ${fullAnalysisMissing.join('; ')}. Please supply these inputs before I calculate stress, FoS or deflection.` },
+        toolsUsed: [], toolExecutionLogs: [], operationState: 'Waiting for Information',
+        provider: 'offline', providerStatus: 'Awaiting Engineering Inputs', model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
+
+    let pendingParamProposal: ProposedEngineeringChange | undefined;
     const isParamChange = /change|set|update|increase|decrease|switch/i.test(query) && (
       query.includes('torque') || query.includes('diameter') || query.includes('force') ||
       query.includes('load') || query.includes('rpm') || query.includes('speed')
     );
-
     if (isParamChange) {
       const paramOutcome = runOfflineTool('update_project_parameters', JSON.stringify({
         projectId,
@@ -1100,94 +1115,72 @@ export function processOfflineChat(
         force: params.force,
         rpm: params.rpm,
         length: params.length,
-        safetyFactor: params.safetyFactor
+        safetyFactor: requestedFoS,
+        temperature: params.temperature,
+        bendingLoadCase: params.bendingLoadCase,
+        criterion: params.criterion,
+        deflectionLimitRatio: params.deflectionLimitRatio,
       }));
-      if (paramOutcome.awaitingApproval && paramOutcome.proposedChange) {
-        pendingParamProposal = paramOutcome.proposedChange;
-      }
+      if (paramOutcome.awaitingApproval && paramOutcome.proposedChange) pendingParamProposal = paramOutcome.proposedChange;
     }
 
-    const rawResult = runOfflineTool(
-      'run_full_shaft_analysis',
-      JSON.stringify({
-        torqueNm: params.torque,
-        radialForceN: params.force,
-        diameterMm: params.diameter,
-        lengthMm: params.length,
-        rpm: params.rpm,
-        yieldStrengthMPa: yieldStrength,
-        tensileStrengthMPa: tensileStrength,
-        elasticModulusGPa: elasticModulus,
-        targetSafetyFactor: params.safetyFactor,
-        operatingTempC: params.temperature,
-        criterion: 'Von Mises'
-      })
-    ).rawResult;
+    const analysisArgs = {
+      torqueNm: params.torque,
+      radialForceN: params.force,
+      diameterMm: params.diameter,
+      lengthMm: params.length,
+      rpm: params.rpm,
+      yieldStrengthMPa: yieldStrength,
+      tensileStrengthMPa: tensileStrength,
+      elasticModulusGPa: elasticModulus,
+      targetSafetyFactor: requestedFoS,
+      operatingTempC: params.temperature,
+      bendingLoadCase: params.bendingLoadCase,
+      criterion: params.criterion,
+      deflectionLimitRatio: params.deflectionLimitRatio,
+    };
+    const rawResult = runOfflineTool('run_full_shaft_analysis', JSON.stringify(analysisArgs)).rawResult;
     const parsed = JSON.parse(rawResult);
+    if (parsed.success === false || typeof parsed.safetyFactor !== 'number' || !Number.isFinite(parsed.safetyFactor)) {
+      return {
+        message: { role: 'assistant', content: `The deterministic shaft analysis failed: ${parsed.error || 'no valid verification result was returned'}.` },
+        toolsUsed: ['run_full_shaft_analysis'], toolExecutionLogs: buildToolLogs(['run_full_shaft_analysis']),
+        operationState: 'Failed', provider: 'offline', providerStatus: 'Calculation Failed', model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
 
     const isPass = parsed.overallStatus === 'pass';
-    const statusIcon = isPass ? '✅' : '⚠️';
-
-    const content = `### ${statusIcon} Design Verification Analysis\n\n` +
-      `**Shaft Assembly:** ⌀${params.diameter} mm × ${params.length} mm (${materialDisplayName})\n` +
-      `**Applied Loads:** Torque = ${params.torque} N·m, Radial Force = ${params.force} N @ ${params.rpm} RPM\n\n` +
-      `#### Analytical Results:\n` +
-      `- **Von Mises Equivalent Stress:** **${parsed.equivalentStressMPa !== undefined ? parsed.equivalentStressMPa.toFixed(1) : 'N/A'} MPa**\n` +
-      `- **Yield Strength ($S_y$):** ${yieldStrength} MPa\n` +
-      `- **Factor of Safety ($n$):** **${parsed.safetyFactor !== undefined ? parsed.safetyFactor.toFixed(2) : 'N/A'}x** (Target: ${params.safetyFactor.toFixed(1)}x)\n` +
-      `- **Max Centerline Deflection:** **${parsed.maxDeflectionMm !== undefined ? parsed.maxDeflectionMm.toFixed(3) : 'N/A'} mm**\n` +
-      `- **Overall Status:** **${parsed.overallStatus ? parsed.overallStatus.toUpperCase() : 'UNAVAILABLE'}**\n\n` +
-      (pendingParamProposal
-        ? `> **Approval Required:** Analytical preview ran cleanly without mutating the saved database project. Click **Approve & Apply** to persist updated parameters.\n\n`
-        : '') +
-      `> **Engineering Assessment:** ${parsed.summary || 'Unable to verify stress limits.'}`;
+    const statusIcon = isPass ? 'PASS' : parsed.overallStatus === 'warning' ? 'REVIEW' : 'FAIL';
+    const content = `### Shaft Design Verification (${params.criterion})\\n\\n` +
+      `**Shaft:** ${params.diameter} mm × ${params.length} mm, ${materialDisplayName}\\n` +
+      `**Loads:** ${params.torque} N·m torque; ${params.force} N radial force at ${params.rpm} RPM\\n\\n` +
+      `- **Bending moment:** ${parsed.bendingMomentNm} N·m (${params.bendingLoadCase})\\n` +
+      `- **Equivalent stress:** ${parsed.equivalentStressMPa} MPa\\n` +
+      `- **Factor of safety:** ${parsed.safetyFactor.toFixed(2)} (target ${requestedFoS})\\n` +
+      `- **Maximum deflection:** ${parsed.maxDeflectionMm} mm (limit L/${params.deflectionLimitRatio})\\n` +
+      `- **Static solver status:** **${statusIcon}**\\n\\n` +
+      `Fatigue life, local stress concentrations, bearing life, and manufacturing release are not included in this static result.`;
 
     const toolsUsedList = pendingParamProposal ? ['update_project_parameters', 'run_full_shaft_analysis'] : ['run_full_shaft_analysis'];
     const toolLogs: ToolExecutionLogEntry[] = [
-      ...(pendingParamProposal
-        ? [{
-            tool: 'update_project_parameters',
-            category: 'Project' as const,
-            permission: 'REVERSIBLE' as const,
-            status: 'awaiting_approval' as const,
-            approvalRequestId: pendingParamProposal.approvalRequestId,
-            timestamp: new Date().toISOString(),
-          }]
-        : []),
+      ...(pendingParamProposal ? [{
+        tool: 'update_project_parameters', category: 'Project' as const, permission: 'REVERSIBLE' as const,
+        status: 'awaiting_approval' as const, approvalRequestId: pendingParamProposal.approvalRequestId,
+        timestamp: new Date().toISOString(),
+      }] : []),
       ...buildToolLogs(['run_full_shaft_analysis']),
     ];
-
     return {
-      message: {
-        role: 'assistant',
-        content
-      },
+      message: { role: 'assistant', content },
       toolsUsed: toolsUsedList,
       toolExecutionLogs: toolLogs,
       operationState: pendingParamProposal ? 'Waiting for Approval' : 'Completed',
       proposedChange: pendingParamProposal,
-      engineeringResult: {
-        tool: 'run_full_shaft_analysis',
-        inputs: {
-          ...params,
-          torqueNm: params.torque,
-          radialForceN: params.force,
-          diameterMm: params.diameter,
-          lengthMm: params.length,
-          rpm: params.rpm,
-          yieldStrengthMPa: yieldStrength,
-          tensileStrengthMPa: tensileStrength,
-          elasticModulusGPa: elasticModulus,
-          targetSafetyFactor: params.safetyFactor,
-          operatingTempC: params.temperature
-        },
-        outputs: parsed,
-        action: pendingParamProposal
-      },
+      engineeringResult: { tool: 'run_full_shaft_analysis', inputs: analysisArgs, outputs: parsed, action: pendingParamProposal },
       action: pendingParamProposal,
       provider: 'offline',
       providerStatus: pendingParamProposal ? 'Waiting for Approval' : 'Engineering Calculation Completed',
-      model: 'Deterministic Physics Kernel v2.4'
+      model: 'Deterministic Physics Kernel v2.4',
     };
   }
 
