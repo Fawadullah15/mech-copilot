@@ -3847,8 +3847,11 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'regenerate_geometry') {
       const parsed = regenerateGeometrySchema.parse(args);
-      const d = parsed.diameterMm || 45;
-      const L = parsed.lengthMm || 320;
+      const d = parsed.diameterMm;
+      const L = parsed.lengthMm;
+      if (!Number.isFinite(d) || d <= 0 || !Number.isFinite(L) || L <= 0) {
+        return JSON.stringify({ success: false, tool: name, error: 'Positive diameterMm and lengthMm are required. No sample geometry was used.' });
+      }
       const geom = computeShaftGeometryModel({ diameter: d, length: L } as any);
 
       return JSON.stringify({
@@ -3926,9 +3929,13 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         if (all.length > 0) targetProj = all[all.length - 1];
       }
       const params = {
-        diameter: targetProj?.parameters.diameter || 45,
-        length: targetProj?.parameters.length || 320,
+        diameter: targetProj?.parameters.diameter,
+        length: targetProj?.parameters.length,
       };
+      if (!targetProj || typeof params.diameter !== 'number' || params.diameter <= 0 ||
+          typeof params.length !== 'number' || params.length <= 0) {
+        return JSON.stringify({ success: false, tool: name, status: 'INPUT_INCOMPLETE', error: 'A project with recorded positive shaft diameter and length is required before drawing generation.' });
+      }
 
       const layout = computeDrawingLayout(params as any, parsed.sheetSize || 'A3', parsed.orientation || 'landscape', parsed.projection || 'first-angle');
       const dimensions = generateDrawingDimensions(layout, params as any);
@@ -3962,7 +3969,14 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           targetId = proj.id;
         }
       }
-      targetId = targetId || 'default-proj';
+      if (!proj || !targetId) {
+        return JSON.stringify({ success: false, tool: name, status: 'INPUT_INCOMPLETE', error: 'A valid project with complete shaft design inputs is required before report generation.' });
+      }
+      try {
+        resolveShaftAnalysisInputs(proj.parameters || {});
+      } catch (error: any) {
+        return JSON.stringify({ success: false, tool: name, status: 'INPUT_INCOMPLETE', error: error?.message || 'Complete shaft inputs are required before report generation.' });
+      }
       const docBundle = reportService.generateAndSaveReportDocuments(targetId, {
         generatedBy: context?.userId,
         aiAssisted: true,
@@ -4842,8 +4856,12 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     if (name === 'create_shaft_geometry') {
       const parsed = createShaftGeometrySchema.parse(args);
       const p = resolveTargetProject(parsed.projectId);
-      const d = parsed.diameterMm || p?.parameters?.diameter || 45;
-      const L = parsed.lengthMm || p?.parameters?.length || 320;
+      const d = parsed.diameterMm ?? p?.parameters?.diameter;
+      const L = parsed.lengthMm ?? p?.parameters?.length;
+      if (typeof d !== 'number' || !Number.isFinite(d) || d <= 0 ||
+          typeof L !== 'number' || !Number.isFinite(L) || L <= 0) {
+        return JSON.stringify({ success: false, tool: name, status: 'INPUT_INCOMPLETE', error: 'Positive shaft diameter and length are required for geometry regeneration.' });
+      }
       const geom = computeShaftGeometryModel({ diameter: d, length: L } as any);
       const vol = Math.round(Math.PI * Math.pow(d / 2, 2) * L);
       const mass = Math.round((vol * 1e-9 * 7850) * 1000) / 1000;
@@ -4881,8 +4899,12 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     if (name === 'update_shaft_geometry') {
       const parsed = updateShaftGeometrySchema.parse(args);
       const p = resolveTargetProject(parsed.projectId);
-      const d = parsed.diameterMm || p?.parameters?.diameter || 45;
-      const L = parsed.lengthMm || p?.parameters?.length || 320;
+      const d = parsed.diameterMm ?? p?.parameters?.diameter;
+      const L = parsed.lengthMm ?? p?.parameters?.length;
+      if (typeof d !== 'number' || !Number.isFinite(d) || d <= 0 ||
+          typeof L !== 'number' || !Number.isFinite(L) || L <= 0) {
+        return JSON.stringify({ success: false, tool: name, status: 'INPUT_INCOMPLETE', error: 'Positive shaft diameter and length are required to read model geometry.' });
+      }
       const geom = computeShaftGeometryModel({ diameter: d, length: L } as any);
 
       if (p && (parsed.diameterMm || parsed.lengthMm)) {
@@ -5135,14 +5157,14 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
 
     if (name === 'calculate_shaft_deflection') {
       const parsed = calculateShaftDeflectionSchema.parse(args);
-      const E_Pa = (parsed.elasticModulusGPa || 205) * 1e9;
+      const E_Pa = parsed.elasticModulusGPa * 1e9;
       const d_m = parsed.diameterMm / 1000;
       const L_m = parsed.lengthMm / 1000;
       const I_m4 = (Math.PI * Math.pow(d_m, 4)) / 64;
       const deltaMax_m = (parsed.radialForceN * Math.pow(L_m, 3)) / (48 * E_Pa * I_m4);
       const deltaMax_mm = deltaMax_m * 1000;
       const slopeRad = (parsed.radialForceN * Math.pow(L_m, 2)) / (16 * E_Pa * I_m4);
-      const limitRatio = parsed.deflectionLimitRatio || 1000;
+      const limitRatio = parsed.deflectionLimitRatio;
       const allowableDeflection_mm = parsed.lengthMm / limitRatio;
       const compliant = deltaMax_mm <= allowableDeflection_mm;
 
