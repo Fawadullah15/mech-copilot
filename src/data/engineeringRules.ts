@@ -22,14 +22,14 @@ export function evaluateEngineeringWarnings(
   const warnings: EngineeringWarning[] = [];
   const criterion = params.criterion;
   const missingInputs = [
-    ['catalog material', !!params.materialId && material.yieldStrength > 0 && material.tensileStrength > 0 && material.elasticModulus > 0],
+    ['verified catalog material with traceable source citation', !!params.materialId && material.id === params.materialId && material.verificationStatus === 'verified' && !!(material.sourceCitation?.trim() || material.source?.sourceName?.trim()) && material.yieldStrength > 0 && material.tensileStrength > 0 && material.elasticModulus > 0],
     ['positive shaft diameter', Number.isFinite(params.diameter) && params.diameter > 0],
     ['positive shaft span', Number.isFinite(params.length) && params.length > 0],
     ['nonnegative torque', Number.isFinite(params.torque) && params.torque >= 0],
     ['nonnegative radial force', Number.isFinite(params.force) && params.force >= 0],
     ['at least one nonzero applied load', params.torque > 0 || params.force > 0],
     ['positive rotational speed', Number.isFinite(params.rpm) && params.rpm > 0],
-    ['positive factor of safety', Number.isFinite(params.safetyFactor) && params.safetyFactor > 0],
+    ['target factor of safety of at least 1.0', Number.isFinite(params.safetyFactor) && params.safetyFactor >= 1],
     ['operating temperature', Number.isFinite(params.temperature) && params.temperature > -273.15],
     ['explicit support/load case', params.bendingLoadCase === 'simply_supported_midspan_point'],
     ['explicit yield criterion', criterion === 'Von Mises' || criterion === 'Tresca'],
@@ -424,7 +424,7 @@ export function parseEngineeringProblem(text: string): ParsedProblemRequirements
   else if (lower.includes('titanium') || lower.includes('ti-6al')) material = 'Titanium Grade 5';
   else if (lower.includes('304') || lower.includes('stainless')) material = 'Stainless Steel 304';
 
-  const ready = torque !== undefined && rpm !== undefined && safetyFactor !== undefined &&
+  const ready = torque !== undefined && rpm !== undefined && safetyFactor !== undefined && safetyFactor >= 1 &&
     material !== undefined && force !== undefined && length !== undefined &&
     temperature !== undefined && bendingLoadCase !== undefined &&
     criterion !== undefined && deflectionLimitRatio !== undefined;
