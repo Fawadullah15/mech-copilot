@@ -4499,6 +4499,9 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'get_project_status') {
       const parsed = getProjectStatusSchema.parse(args);
+      if (context?.projectId && parsed.projectId && parsed.projectId !== context.projectId) {
+        return JSON.stringify({ success: false, error: 'Complete shaft analysis blocked: requested projectId does not match the authenticated active project context.' }, null, 2);
+      }
       const p = resolveTargetProject(parsed.projectId);
       if (!p) {
         return JSON.stringify({ success: true, tool: name, status: 'No active project found' });
