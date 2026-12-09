@@ -575,7 +575,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       tensileStrength: 0,
       density: 0,
       elasticModulus: 0,
-      poissonsRatio: null,
       costCategory: 'Low',
       description: 'Select a catalog material before running material-dependent engineering calculations.',
     } as Material);
