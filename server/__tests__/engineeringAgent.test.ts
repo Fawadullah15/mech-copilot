@@ -236,7 +236,7 @@ describe('Prompt 05 Engineering AI Agent & Tool Execution Workflows', () => {
       assert.strictEqual(result.engineeringResult.tool, 'generate_engineering_report');
       assert.strictEqual(result.engineeringResult.outputs.totalSections, 18);
       assert.ok(result.message.content.includes('18-section mechanical engineering calculation report'));
-      assert.ok(result.message.content.includes('Certified Metallurgical Properties'));
+      assert.ok(result.message.content.includes('Catalog Metallurgical Properties'));
     });
   });
 
