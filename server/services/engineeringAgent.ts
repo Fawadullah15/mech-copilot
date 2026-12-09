@@ -1052,7 +1052,7 @@ export class EngineeringAgent {
             `- **[DATABASE_RECORD] Project ID:** \`${projRes.project.id}\` (\`${projRes.project.projectCode}\`, Status: ${projRes.project.status}, Rev: ${projRes.project.currentVersion})\n` +
             `- **[DATABASE_RECORD] Components:** ${projRes.componentsCount ?? 0} · **Files:** ${filesRes.count ?? 0} · **Saved Reports:** ${histRes.summaryCounts?.reports ?? 0}\n` +
             `- **[DATABASE_RECORD] Material:** ${mat.name} ($S_y = ${mat.yieldStrength}\\text{ MPa}$)\n` +
-            `- **[CALCULATED_RESULT] Factor of Safety:** **${Number(analysisRes.safetyFactor ?? analysisRes.actualFactorOfSafety ?? 0).toFixed(2)}×** · **Equivalent Stress:** ${Number(analysisRes.equivalentStressMPa ?? 0).toFixed(1)} MPa · **Status:** **${String(analysisRes.overallStatus || 'PASS').toUpperCase()}**\n\n` +
+            `- **[CALCULATED_RESULT] Factor of Safety:** **${Number(analysisRes.safetyFactor ?? analysisRes.actualFactorOfSafety ?? 0).toFixed(2)}×** · **Equivalent Stress:** ${Number(analysisRes.equivalentStressMPa ?? 0).toFixed(1)} MPa · **Status:** **${String(analysisRes.solverStatus || 'not reported').toUpperCase()}**\n\n` +
             `${filesRes.count === 0 ? '*[UNVERIFIED_ASSUMPTION]: No uploaded STEP CAD files yet; structural metrics reflect parametric project dimensions.*' : `*[DATABASE_RECORD]: ${filesRes.count} uploaded file(s) linked to project.*`}`,
         },
         toolsUsed,
@@ -1998,7 +1998,7 @@ export class EngineeringAgent {
         maxDeflectionMm: analysisRes.maxDeflectionMm,
         lengthMm: L,
         safetyFactor: analysisRes.safetyFactor,
-        analysisStatus: analysisRes.overallStatus,
+        analysisStatus: analysisRes.solverStatus,
         targetSafetyFactor: currentParams.safetyFactor,
         deflectionLimitRatio: currentParams.deflectionLimitRatio,
       });
