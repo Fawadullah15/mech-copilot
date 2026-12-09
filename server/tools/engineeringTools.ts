@@ -4717,15 +4717,8 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         permission: meta.permission,
         projectId: p?.id,
         projectName: p?.name,
-        inputs: p?.parameters || {
-          materialId: 'aisi-4140',
-          diameter: 45,
-          length: 320,
-          torque: 500,
-          force: 12000,
-          rpm: 1450,
-          safetyFactor: 2.0,
-        },
+        inputs: p?.parameters || {},
+        inputRecordFound: Boolean(p),
       }, null, 2);
     }
 
