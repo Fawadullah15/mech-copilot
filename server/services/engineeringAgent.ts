@@ -1192,8 +1192,15 @@ export class EngineeringAgent {
       (query.includes('check') && query.includes('shaft') && query.includes('meet') && (query.includes('design factor') || query.includes('factor of safety')))
     ) {
       const activeP = this.getActiveProject();
-      const projId = activeP?.id || this.context.projectId || 'proj-correction-test';
-      const curD = activeP?.parameters?.diameter ?? currentParams.diameter;
+      if (!activeP) {
+        return {
+          message: { role: 'assistant', content: 'Select an active saved shaft project before requesting a diameter correction. No project identifier will be invented.' },
+          toolsUsed: [], toolExecutionLogs: [], operationState: 'Waiting for Information',
+          provider: 'offline', providerStatus: 'Active Project Required', model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+      const projId = activeP.id;
+      const curD = activeP.parameters?.diameter ?? currentParams.diameter;
       const L = activeP?.parameters?.length ?? currentParams.length;
       const T = activeP?.parameters?.torque ?? currentParams.torque;
       const F = activeP?.parameters?.force ?? currentParams.force;
@@ -1253,30 +1260,40 @@ export class EngineeringAgent {
         targetSafetyFactor: targetFos,
       });
 
-      // 5. Validate revised results
-      callTool('validate_design_results', {
+      if (revisedAnalysis.success !== true || typeof revisedAnalysis.analysisRunId !== 'string') {
+        throw new Error('The revised shaft calculation was not saved as a deterministic analysis run. No validation or design checkpoint is claimed.');
+      }
+
+      // 5. Validate only the immutable saved solver run
+      const revisedValidation = callTool('validate_design_results', {
         projectId: projId,
         analysisRunId: revisedAnalysis.analysisRunId,
       });
+      if (revisedValidation.success !== true) {
+        throw new Error(revisedValidation.message || 'The saved shaft analysis could not be validated. No design checkpoint is claimed.');
+      }
+      if (revisedValidation.staticChecksStatus !== 'PASS') {
+        throw new Error('The diameter parameter was updated, but the revised static checks did not pass. The project remains a draft and no design-correction checkpoint or manufacturing approval was created.');
+      }
 
-      // 6. Save design correction version
+      // 6. Save a review-required checkpoint, never a manufacturing release
       callTool('save_project', {
         projectId: projId,
-        label: `Design Correction: Diameter resized to ⌀${finalD} mm`,
-        notes: `Automatic correction: resized diameter from ⌀${curD} mm to ⌀${finalD} mm to achieve target FoS ${targetFos.toFixed(1)}x (achieved ${revisedAnalysis.safetyFactor?.toFixed(2)}x).`,
+        label: `Static Check Passed - Diameter Correction Draft ⌀${finalD} mm`,
+        notes: `Static checks passed on saved analysis run ${revisedAnalysis.analysisRunId}. Achieved FoS ${revisedAnalysis.safetyFactor?.toFixed(2)}x against target ${targetFos.toFixed(1)}x. Overall status remains REVIEW_REQUIRED; fatigue, stress concentrations, dynamic behavior, drawing tolerances and manufacturing acceptance remain unverified.`,
       });
 
       return {
         message: {
           role: 'assistant',
-          content: `### ⚙️ Automatic Engineering Design Correction Applied\n\n` +
+          content: `### ⚙️ Shaft Diameter Correction, Static Checks Passed\n\n` +
             `Evaluated shaft structural margin against target safety factor ($n_{\\text{target}} = ${targetFos.toFixed(1)}\\text{x}$):\n\n` +
             `#### Design Correction Telemetry:\n` +
             `- **Initial State (⌀${curD} mm):** Stress $\\sigma_{\\text{vm}} = ${initialAnalysis.equivalentStressMPa?.toFixed(1)}\\text{ MPa}$, FoS $n = ${initialAnalysis.safetyFactor?.toFixed(2)}\\text{x}$ (Deficit vs target).\n` +
             `- **Deterministic Bisection Sizing:** Solved minimum diameter $d_{\\text{min}} = \\mathbf{${finalD}\\text{ mm}}$ to satisfy $n \\ge ${targetFos.toFixed(1)}\\text{x}$.\n` +
             `- **Applied Correction:** Updated shaft diameter from **⌀${curD} mm** to **⌀${finalD} mm** (+${finalD - curD} mm).\n` +
-            `- **Revised Verification:** Stress reduced to **${revisedAnalysis.equivalentStressMPa?.toFixed(1)} MPa**, FoS increased to **${revisedAnalysis.safetyFactor?.toFixed(2)}x** (Solver status: **${String(revisedAnalysis.status || 'not reported').toUpperCase()}**).\n` +
-            `- **CAD & Checkpoint:** Parametric 3D mesh regenerated and milestone saved in SQLite audit history.`,
+            `- **Revised Verification:** Stress reduced to **${revisedAnalysis.equivalentStressMPa?.toFixed(1)} MPa**, FoS increased to **${revisedAnalysis.safetyFactor?.toFixed(2)}x** (Solver status: **${String(revisedAnalysis.solverStatus || 'not reported').toUpperCase()}**).\n` +
+            `- **CAD & Checkpoint:** JSON preview specification saved; no solid mesh was generated or validated. Static check passed, but manufacturing release remains blocked pending independent review.`,
         },
         toolsUsed,
         toolExecutionLogs: toolLogs,
@@ -1287,7 +1304,7 @@ export class EngineeringAgent {
         },
         operationState: 'Completed',
         provider: 'offline',
-        providerStatus: 'Design Corrected & Validated',
+        providerStatus: 'Static Checks Passed - Review Required',
         model: 'Deterministic Physics Kernel v2.4',
       };
     }
