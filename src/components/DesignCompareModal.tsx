@@ -50,14 +50,38 @@ export default function DesignCompareModal() {
 
   if (!isCompareModalOpen) return null;
 
-  const altMaterial = getMaterialById(altMaterialId) || selectedMaterial;
-  const activeCriterion = designParams.criterion || 'Von Mises';
-  const deflectionLimitRatio = designParams.deflectionLimitRatio || 1000;
+  const altMaterial = getMaterialById(altMaterialId);
+  const compareInputsReady = !!altMaterial &&
+    Number.isFinite(designParams.torque) && designParams.torque >= 0 &&
+    Number.isFinite(designParams.force) && designParams.force >= 0 &&
+    (designParams.torque > 0 || designParams.force > 0) &&
+    Number.isFinite(designParams.length) && designParams.length > 0 &&
+    Number.isFinite(designParams.rpm) && designParams.rpm > 0 &&
+    Number.isFinite(designParams.safetyFactor) && designParams.safetyFactor >= 1 &&
+    Number.isFinite(designParams.temperature) && designParams.temperature > -273.15 &&
+    (designParams.criterion === 'Von Mises' || designParams.criterion === 'Tresca') &&
+    designParams.bendingLoadCase === 'simply_supported_midspan_point' &&
+    typeof designParams.deflectionLimitRatio === 'number' && Number.isFinite(designParams.deflectionLimitRatio) && designParams.deflectionLimitRatio > 0 &&
+    selectedMaterial.verificationStatus === 'verified' &&
+    Boolean(selectedMaterial.sourceCitation?.trim() || selectedMaterial.source?.sourceName?.trim()) &&
+    altMaterial?.verificationStatus === 'verified' &&
+    Boolean(altMaterial?.sourceCitation?.trim() || altMaterial?.source?.sourceName?.trim());
+  if (!compareInputsReady) {
+    return (
+      <Modal isOpen={isCompareModalOpen} onClose={() => setIsCompareModalOpen(false)} title="Comparison unavailable">
+        <p className="text-sm text-slate-600">Select two verified, source-traceable materials and complete the shaft loads, speed, safety factor, temperature, support/load case, yield criterion and deflection limit before comparing designs.</p>
+      </Modal>
+    );
+  }
+  const candidateMaterial = altMaterial!;
+  const activeCriterion = designParams.criterion!;
+  const deflectionLimitRatio = designParams.deflectionLimitRatio!;
 
   // Analysis for Config A (Working Model)
   const analysisA = calculateFullShaftAnalysis({
     torqueNm: designParams.torque,
     radialForceN: designParams.force,
+    bendingLoadCase: designParams.bendingLoadCase!,
     diameterMm: designParams.diameter,
     lengthMm: designParams.length,
     rpm: designParams.rpm,
@@ -74,12 +98,13 @@ export default function DesignCompareModal() {
   const analysisB = calculateFullShaftAnalysis({
     torqueNm: designParams.torque,
     radialForceN: designParams.force,
+    bendingLoadCase: designParams.bendingLoadCase!,
     diameterMm: altDiameter,
     lengthMm: designParams.length,
     rpm: designParams.rpm,
-    yieldStrengthMPa: altMaterial.yieldStrength,
-    tensileStrengthMPa: altMaterial.tensileStrength,
-    elasticModulusGPa: altMaterial.elasticModulus,
+    yieldStrengthMPa: candidateMaterial.yieldStrength,
+    tensileStrengthMPa: candidateMaterial.tensileStrength,
+    elasticModulusGPa: candidateMaterial.elasticModulus,
     targetSafetyFactor: designParams.safetyFactor,
     operatingTempC: designParams.temperature,
     criterion: activeCriterion,
@@ -91,7 +116,7 @@ export default function DesignCompareModal() {
   const weightA = selectedMaterial.density * volA;
 
   const volB = (Math.PI / 4) * Math.pow(altDiameter / 1000, 2) * (designParams.length / 1000);
-  const weightB = altMaterial.density * volB;
+  const weightB = candidateMaterial.density * volB;
 
   const weightDeltaPercent = weightA > 0 ? (((weightB - weightA) / weightA) * 100).toFixed(1) : '0.0';
   const fosDelta = (
@@ -263,11 +288,11 @@ export default function DesignCompareModal() {
               <tr>
                 <td className="py-2 px-3 text-[#172033] dark:text-white font-medium">Yield Strength (σ_y)</td>
                 <td className="py-2 px-3">{selectedMaterial.yieldStrength} MPa</td>
-                <td className="py-2 px-3 text-[#2563EB] font-semibold">{altMaterial.yieldStrength} MPa</td>
+                <td className="py-2 px-3 text-[#2563EB] font-semibold">{candidateMaterial.yieldStrength} MPa</td>
                 <td className="py-2 px-3 text-[#64748B] dark:text-[#94A3B8]">
-                  {altMaterial.yieldStrength - selectedMaterial.yieldStrength > 0
-                    ? `+${altMaterial.yieldStrength - selectedMaterial.yieldStrength}`
-                    : altMaterial.yieldStrength - selectedMaterial.yieldStrength}{' '}
+                  {candidateMaterial.yieldStrength - selectedMaterial.yieldStrength > 0
+                    ? `+${candidateMaterial.yieldStrength - selectedMaterial.yieldStrength}`
+                    : candidateMaterial.yieldStrength - selectedMaterial.yieldStrength}{' '}
                   MPa
                 </td>
               </tr>
