@@ -21,8 +21,9 @@ export function toVerificationAnalysisResult(
   safetyFactor: number
 ): AnalysisResult {
   const equivalentStress = analysis.combinedStress.result.equivalentStressMPa;
+  const vonMisesStress = analysis.combinedStress.result.vonMisesStressMPa;
   return {
-    vonMisesStress: equivalentStress,
+    vonMisesStress,
     equivalentStress,
     shearStress: analysis.torsion.result.shearStressMPa,
     bendingStress: analysis.bending.result.bendingStressMPa,
