@@ -603,8 +603,9 @@ export const validateDesignResultsSchema = z.object({
   yieldStrengthMPa: z.number().optional().describe('Material yield strength in MPa'),
   maxDeflectionMm: z.number().optional().describe('Maximum shaft deflection in mm'),
   lengthMm: z.number().optional().describe('Shaft span length in mm'),
-  safetyFactor: z.number().optional().describe('Achieved factor of safety'),
-  targetSafetyFactor: z.number().optional().default(2.0).describe('Required factor of safety'),
+  safetyFactor: z.number().positive().optional().describe('Achieved factor of safety'),
+  targetSafetyFactor: z.number().positive().optional().describe('Explicit required factor of safety'),
+  deflectionLimitRatio: z.number().positive().optional().describe('Explicit allowable deflection ratio L/R'),
 });
 
 // ============================================================================
@@ -5316,16 +5317,19 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const p = resolveTargetProject(parsed.projectId);
       const projMat = p?.parameters?.materialId ? resolveEngineeringMaterial(p.parameters.materialId) : null;
       const Sy = parsed.yieldStrengthMPa ?? projMat?.yieldStrength;
-      const targetFoS = parsed.targetSafetyFactor ?? p?.parameters?.safetyFactor ?? 2.0;
+      const targetFoS = parsed.targetSafetyFactor ?? p?.parameters?.safetyFactor;
       const sigmaEquiv = parsed.equivalentStressMPa;
       const L = parsed.lengthMm ?? p?.parameters?.length;
       const maxDeflection = parsed.maxDeflectionMm;
+      const deflectionLimitRatio = parsed.deflectionLimitRatio ?? p?.parameters?.deflectionLimitRatio;
 
       const missingInputs: string[] = [];
       if (Sy === undefined || !Number.isFinite(Sy) || Sy <= 0) missingInputs.push('yieldStrengthMPa');
       if (sigmaEquiv === undefined || !Number.isFinite(sigmaEquiv) || sigmaEquiv < 0) missingInputs.push('equivalentStressMPa');
       if (maxDeflection === undefined || !Number.isFinite(maxDeflection) || maxDeflection < 0) missingInputs.push('maxDeflectionMm');
       if (L === undefined || !Number.isFinite(L) || L <= 0) missingInputs.push('lengthMm');
+      if (targetFoS === undefined || !Number.isFinite(targetFoS) || targetFoS <= 0) missingInputs.push('targetSafetyFactor');
+      if (deflectionLimitRatio === undefined || !Number.isFinite(deflectionLimitRatio) || deflectionLimitRatio <= 0) missingInputs.push('deflectionLimitRatio');
 
       if (missingInputs.length > 0) {
         return JSON.stringify({
@@ -5344,7 +5348,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const validMaxDefl = maxDeflection as number;
       const validL = L as number;
       const achievedFoS = parsed.safetyFactor ?? (validSigma > 0 ? validSy / validSigma : Infinity);
-      const allowableDeflection = validL / 1000;
+      const allowableDeflection = validL / (deflectionLimitRatio as number);
 
       const stressPass = validSigma <= validSy / targetFoS;
       const fosPass = achievedFoS >= targetFoS;
