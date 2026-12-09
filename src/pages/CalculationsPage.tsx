@@ -24,6 +24,7 @@ import {
   YieldCriterion,
   EngineeringCalculationResult,
 } from '../engineering';
+import type { ShaftBendingLoadCase } from '../engineering/types/engineering';
 
 export default function CalculationsPage() {
   const { designParams, selectedMaterial, calculationsTab, setCalculationsTab } = useApp();
@@ -62,11 +63,12 @@ export default function CalculationsPage() {
 
   // 4. Deflection
   const deflection = calculateShaftDeflection({
-    loadModel: designParams.bendingLoadCase,
+    loadModel: designParams.bendingLoadCase as ShaftBendingLoadCase,
     force: { value: F, unit: 'N' },
     length: { value: L, unit: 'mm' },
     diameter: { value: d, unit: 'mm' },
     elasticModulus: { value: elasticModulus, unit: 'GPa' },
+    deflectionLimitRatio: designParams.deflectionLimitRatio,
   });
 
   // 5. Power Transmission
