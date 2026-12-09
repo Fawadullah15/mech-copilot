@@ -20,9 +20,35 @@ export function evaluateEngineeringWarnings(
   material: Material
 ): EngineeringWarning[] {
   const warnings: EngineeringWarning[] = [];
-  const criterion = params.criterion || 'Von Mises';
+  const criterion = params.criterion;
+  const missingInputs = [
+    ['catalog material', !!params.materialId && material.yieldStrength > 0 && material.tensileStrength > 0 && material.elasticModulus > 0],
+    ['positive shaft diameter', Number.isFinite(params.diameter) && params.diameter > 0],
+    ['positive shaft span', Number.isFinite(params.length) && params.length > 0],
+    ['nonnegative torque', Number.isFinite(params.torque) && params.torque >= 0],
+    ['nonnegative radial force', Number.isFinite(params.force) && params.force >= 0],
+    ['positive rotational speed', Number.isFinite(params.rpm) && params.rpm > 0],
+    ['positive factor of safety', Number.isFinite(params.safetyFactor) && params.safetyFactor > 0],
+    ['operating temperature', Number.isFinite(params.temperature) && params.temperature > -273.15],
+    ['explicit support/load case', params.bendingLoadCase === 'simply_supported_midspan_point'],
+    ['explicit yield criterion', criterion === 'Von Mises' || criterion === 'Tresca'],
+    ['positive deflection limit ratio', Number.isFinite(params.deflectionLimitRatio) && (params.deflectionLimitRatio ?? 0) > 0],
+  ].filter(([_, valid]) => !valid).map(([name]) => name as string);
+  if (missingInputs.length) {
+    warnings.push({
+      id: 'warn-incomplete-engineering-inputs',
+      severity: 'critical',
+      title: 'Engineering Inputs Incomplete',
+      reason: `No engineering calculation was run. Missing or invalid: ${missingInputs.join('; ')}.`,
+      affectedParameter: 'Engineering Inputs',
+      currentValue: 'Incomplete',
+      requiredValue: 'All required inputs explicitly recorded',
+      recommendedAction: 'Enter the missing material, geometry, loads, operating conditions, support/load case, yield criterion and deflection limit before reviewing results.',
+    });
+    return warnings;
+  }
 
-  // Minimum diameter check: solves combined bending + torque (or pure torque if force = 0)
+  // Minimum diameter check: solves combined bending + torque only for the declared load case.
   const sizingSolution = solveMinimumShaftDiameterCombined({
     torqueNm: params.torque,
     radialForceN: params.force,
@@ -30,6 +56,7 @@ export function evaluateEngineeringWarnings(
     yieldStrengthMPa: material.yieldStrength,
     targetSafetyFactor: params.safetyFactor,
     criterion,
+    bendingLoadCase: params.bendingLoadCase,
     elasticModulusGPa: material.elasticModulus,
     deflectionLimitRatio: params.deflectionLimitRatio
   });
@@ -67,6 +94,7 @@ export function evaluateEngineeringWarnings(
     elasticModulusGPa: material.elasticModulus,
     targetSafetyFactor: params.safetyFactor,
     operatingTempC: params.temperature,
+    bendingLoadCase: params.bendingLoadCase,
     criterion,
     deflectionLimitRatio: params.deflectionLimitRatio
   });
