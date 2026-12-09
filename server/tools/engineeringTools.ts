@@ -3458,7 +3458,6 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         failureCriterion: parsed.criterion,
         projectId: project?.id || null,
         persistenceStatus: project ? 'saved_project_context' : 'not_saved_transient',
-        designReleaseStatus: 'REVIEW_REQUIRED',
       }, null, 2);
     }
 
