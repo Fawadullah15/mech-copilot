@@ -832,21 +832,21 @@ export const toolMetadataRegistry: Record<string, ToolMetadata> = {
   search_materials: {
     name: 'search_materials',
     category: 'Materials',
-    description: 'Searches certified engineering materials catalog by keyword, alloy family, or minimum yield strength.',
+    description: 'Searches engineering materials catalog by keyword, alloy family, or minimum yield strength.',
     permission: 'READ_ONLY',
     requiresApproval: false,
   },
   get_material_properties: {
     name: 'get_material_properties',
     category: 'Materials',
-    description: 'Retrieves certified metallurgical properties (Sy, Su, E, density, Poisson ratio, thermal expansion) from database.',
+    description: 'Retrieves recorded metallurgical properties (Sy, Su, E, density, Poisson ratio, thermal expansion) from database.',
     permission: 'READ_ONLY',
     requiresApproval: false,
   },
   update_material_selection: {
     name: 'update_material_selection',
     category: 'Materials',
-    description: 'Selects and assigns a certified material alloy to the active shaft design project.',
+    description: 'Selects and assigns a catalog material alloy to the active shaft design project.',
     permission: 'REVERSIBLE',
     requiresApproval: true,
   },
@@ -1058,7 +1058,7 @@ export const toolMetadataRegistry: Record<string, ToolMetadata> = {
   set_material: {
     name: 'set_material',
     category: 'Engineering Inputs',
-    description: 'Assigns certified material from materials database to the current project.',
+    description: 'Assigns catalog material from materials database to the current project.',
     permission: 'REVERSIBLE',
     requiresApproval: true,
   },
@@ -1088,21 +1088,21 @@ export const toolMetadataRegistry: Record<string, ToolMetadata> = {
   get_material_details: {
     name: 'get_material_details',
     category: 'Materials',
-    description: 'Returns complete certified mechanical, physical, and thermal properties for a material.',
+    description: 'Returns complete recorded mechanical, physical, and thermal properties for a material.',
     permission: 'READ_ONLY',
     requiresApproval: false,
   },
   compare_materials: {
     name: 'compare_materials',
     category: 'Materials',
-    description: 'Compares multiple certified materials side-by-side with property deltas and strength-to-weight ratios.',
+    description: 'Compares multiple catalog materials side-by-side with property deltas and strength-to-weight ratios.',
     permission: 'READ_ONLY',
     requiresApproval: false,
   },
   select_material: {
     name: 'select_material',
     category: 'Materials',
-    description: 'Selects and assigns a certified material to the current design project.',
+    description: 'Selects and assigns a catalog material to the current design project.',
     permission: 'REVERSIBLE',
     requiresApproval: true,
   },
@@ -1657,7 +1657,7 @@ export const engineeringTools = [
     type: 'function' as const,
     function: {
       name: 'search_materials',
-      description: 'Searches certified materials database by keyword, alloy category, or minimum yield strength.',
+      description: 'Searches catalog materials database by keyword, alloy category, or minimum yield strength.',
       parameters: {
         type: 'object',
         properties: {
@@ -1673,7 +1673,7 @@ export const engineeringTools = [
     type: 'function' as const,
     function: {
       name: 'get_material_properties',
-      description: 'Retrieves certified metallurgical properties (Sy, Su, E, density, Poisson ratio, thermal expansion) from database.',
+      description: 'Retrieves recorded metallurgical properties (Sy, Su, E, density, Poisson ratio, thermal expansion) from database.',
       parameters: {
         type: 'object',
         properties: {
@@ -2263,7 +2263,7 @@ export const engineeringTools = [
     type: 'function' as const,
     function: {
       name: 'set_material',
-      description: 'Assigns certified material from materials database to the current project.',
+      description: 'Assigns catalog material from materials database to the current project.',
       parameters: {
         type: 'object',
         properties: {
@@ -2327,7 +2327,7 @@ export const engineeringTools = [
     type: 'function' as const,
     function: {
       name: 'get_material_details',
-      description: 'Returns complete certified mechanical, physical, and thermal properties for a material.',
+      description: 'Returns complete recorded mechanical, physical, and thermal properties for a material.',
       parameters: {
         type: 'object',
         properties: {
@@ -2341,7 +2341,7 @@ export const engineeringTools = [
     type: 'function' as const,
     function: {
       name: 'compare_materials',
-      description: 'Compares multiple certified materials side-by-side with property deltas and strength-to-weight ratios.',
+      description: 'Compares multiple catalog materials side-by-side with property deltas and strength-to-weight ratios.',
       parameters: {
         type: 'object',
         properties: {
@@ -2355,7 +2355,7 @@ export const engineeringTools = [
     type: 'function' as const,
     function: {
       name: 'select_material',
-      description: 'Selects and assigns a certified material to the current design project.',
+      description: 'Selects and assigns a catalog material to the current design project.',
       parameters: {
         type: 'object',
         properties: {
@@ -2859,7 +2859,7 @@ export const engineeringTools = [
     type: 'function' as const,
     function: {
       name: 'retrieve_project_reports',
-      description: 'Retrieves saved certified reports and current verification summary for the project.',
+      description: 'Retrieves saved generated reports and current verification summary for the project.',
       parameters: {
         type: 'object',
         properties: {
@@ -3457,7 +3457,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           materialId: match.id,
           materialName: match.name,
           yieldStrengthMPa: match.yieldStrength,
-          rationale: `Selected certified grade ${match.name} (Sy = ${match.yieldStrength} MPa)`,
+          rationale: `Selected catalog grade ${match.name} (Sy = ${match.yieldStrength} MPa)`,
         },
         message: `Material set to ${match.name}.`,
       }, null, 2);
@@ -4028,7 +4028,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           pdfDownloadUrl: docBundle.pdfDownloadUrl,
           pdfFilePath: docBundle.pdfFilePath,
         },
-        message: `Engineering design calculation report compiled and certified PDF generated for ${docBundle.reportData.projectName}.`,
+        message: `Engineering design calculation report compiled and PDF generated for ${docBundle.reportData.projectName}.`,
       }, null, 2);
     }
 
@@ -4765,7 +4765,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         const q = parsed.materialId.toLowerCase().trim();
         const mat = materials.find((m) => m.id.toLowerCase() === q || m.name.toLowerCase().includes(q));
         if (!mat) {
-          errors.push(`Material '${parsed.materialId}' is not found in certified database.`);
+          errors.push(`Material '${parsed.materialId}' is not found in materials catalog.`);
         }
       }
       return JSON.stringify({
@@ -4846,7 +4846,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const q = parsed.materialId.toLowerCase().trim();
       const mat = materials.find((m) => m.id.toLowerCase() === q || m.name.toLowerCase().includes(q) || (m.designation && m.designation.toLowerCase().includes(q)));
       if (!mat) {
-        return JSON.stringify({ error: `Material '${parsed.materialId}' not found in certified database.` });
+        return JSON.stringify({ error: `Material '${parsed.materialId}' not found in materials catalog.` });
       }
       const p = resolveTargetProject(parsed.projectId);
       if (p) {
