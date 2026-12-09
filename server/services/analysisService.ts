@@ -67,7 +67,7 @@ export class AnalysisService {
         throw new Error('Component does not belong to this project');
       }
       resolvedComponentId = comp.id;
-      if (!resolvedComponentRev) resolvedComponentRev = comp.active_revision || 'Rev A';
+      if (!resolvedComponentRev) resolvedComponentRev = comp.active_revision || null;
     }
 
     const baseParams = project.parameters ? JSON.parse(project.parameters) : {};
@@ -279,7 +279,7 @@ export class AnalysisService {
 
     const completedAt = new Date().toISOString();
     const versionId = input.projectVersionId || project.current_version || 'v1.0';
-    const requestedBy = input.requestedBy || 'user-default-owner';
+    const requestedBy = input.requestedBy || 'system';
     const calcMethod = input.calculationMethod || 'Closed-form Euler-Bernoulli + Combined Stress (Von Mises / Tresca)';
     const source = input.source || 'deterministic_engine';
     const assumptions = input.assumptions || (computed && !input.customResults ? [
@@ -300,7 +300,16 @@ export class AnalysisService {
           density: material.density,
           poissonsRatio: material.poissonsRatio,
           specification: material.specification,
-          sourceCitation: material.sourceCitation || null,
+          condition: material.condition || material.heatTreatmentConditions || null,
+          sourceCitation: material.sourceCitation || material.source?.sourceName || null,
+          source: material.source ? {
+            sourceName: material.source.sourceName || null,
+            referenceUrl: material.source.referenceUrl || null,
+            publicationDate: material.source.publicationDate || null,
+            retrievalDate: material.source.retrievalDate || null,
+            conditions: material.source.conditions || null,
+            revision: material.source.revision || null,
+          } : null,
           verificationStatus: material.verificationStatus || 'unverified',
           maxOperatingTempC: material.maxOperatingTempC ?? null,
           assumptions: material.assumptions || [],
