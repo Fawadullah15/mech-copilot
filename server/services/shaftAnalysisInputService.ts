@@ -42,6 +42,9 @@ export function resolveShaftAnalysisInputs(parameters: Record<string, any> = {})
   const targetSafetyFactor = requireNumber('safetyFactor', 'target factor of safety', 'positive');
   const operatingTempC = requireNumber('temperature', 'operating temperature (°C)', 'temperature');
   const deflectionLimitRatio = requireNumber('deflectionLimitRatio', 'deflection limit ratio', 'positive');
+  if (torqueNm === 0 && radialForceN === 0) {
+    issues.push('at least one nonzero applied load (transmitted torque or transverse force)');
+  }
 
   const bendingLoadCase = parameters.bendingLoadCase as ShaftBendingLoadCase | undefined;
   if (bendingLoadCase !== 'simply_supported_midspan_point') {
