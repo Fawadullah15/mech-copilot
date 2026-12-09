@@ -123,16 +123,13 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
   it('rejects non-finite values in server-side engineering calculation schemas', () => {
     const cases = [
       ['calculate_power', '{"torqueNm":1e309,"rpm":1450}'],
-      ['calculate_bending_stress', '{"radialForceN":2500,"lengthMm":320,"diameterMm":45,"loadCase":"simply_supported_midspan_point"}'],
+      ['calculate_bending_stress', '{"radialForceN":1e309,"lengthMm":320,"diameterMm":45,"loadCase":"simply_supported_midspan_point"}'],
       ['calculate_factor_of_safety', '{"equivalentStressMPa":1e309,"yieldStrengthMPa":655,"targetSafetyFactor":2}'],
-      ['calculate_deflection', '{"radialForceN":2500,"lengthMm":320,"diameterMm":45,"elasticModulusGPa":205,"deflectionLimitRatio":1000,"loadCase":"simply_supported_midspan_point"}'],
-    ];
+      ['calculate_deflection', '{"radialForceN":2500,"lengthMm":320,"diameterMm":45,"elasticModulusGPa":1e309,"deflectionLimitRatio":1000,"loadCase":"simply_supported_midspan_point"}'],
+    ] as const;
     for (const [toolName, rawArgs] of cases) {
-      const malformed = rawArgs.replace(/"torqueNm":1e309|"equivalentStressMPa":1e309/, (value) => value);
-      if (toolName === 'calculate_power' || toolName === 'calculate_factor_of_safety') {
-        const result = JSON.parse(executeEngineeringTool(toolName, malformed));
-        assert.ok(result.error, `${toolName} must reject non-finite numeric inputs`);
-      }
+      const result = JSON.parse(executeEngineeringTool(toolName, rawArgs));
+      assert.ok(result.error, `${toolName} must reject non-finite numeric inputs`);
     }
   });
 
