@@ -64,7 +64,24 @@ function buildFatigueMaterialProfile(mat: Material): MaterialFatigueData {
 export function computeAnalysis(params: DesignParameters): AnalysisResult {
   const mat = getMaterialById(params.materialId);
   if (!mat) {
-    return emptyResult();
+    return emptyResult('Needs input: select a material from the engineering materials catalog.');
+  }
+
+  const requiredNumbers: Array<[string, number, 'positive' | 'nonnegative' | 'temperature']> = [
+    ['shaft diameter', params.diameter, 'positive'],
+    ['shaft length', params.length, 'positive'],
+    ['transmitted torque', params.torque, 'nonnegative'],
+    ['radial force', params.force, 'nonnegative'],
+    ['rotational speed', params.rpm, 'positive'],
+    ['target factor of safety', params.safetyFactor, 'positive'],
+    ['operating temperature', params.temperature, 'temperature'],
+  ];
+  const invalidInput = requiredNumbers.find(([_, value, rule]) =>
+    !Number.isFinite(value) ||
+    (rule === 'positive' ? value <= 0 : rule === 'nonnegative' ? value < 0 : value <= -273.15)
+  );
+  if (invalidInput) {
+    return emptyResult(`Needs input: provide a valid ${invalidInput[0]} before running shaft analysis.`);
   }
 
   // Do not infer a bearing/support arrangement from force and span.
