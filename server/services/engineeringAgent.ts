@@ -1193,7 +1193,6 @@ export class EngineeringAgent {
         tensileStrengthMPa: activeMat.tensileStrength,
         elasticModulusGPa: activeMat.elasticModulus,
         targetSafetyFactor: targetFos,
-        analysisStatus: revisedAnalysis.solverStatus,
         deflectionLimitRatio: activeP?.parameters?.deflectionLimitRatio ?? currentParams.deflectionLimitRatio,
       });
 
@@ -1483,6 +1482,19 @@ export class EngineeringAgent {
         };
       }
 
+      if (typeof fos !== 'number' || !Number.isFinite(fos) || fos < 1 ||
+          typeof span !== 'number' || !Number.isFinite(span) || span <= 0) {
+        return {
+          message: { role: 'assistant', content: 'The shaft workflow is paused because a valid positive bearing span and explicit target factor of safety are required.' },
+          toolsUsed,
+          toolExecutionLogs: toolLogs,
+          operationState: 'Waiting for Information',
+          provider: 'offline',
+          providerStatus: 'Awaiting Explicit Shaft Requirements',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+
       // 1. Create project
       const projRes = callTool('create_project', {
         name: 'Autonomous High-Torque Transmission Shaft',
@@ -1509,7 +1521,6 @@ export class EngineeringAgent {
         safetyFactor: fos,
         radialLoadN: radialLoad,
         lengthMm: span,
-        temperatureC: operatingTempC,
         bendingLoadCase,
         criterion,
         deflectionLimitRatio,
