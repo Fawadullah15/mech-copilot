@@ -145,14 +145,15 @@ export function runDesignVerification(
   let evaluatedStressStr = 'Uncomputed';
 
   if (analysis) {
-    if (typeof analysis.vonMisesStress === 'number' && Number.isFinite(analysis.vonMisesStress) && analysis.vonMisesStress >= 0) {
+    const selectedEquivalentStress = analysis.equivalentStress ?? analysis.vonMisesStress;
+    if (typeof selectedEquivalentStress === 'number' && Number.isFinite(selectedEquivalentStress) && selectedEquivalentStress >= 0) {
       calcStatus = analysis.status === 'fail' ? 'Failed' : analysis.status === 'pass' ? 'Passed' : 'Warning';
-      evaluatedStressStr = `σ_eq = ${analysis.vonMisesStress.toFixed(1)} MPa`;
+      evaluatedStressStr = `σ_eq = ${selectedEquivalentStress.toFixed(1)} MPa`;
       calcMsg = analysis.status === 'warning'
-        ? `Solver completed with a warning. Equivalent stress = ${analysis.vonMisesStress.toFixed(1)} MPa. Review the analysis caveats before relying on this value.`
+        ? `Solver completed with a warning. Selected-criterion equivalent stress = ${selectedEquivalentStress.toFixed(1)} MPa. Review the analysis caveats before relying on this value.`
         : analysis.status === 'fail'
-          ? `Solver completed and reported a structural failure. Equivalent stress = ${analysis.vonMisesStress.toFixed(1)} MPa.`
-          : `Physics solver completed successfully. Equivalent stress = ${analysis.vonMisesStress.toFixed(1)} MPa.`;
+          ? `Solver completed and reported a structural failure. Selected-criterion equivalent stress = ${selectedEquivalentStress.toFixed(1)} MPa.`
+          : `Physics solver completed successfully. Selected-criterion equivalent stress = ${selectedEquivalentStress.toFixed(1)} MPa.`;
     } else {
       calcStatus = 'Failed';
       calcMsg = 'Solver output contains invalid or NaN numerical stress values.';
