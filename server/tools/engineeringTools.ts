@@ -207,80 +207,80 @@ export const getShaftGeometrySchema = z.object({
 
 // --- ENGINEERING CALCULATION TOOLS ---
 export const calculatePowerSchema = z.object({
-  torqueNm: z.number().nonnegative().describe('Applied torque in N·m'),
-  rpm: z.number().positive().describe('Rotational speed in RPM'),
+  torqueNm: z.number().finite().nonnegative().describe('Applied torque in N·m'),
+  rpm: z.number().finite().positive().describe('Rotational speed in RPM'),
 });
 
 export const calculateTorsionalStressSchema = z.object({
-  torqueNm: z.number().nonnegative().describe('Applied torque in N·m'),
-  diameterMm: z.number().positive().describe('Shaft diameter in mm'),
+  torqueNm: z.number().finite().nonnegative().describe('Applied torque in N·m'),
+  diameterMm: z.number().finite().positive().describe('Shaft diameter in mm'),
 });
 
 export const calculateBendingStressSchema = z.object({
-  radialForceN: z.number().positive().describe('Positive transverse radial load in N'),
-  lengthMm: z.number().positive().describe('Bearing support span in mm; currently also used as modeled shaft length'),
-  diameterMm: z.number().positive().describe('Shaft diameter in mm'),
+  radialForceN: z.number().finite().positive().describe('Positive transverse radial load in N'),
+  lengthMm: z.number().finite().positive().describe('Bearing support span in mm; currently also used as modeled shaft length'),
+  diameterMm: z.number().finite().positive().describe('Shaft diameter in mm'),
   loadCase: z.enum(['simply_supported_midspan_point']).describe('Required explicit beam model: simply supported span with one point load at midspan'),
 });
 
 export const calculateCombinedStressSchema = z.object({
-  torqueNm: z.number().nonnegative().describe('Applied torque in N·m'),
-  radialForceN: z.number().nonnegative().describe('Transverse radial load in N'),
-  lengthMm: z.number().positive().describe('Shaft span length in mm'),
-  diameterMm: z.number().positive().describe('Shaft diameter in mm'),
+  torqueNm: z.number().finite().nonnegative().describe('Applied torque in N·m'),
+  radialForceN: z.number().finite().nonnegative().describe('Transverse radial load in N'),
+  lengthMm: z.number().finite().positive().describe('Shaft span length in mm'),
+  diameterMm: z.number().finite().positive().describe('Shaft diameter in mm'),
   bendingLoadCase: z.enum(['simply_supported_midspan_point']).describe('Required explicit support/load model'),
   criterion: z.enum(['Von Mises', 'Tresca']).describe('Explicit yield failure criterion'),
 });
 
 export const calculateFactorOfSafetySchema = z.object({
-  equivalentStressMPa: z.number().positive().describe('Equivalent stress in MPa (von Mises or Tresca)'),
-  yieldStrengthMPa: z.number().positive().describe('Material tensile yield strength Sy in MPa'),
-  targetSafetyFactor: z.number().min(1).describe('Explicit required design safety factor, minimum 1.0'),
+  equivalentStressMPa: z.number().finite().positive().describe('Equivalent stress in MPa (von Mises or Tresca)'),
+  yieldStrengthMPa: z.number().finite().positive().describe('Material tensile yield strength Sy in MPa'),
+  targetSafetyFactor: z.number().finite().min(1).describe('Explicit required design safety factor, minimum 1.0'),
 });
 
 export const calculateRequiredDiameterSchema = z.object({
-  torqueNm: z.number().nonnegative().describe('Applied torque in N·m'),
-  radialForceN: z.number().nonnegative().optional().describe('Radial bending force in N (optional, for combined sizing)'),
-  lengthMm: z.number().positive().optional().describe('Shaft span length in mm (optional, for combined sizing)'),
-  bendingMomentNm: z.number().nonnegative().optional().describe('Verified peak bending moment in N·m (optional; provide this or force/span with bendingLoadCase)'),
+  torqueNm: z.number().finite().nonnegative().describe('Applied torque in N·m'),
+  radialForceN: z.number().finite().nonnegative().optional().describe('Radial bending force in N (optional, for combined sizing)'),
+  lengthMm: z.number().finite().positive().optional().describe('Shaft span length in mm (optional, for combined sizing)'),
+  bendingMomentNm: z.number().finite().nonnegative().optional().describe('Verified peak bending moment in N·m (optional; provide this or force/span with bendingLoadCase)'),
   bendingLoadCase: z.enum(['simply_supported_midspan_point']).optional().describe('Required when radialForceN and lengthMm are used to derive bending moment'),
-  allowableShearStressMPa: z.number().positive().optional().describe('Verified allowable shear stress in MPa for torsion-only sizing'),
-  yieldStrengthMPa: z.number().positive().optional().describe('Verified material yield strength in MPa; may be resolved from the selected project material'),
-  safetyFactor: z.number().min(1).describe('Explicit target factor of safety, minimum 1.0'),
+  allowableShearStressMPa: z.number().finite().positive().optional().describe('Verified allowable shear stress in MPa for torsion-only sizing'),
+  yieldStrengthMPa: z.number().finite().positive().optional().describe('Verified material yield strength in MPa; may be resolved from the selected project material'),
+  safetyFactor: z.number().finite().min(1).describe('Explicit target factor of safety, minimum 1.0'),
   criterion: z.enum(['Tresca', 'Von Mises']).describe('Explicit failure criterion'),
-  elasticModulusGPa: z.number().positive().optional().describe('Material elastic modulus in GPa'),
-  deflectionLimitRatio: z.number().positive().optional().describe('Explicit deflection limit ratio; omit only to report deflection as not evaluated'),
+  elasticModulusGPa: z.number().finite().positive().optional().describe('Material elastic modulus in GPa'),
+  deflectionLimitRatio: z.number().finite().positive().optional().describe('Explicit deflection limit ratio; omit only to report deflection as not evaluated'),
 });
 
 export const calculateDeflectionSchema = z.object({
-  radialForceN: z.number().positive().describe('Positive transverse radial load in N'),
-  lengthMm: z.number().positive().describe('Shaft span length in mm'),
-  diameterMm: z.number().positive().describe('Shaft diameter in mm'),
-  elasticModulusGPa: z.number().positive().describe('Verified material elastic modulus in GPa'),
-  deflectionLimitRatio: z.number().positive().describe('Explicit allowable deflection ratio L/R'),
+  radialForceN: z.number().finite().positive().describe('Positive transverse radial load in N'),
+  lengthMm: z.number().finite().positive().describe('Shaft span length in mm'),
+  diameterMm: z.number().finite().positive().describe('Shaft diameter in mm'),
+  elasticModulusGPa: z.number().finite().positive().describe('Verified material elastic modulus in GPa'),
+  deflectionLimitRatio: z.number().finite().positive().describe('Explicit allowable deflection ratio L/R'),
   loadCase: z.enum(['simply_supported_midspan_point']).describe('Required explicit beam model'),
 });
 
 export const validateDesignSchema = z.object({
   projectId: z.string().optional().describe('Project identifier'),
-  diameterMm: z.number().positive().optional().describe('Shaft diameter in mm'),
-  lengthMm: z.number().positive().optional().describe('Modeled shaft length in mm; currently also used as bearing support span'),
-  torqueNm: z.number().nonnegative().optional().describe('Torque in N·m'),
-  radialForceN: z.number().nonnegative().optional().describe('Radial force in N'),
-  rpm: z.number().positive().optional().describe('RPM'),
+  diameterMm: z.number().finite().positive().optional().describe('Shaft diameter in mm'),
+  lengthMm: z.number().finite().positive().optional().describe('Modeled shaft length in mm; currently also used as bearing support span'),
+  torqueNm: z.number().finite().nonnegative().optional().describe('Torque in N·m'),
+  radialForceN: z.number().finite().nonnegative().optional().describe('Radial force in N'),
+  rpm: z.number().finite().positive().optional().describe('RPM'),
   materialId: z.string().optional().describe('Material identifier'),
-  safetyFactor: z.number().min(1).optional().describe('Target safety factor, minimum 1.0'),
-  temperature: z.number().gt(-273.15).optional().describe('Operating temperature in °C'),
+  safetyFactor: z.number().finite().min(1).optional().describe('Target safety factor, minimum 1.0'),
+  temperature: z.number().finite().gt(-273.15).optional().describe('Operating temperature in °C'),
   bendingLoadCase: z.enum(['simply_supported_midspan_point']).optional().describe('Explicit support and transverse load model'),
   criterion: z.enum(['Von Mises', 'Tresca']).optional().describe('Yield criterion'),
-  deflectionLimitRatio: z.number().positive().optional().describe('Explicit deflection limit ratio'),
+  deflectionLimitRatio: z.number().finite().positive().optional().describe('Explicit deflection limit ratio'),
 });
 
 // --- MATERIAL TOOLS ---
 export const searchMaterialsSchema = z.object({
   query: z.string().optional().describe('Search query keyword (e.g. "alloy", "aluminum", "titanium", "stainless", "4140")'),
   category: z.string().optional().describe('Material category filter (e.g. "Alloy Steel", "Carbon Steel", "Aluminum Alloy")'),
-  minYieldStrengthMPa: z.number().positive().optional().describe('Minimum required yield strength Sy in MPa'),
+  minYieldStrengthMPa: z.number().finite().positive().optional().describe('Minimum required yield strength Sy in MPa'),
 });
 
 export const getMaterialPropertiesSchema = z.object({
@@ -295,8 +295,8 @@ export const updateMaterialSelectionSchema = z.object({
 // --- CAD TOOLS ---
 export const regenerateGeometrySchema = z.object({
   projectId: z.string().optional().describe('Target project identifier'),
-  diameterMm: z.number().positive().optional().describe('Shaft diameter in mm'),
-  lengthMm: z.number().positive().optional().describe('Modeled shaft length in mm; currently also used as bearing support span'),
+  diameterMm: z.number().finite().positive().optional().describe('Shaft diameter in mm'),
+  lengthMm: z.number().finite().positive().optional().describe('Modeled shaft length in mm; currently also used as bearing support span'),
 });
 
 export const selectComponentSchema = z.object({
@@ -355,37 +355,37 @@ export const validateDrawingDimensionsSchema = z.object({
 
 // Existing backward-compatibility schemas
 export const runFullShaftAnalysisSchema = z.object({
-  torqueNm: z.number().nonnegative().describe('Applied torque in N·m'),
-  radialForceN: z.number().nonnegative().describe('Radial bending force in N'),
-  diameterMm: z.number().positive().describe('Shaft diameter in mm'),
-  lengthMm: z.number().positive().describe('Modeled shaft length in mm; currently also used as bearing support span'),
-  rpm: z.number().positive().describe('Rotational speed in RPM'),
-  yieldStrengthMPa: z.number().positive().describe('Material yield strength in MPa'),
-  tensileStrengthMPa: z.number().positive().describe('Material ultimate tensile strength in MPa'),
-  elasticModulusGPa: z.number().positive().describe('Material elastic modulus in GPa'),
-  targetSafetyFactor: z.number().min(1).describe('Target factor of safety, minimum 1.0'),
-  operatingTempC: z.number().gt(-273.15).describe('Operating temperature in Celsius'),
+  torqueNm: z.number().finite().nonnegative().describe('Applied torque in N·m'),
+  radialForceN: z.number().finite().nonnegative().describe('Radial bending force in N'),
+  diameterMm: z.number().finite().positive().describe('Shaft diameter in mm'),
+  lengthMm: z.number().finite().positive().describe('Modeled shaft length in mm; currently also used as bearing support span'),
+  rpm: z.number().finite().positive().describe('Rotational speed in RPM'),
+  yieldStrengthMPa: z.number().finite().positive().describe('Material yield strength in MPa'),
+  tensileStrengthMPa: z.number().finite().positive().describe('Material ultimate tensile strength in MPa'),
+  elasticModulusGPa: z.number().finite().positive().describe('Material elastic modulus in GPa'),
+  targetSafetyFactor: z.number().finite().min(1).describe('Target factor of safety, minimum 1.0'),
+  operatingTempC: z.number().finite().gt(-273.15).describe('Operating temperature in Celsius'),
   bendingLoadCase: z.enum(['simply_supported_midspan_point']).describe('Explicit support and load arrangement'),
   criterion: z.enum(['Tresca', 'Von Mises']).describe('Explicit yield criterion'),
-  deflectionLimitRatio: z.number().positive().describe('Explicit deflection acceptance ratio'),
+  deflectionLimitRatio: z.number().finite().positive().describe('Explicit deflection acceptance ratio'),
 });
 
 const shaftConfigSchema = z.object({
   name: z.string().default('Configuration'),
   materialId: z.string().optional(),
-  torqueNm: z.number().nonnegative(),
-  radialForceN: z.number().nonnegative(),
-  diameterMm: z.number().positive(),
-  lengthMm: z.number().positive(),
-  rpm: z.number().positive(),
-  yieldStrengthMPa: z.number().positive().optional(),
-  tensileStrengthMPa: z.number().positive().optional(),
-  elasticModulusGPa: z.number().positive().optional(),
-  densityKgM3: z.number().positive().optional(),
-  targetSafetyFactor: z.number().min(1),
-  operatingTempC: z.number().gt(-273.15),
+  torqueNm: z.number().finite().nonnegative(),
+  radialForceN: z.number().finite().nonnegative(),
+  diameterMm: z.number().finite().positive(),
+  lengthMm: z.number().finite().positive(),
+  rpm: z.number().finite().positive(),
+  yieldStrengthMPa: z.number().finite().positive().optional(),
+  tensileStrengthMPa: z.number().finite().positive().optional(),
+  elasticModulusGPa: z.number().finite().positive().optional(),
+  densityKgM3: z.number().finite().positive().optional(),
+  targetSafetyFactor: z.number().finite().min(1),
+  operatingTempC: z.number().finite().gt(-273.15),
   bendingLoadCase: z.enum(['simply_supported_midspan_point']),
-  deflectionLimitRatio: z.number().positive(),
+  deflectionLimitRatio: z.number().finite().positive(),
   criterion: z.enum(['Tresca', 'Von Mises']),
 });
 
@@ -417,20 +417,20 @@ export const getProjectResultsSchema = z.object({
 // Group B: Engineering Inputs Tools
 export const setShaftLengthSchema = z.object({
   projectId: z.string().optional().describe('Project identifier to update.'),
-  lengthMm: z.number().positive().min(10).max(10000).describe('Shaft span length between bearing supports in mm (10 - 10000 mm)'),
+  lengthMm: z.number().finite().positive().min(10).max(10000).describe('Shaft span length between bearing supports in mm (10 - 10000 mm)'),
 });
 
 export const setShaftDiameterSchema = z.object({
   projectId: z.string().optional().describe('Project identifier to update.'),
-  diameterMm: z.number().positive().min(5).max(1000).describe('Shaft outer diameter in mm (5 - 1000 mm)'),
+  diameterMm: z.number().finite().positive().min(5).max(1000).describe('Shaft outer diameter in mm (5 - 1000 mm)'),
 });
 
 export const setShaftSectionsSchema = z.object({
   projectId: z.string().optional().describe('Project identifier to update.'),
   sections: z.array(z.object({
     id: z.string().optional(),
-    diameterMm: z.number().positive().describe('Section diameter in mm'),
-    lengthMm: z.number().positive().describe('Section length in mm'),
+    diameterMm: z.number().finite().positive().describe('Section diameter in mm'),
+    lengthMm: z.number().finite().positive().describe('Section length in mm'),
     type: z.string().optional().describe('Section type (journal, step, hub, seat)'),
   })).min(1).describe('Stepped shaft sections array'),
 });
@@ -439,33 +439,33 @@ export const setShaftFeaturesSchema = z.object({
   projectId: z.string().optional().describe('Project identifier to update.'),
   features: z.array(z.object({
     type: z.enum(['keyway', 'chamfer', 'fillet', 'shoulder', 'undercut']).describe('Feature type'),
-    positionMm: z.number().nonnegative().optional().describe('Axial location in mm'),
-    sizeMm: z.number().positive().optional().describe('Feature dimension in mm'),
+    positionMm: z.number().finite().nonnegative().optional().describe('Axial location in mm'),
+    sizeMm: z.number().finite().positive().optional().describe('Feature dimension in mm'),
   })).min(1).describe('Shaft geometric features array'),
 });
 
 export const setOperatingSpeedSchema = z.object({
   projectId: z.string().optional().describe('Project identifier to update.'),
-  rpm: z.number().positive().describe('Operating rotational speed in RPM'),
+  rpm: z.number().finite().positive().describe('Operating rotational speed in RPM'),
 });
 
 export const setTorqueSchema = z.object({
   projectId: z.string().optional().describe('Project identifier to update.'),
-  torqueNm: z.number().nonnegative().describe('Applied torsional moment in N·m'),
+  torqueNm: z.number().finite().nonnegative().describe('Applied torsional moment in N·m'),
 });
 
 export const setAppliedLoadsSchema = z.object({
   projectId: z.string().optional().describe('Project identifier to update.'),
-  radialForceN: z.number().nonnegative().optional().describe('Radial transverse bending load in N'),
-  axialForceN: z.number().optional().describe('Axial thrust load in N'),
-  bendingMomentNm: z.number().optional().describe('Direct bending moment in N·m'),
-  loadPositionMm: z.number().optional().describe('Axial load application position in mm'),
+  radialForceN: z.number().finite().nonnegative().optional().describe('Radial transverse bending load in N'),
+  axialForceN: z.number().finite().optional().describe('Axial thrust load in N'),
+  bendingMomentNm: z.number().finite().optional().describe('Direct bending moment in N·m'),
+  loadPositionMm: z.number().finite().optional().describe('Axial load application position in mm'),
 });
 
 export const setSupportConditionsSchema = z.object({
   projectId: z.string().optional().describe('Project identifier to update.'),
-  leftBearingMm: z.number().nonnegative().optional().describe('Left bearing support axial position in mm'),
-  rightBearingMm: z.number().positive().optional().describe('Right bearing support axial position in mm'),
+  leftBearingMm: z.number().finite().nonnegative().optional().describe('Left bearing support axial position in mm'),
+  rightBearingMm: z.number().finite().positive().optional().describe('Right bearing support axial position in mm'),
   supportType: z.enum(['simply_supported', 'fixed_free', 'fixed_fixed']).describe('Explicit bearing support configuration'),
 });
 
@@ -476,7 +476,7 @@ export const setMaterialSchema = z.object({
 
 export const setDesignFactorSchema = z.object({
   projectId: z.string().optional().describe('Project identifier to update.'),
-  safetyFactor: z.number().positive().min(1.0).max(20.0).describe('Target design factor of safety'),
+  safetyFactor: z.number().finite().positive().min(1.0).max(20.0).describe('Target design factor of safety'),
 });
 
 export const getCurrentEngineeringInputsSchema = z.object({
@@ -484,13 +484,13 @@ export const getCurrentEngineeringInputsSchema = z.object({
 });
 
 export const validateEngineeringInputsSchema = z.object({
-  diameterMm: z.number().optional().describe('Shaft diameter in mm'),
-  lengthMm: z.number().optional().describe('Modeled shaft length in mm; currently also used as bearing support span'),
-  torqueNm: z.number().optional().describe('Torque in N·m'),
-  radialForceN: z.number().optional().describe('Radial force in N'),
-  rpm: z.number().optional().describe('Rotational speed in RPM'),
+  diameterMm: z.number().finite().optional().describe('Shaft diameter in mm'),
+  lengthMm: z.number().finite().optional().describe('Modeled shaft length in mm; currently also used as bearing support span'),
+  torqueNm: z.number().finite().optional().describe('Torque in N·m'),
+  radialForceN: z.number().finite().optional().describe('Radial force in N'),
+  rpm: z.number().finite().optional().describe('Rotational speed in RPM'),
   materialId: z.string().optional().describe('Material identifier'),
-  safetyFactor: z.number().min(1).optional().describe('Target safety factor, minimum 1.0'),
+  safetyFactor: z.number().finite().min(1).optional().describe('Target safety factor, minimum 1.0'),
 });
 
 // Group C: Materials Tools
@@ -510,40 +510,40 @@ export const selectMaterialSchema = z.object({
 // Group D: CAD Geometry Tools
 export const createShaftGeometrySchema = z.object({
   projectId: z.string().optional().describe('Target project identifier'),
-  diameterMm: z.number().positive().optional().describe('Outer shaft diameter in mm'),
-  lengthMm: z.number().positive().optional().describe('Total shaft span length in mm'),
+  diameterMm: z.number().finite().positive().optional().describe('Outer shaft diameter in mm'),
+  lengthMm: z.number().finite().positive().optional().describe('Total shaft span length in mm'),
   sections: z.array(z.any()).optional().describe('Optional stepped sections definitions'),
 });
 
 export const updateShaftGeometrySchema = z.object({
   projectId: z.string().optional().describe('Target project identifier'),
-  diameterMm: z.number().positive().optional().describe('Outer shaft diameter in mm'),
-  lengthMm: z.number().positive().optional().describe('Total shaft span length in mm'),
+  diameterMm: z.number().finite().positive().optional().describe('Outer shaft diameter in mm'),
+  lengthMm: z.number().finite().positive().optional().describe('Total shaft span length in mm'),
   sections: z.array(z.any()).optional().describe('Updated stepped sections'),
 });
 
 export const updateShaftFeatureSchema = z.object({
   featureType: z.enum(['keyway', 'chamfer', 'fillet', 'shoulder', 'undercut']).describe('Shaft feature type to update'),
-  dimensionMm: z.number().positive().describe('Feature dimension in mm'),
-  positionMm: z.number().nonnegative().optional().describe('Axial position along shaft in mm'),
+  dimensionMm: z.number().finite().positive().describe('Feature dimension in mm'),
+  positionMm: z.number().finite().nonnegative().optional().describe('Axial position along shaft in mm'),
 });
 
 export const getModelGeometrySchema = z.object({
   projectId: z.string().optional().describe('Project identifier'),
-  diameterMm: z.number().positive().optional().describe('Diameter override in mm'),
-  lengthMm: z.number().positive().optional().describe('Length override in mm'),
+  diameterMm: z.number().finite().positive().optional().describe('Diameter override in mm'),
+  lengthMm: z.number().finite().positive().optional().describe('Length override in mm'),
 });
 
 export const regenerateModelSchema = z.object({
   projectId: z.string().optional().describe('Target project identifier'),
-  diameterMm: z.number().positive().optional().describe('Shaft diameter override in mm'),
-  lengthMm: z.number().positive().optional().describe('Shaft length override in mm'),
+  diameterMm: z.number().finite().positive().optional().describe('Shaft diameter override in mm'),
+  lengthMm: z.number().finite().positive().optional().describe('Shaft length override in mm'),
 });
 
 export const getModelDimensionsSchema = z.object({
   projectId: z.string().optional().describe('Target project identifier'),
-  diameterMm: z.number().positive().optional().describe('Shaft diameter override in mm'),
-  lengthMm: z.number().positive().optional().describe('Shaft length override in mm'),
+  diameterMm: z.number().finite().positive().optional().describe('Shaft diameter override in mm'),
+  lengthMm: z.number().finite().positive().optional().describe('Shaft length override in mm'),
 });
 
 export const selectModelComponentSchema = z.object({
@@ -561,55 +561,55 @@ export const getModelStatusSchema = z.object({
 
 // Group E: Calculations Tools
 export const calculateTransmittedPowerSchema = z.object({
-  torqueNm: z.number().nonnegative().describe('Applied torque in N·m'),
-  rpm: z.number().positive().describe('Rotational speed in RPM'),
+  torqueNm: z.number().finite().nonnegative().describe('Applied torque in N·m'),
+  rpm: z.number().finite().positive().describe('Rotational speed in RPM'),
 });
 
 export const calculateShaftDeflectionSchema = z.object({
-  radialForceN: z.number().nonnegative().describe('Transverse radial point load in N'),
-  lengthMm: z.number().positive().describe('Bearing support span in mm; currently also used as modeled shaft length'),
-  diameterMm: z.number().positive().describe('Solid circular shaft diameter in mm'),
-  elasticModulusGPa: z.number().positive().describe('Verified material Young\'s modulus in GPa'),
-  deflectionLimitRatio: z.number().positive().describe('Explicit allowable deflection ratio L/R'),
+  radialForceN: z.number().finite().nonnegative().describe('Transverse radial point load in N'),
+  lengthMm: z.number().finite().positive().describe('Bearing support span in mm; currently also used as modeled shaft length'),
+  diameterMm: z.number().finite().positive().describe('Solid circular shaft diameter in mm'),
+  elasticModulusGPa: z.number().finite().positive().describe('Verified material Young\'s modulus in GPa'),
+  deflectionLimitRatio: z.number().finite().positive().describe('Explicit allowable deflection ratio L/R'),
   loadModel: z.enum(['simply_supported_midspan_point']).describe('Explicit beam support/load model'),
 });
 
 export const calculateFailureCriteriaSchema = z.object({
-  normalStressMPa: z.number().nonnegative().optional().describe('Directly verified bending normal stress in MPa; do not combine with radialForceN/lengthMm'),
-  shearStressMPa: z.number().nonnegative().optional().describe('Directly verified torsional shear stress in MPa; do not combine with torqueNm'),
-  yieldStrengthMPa: z.number().positive().describe('Verified material tensile yield strength Sy in MPa'),
-  targetSafetyFactor: z.number().min(1).describe('Explicit required target factor of safety, minimum 1.0'),
-  torqueNm: z.number().nonnegative().optional().describe('Applied torque in N·m; requires diameterMm and cannot be combined with direct shearStressMPa'),
-  radialForceN: z.number().nonnegative().optional().describe('Radial bending force in N; requires lengthMm, diameterMm and loadCase'),
-  diameterMm: z.number().positive().optional().describe('Shaft diameter in mm when deriving stress from loads'),
-  lengthMm: z.number().positive().optional().describe('Bearing support span in mm when deriving bending stress'),
+  normalStressMPa: z.number().finite().nonnegative().optional().describe('Directly verified bending normal stress in MPa; do not combine with radialForceN/lengthMm'),
+  shearStressMPa: z.number().finite().nonnegative().optional().describe('Directly verified torsional shear stress in MPa; do not combine with torqueNm'),
+  yieldStrengthMPa: z.number().finite().positive().describe('Verified material tensile yield strength Sy in MPa'),
+  targetSafetyFactor: z.number().finite().min(1).describe('Explicit required target factor of safety, minimum 1.0'),
+  torqueNm: z.number().finite().nonnegative().optional().describe('Applied torque in N·m; requires diameterMm and cannot be combined with direct shearStressMPa'),
+  radialForceN: z.number().finite().nonnegative().optional().describe('Radial bending force in N; requires lengthMm, diameterMm and loadCase'),
+  diameterMm: z.number().finite().positive().optional().describe('Shaft diameter in mm when deriving stress from loads'),
+  lengthMm: z.number().finite().positive().optional().describe('Bearing support span in mm when deriving bending stress'),
   loadCase: z.enum(['simply_supported_midspan_point']).optional().describe('Required when deriving bending stress from radial force and span'),
 });
 
 export const runCompleteShaftAnalysisSchema = z.object({
   projectId: z.string().optional().describe('Project identifier'),
-  torqueNm: z.number().nonnegative().describe('Explicit applied torque in N·m'),
-  radialForceN: z.number().nonnegative().describe('Explicit transverse radial force in N'),
-  diameterMm: z.number().positive().describe('Explicit shaft diameter in mm'),
-  lengthMm: z.number().positive().describe('Explicit bearing span in mm'),
-  rpm: z.number().positive().describe('Explicit rotational speed in RPM'),
+  torqueNm: z.number().finite().nonnegative().describe('Explicit applied torque in N·m'),
+  radialForceN: z.number().finite().nonnegative().describe('Explicit transverse radial force in N'),
+  diameterMm: z.number().finite().positive().describe('Explicit shaft diameter in mm'),
+  lengthMm: z.number().finite().positive().describe('Explicit bearing span in mm'),
+  rpm: z.number().finite().positive().describe('Explicit rotational speed in RPM'),
   materialId: z.string().min(1).describe('Selected material identifier from the engineering catalog'),
-  targetSafetyFactor: z.number().min(1).describe('Explicit target factor of safety, minimum 1.0'),
-  operatingTempC: z.number().gt(-273.15).describe('Explicit operating temperature in °C'),
+  targetSafetyFactor: z.number().finite().min(1).describe('Explicit target factor of safety, minimum 1.0'),
+  operatingTempC: z.number().finite().gt(-273.15).describe('Explicit operating temperature in °C'),
   bendingLoadCase: z.enum(['simply_supported_midspan_point']).describe('Explicit support and transverse load model'),
   criterion: z.enum(['Tresca', 'Von Mises']).describe('Explicit yield criterion'),
-  deflectionLimitRatio: z.number().positive().describe('Explicit deflection limit ratio'),
+  deflectionLimitRatio: z.number().finite().positive().describe('Explicit deflection limit ratio'),
 });
 
 export const validateDesignResultsSchema = z.object({
   projectId: z.string().optional().describe('Target project identifier'),
-  equivalentStressMPa: z.number().positive().optional().describe('Positive Von Mises or Tresca equivalent stress in MPa'),
-  yieldStrengthMPa: z.number().positive().optional().describe('Positive material yield strength in MPa'),
-  maxDeflectionMm: z.number().nonnegative().optional().describe('Maximum shaft deflection in mm'),
-  lengthMm: z.number().positive().optional().describe('Shaft span length in mm'),
-  safetyFactor: z.number().positive().optional().describe('Achieved factor of safety'),
-  targetSafetyFactor: z.number().min(1).optional().describe('Explicit required factor of safety, minimum 1.0'),
-  deflectionLimitRatio: z.number().positive().optional().describe('Explicit allowable deflection ratio L/R'),
+  equivalentStressMPa: z.number().finite().positive().optional().describe('Positive Von Mises or Tresca equivalent stress in MPa'),
+  yieldStrengthMPa: z.number().finite().positive().optional().describe('Positive material yield strength in MPa'),
+  maxDeflectionMm: z.number().finite().nonnegative().optional().describe('Maximum shaft deflection in mm'),
+  lengthMm: z.number().finite().positive().optional().describe('Shaft span length in mm'),
+  safetyFactor: z.number().finite().positive().optional().describe('Achieved factor of safety'),
+  targetSafetyFactor: z.number().finite().min(1).optional().describe('Explicit required factor of safety, minimum 1.0'),
+  deflectionLimitRatio: z.number().finite().positive().optional().describe('Explicit allowable deflection ratio L/R'),
   analysisStatus: z.enum(['pass', 'warning', 'fail']).describe('Overall status returned by the deterministic full shaft solver'),
 });
 
