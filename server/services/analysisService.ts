@@ -135,6 +135,8 @@ export class AnalysisService {
       if (!material) {
         missingOrInvalid.push('a selected material found in the engineering materials catalog');
       } else {
+        if (material.verificationStatus !== 'verified') missingOrInvalid.push('material record marked verified');
+        if (!(material.sourceCitation?.trim() || material.source?.sourceName?.trim())) missingOrInvalid.push('traceable material property source citation');
         for (const [label, value] of [
           ['material yield strength (MPa)', material.yieldStrength],
           ['material tensile strength (MPa)', material.tensileStrength],
@@ -143,6 +145,9 @@ export class AnalysisService {
           if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
             missingOrInvalid.push(label);
           }
+        }
+        if (typeof material.maxOperatingTempC === 'number' && Number.isFinite(params.temperature) && params.temperature > material.maxOperatingTempC) {
+          missingOrInvalid.push(`operating temperature at or below catalog limit (${material.maxOperatingTempC}°C)`);
         }
       }
       if (missingOrInvalid.length > 0) {
@@ -195,7 +200,7 @@ export class AnalysisService {
       }
 
       status = computed.overallStatus;
-      summary = `⌀${params.diameter}mm × ${params.length}mm (${material!.name}) | σ_eq=${eqStress.toFixed(1)} MPa | FoS=${fos.toFixed(2)}x | δ=${deflectionMm.toFixed(3)} mm`;
+      summary = `⌀${params.diameter}mm × ${params.length}mm (${material!.name}) | σ_eq=${eqStress.toFixed(1)} MPa | FoS=${fos.toFixed(2)}x | δ=${deflectionMm.toFixed(3)} mm. ${computed.summary || ''}`;
 
       metricRows.push(
         {
@@ -273,6 +278,7 @@ export class AnalysisService {
       'Uniform circular cross-section between supports',
       'Simply supported central transverse radial point load (M_max = F·L / 4)',
       'Steady-state continuous torque transmission',
+      'Material catalog properties are treated as 20°C baseline values; no temperature-dependent strength, stiffness or thermal expansion correction is applied.',
     ] : []);
 
     const materialSnapshot = material
@@ -286,6 +292,11 @@ export class AnalysisService {
           density: material.density,
           poissonsRatio: material.poissonsRatio,
           specification: material.specification,
+          sourceCitation: material.sourceCitation || null,
+          verificationStatus: material.verificationStatus || 'unverified',
+          maxOperatingTempC: material.maxOperatingTempC ?? null,
+          assumptions: material.assumptions || [],
+          limitations: material.limitations || [],
         }
       : { id: params.materialId };
 
