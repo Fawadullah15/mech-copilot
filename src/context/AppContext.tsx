@@ -1190,7 +1190,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     const rawCrit = payload?.criterion ?? payload?.failureCriterion;
     if (typeof rawCrit === 'string' && rawCrit.trim()) {
-      updates.criterion = rawCrit.toLowerCase().includes('tresca') ? 'Tresca' : 'Von Mises';
+      const normalizedCriterion = rawCrit.toLowerCase();
+      if (normalizedCriterion.includes('tresca')) updates.criterion = 'Tresca';
+      else if (normalizedCriterion.includes('von mises')) updates.criterion = 'Von Mises';
     }
 
     const rawMatId = payload?.materialId ?? payload?.material;
