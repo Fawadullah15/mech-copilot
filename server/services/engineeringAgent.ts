@@ -1334,12 +1334,54 @@ export class EngineeringAgent {
         (query.includes('create the project') || query.includes('create project') || query.includes('generate the model') || query.includes('save the result') || query.includes('aisi 4140') || (query.includes('safety') && query.includes('factor'))));
 
     if (isMultiStepWorkflow) {
-      // Step 1: Parse requested parameters
-      const torque = (userPrompt.match(/(\d+(?:\.\d+)?)\s*n[·\.]?m/i)?.[1]) ? parseFloat(userPrompt.match(/(\d+(?:\.\d+)?)\s*n[·\.]?m/i)![1]) : 500;
-      const rpm = (userPrompt.match(/(\d+(?:\.\d+)?)\s*rpm/i)?.[1]) ? parseFloat(userPrompt.match(/(\d+(?:\.\d+)?)\s*rpm/i)![1]) : 1450;
-      const span = (userPrompt.match(/(\d+(?:\.\d+)?)\s*mm\s*span/i)?.[1] || userPrompt.match(/span\s*(?:of|=|:)?\s*(\d+(?:\.\d+)?)/i)?.[1]) ? parseFloat((userPrompt.match(/(\d+(?:\.\d+)?)\s*mm\s*span/i)?.[1] || userPrompt.match(/span\s*(?:of|=|:)?\s*(\d+(?:\.\d+)?)/i)?.[1])!) : 320;
-      const radialLoad = (userPrompt.match(/(\d+(?:\.\d+)?)\s*n\s*radial/i)?.[1] || userPrompt.match(/radial\s*load\s*(?:of|=|:)?\s*(\d+(?:\.\d+)?)/i)?.[1]) ? parseFloat((userPrompt.match(/(\d+(?:\.\d+)?)\s*n\s*radial/i)?.[1] || userPrompt.match(/radial\s*load\s*(?:of|=|:)?\s*(\d+(?:\.\d+)?)/i)?.[1])!) : 2500;
-      const fos = (userPrompt.match(/(?:safety\s*factor|fos)\s*(?:of|=|:)?\s*(\d+(?:\.\d+)?)/i)?.[1]) ? parseFloat(userPrompt.match(/(?:safety\s*factor|fos)\s*(?:of|=|:)?\s*(\d+(?:\.\d+)?)/i)![1]) : 2.0;
+      // Step 1: Parse only values explicitly stated by the user.
+      const torqueMatch = userPrompt.match(/(\d+(?:\.\d+)?)\s*n[·\.]?m/i);
+      const rpmMatch = userPrompt.match(/(\d+(?:\.\d+)?)\s*rpm/i);
+      const spanMatch = userPrompt.match(/(\d+(?:\.\d+)?)\s*mm\s*span/i) ||
+        userPrompt.match(/span\s*(?:of|=|:)?\s*(\d+(?:\.\d+)?)/i) ||
+        userPrompt.match(/bearing\s*span\s*(?:of|=|:)?\s*(\d+(?:\.\d+)?)/i);
+      const radialMatch = userPrompt.match(/(?:radial\s*load|radial\s*force|transverse\s*load|force)\s*(?:of|=|:)?\s*(\d+(?:\.\d+)?)\s*(kN|N)?/i);
+      const fosMatch = userPrompt.match(/(?:safety\s*factor|fos)\s*(?:of|=|:)?\s*(\d+(?:\.\d+)?)/i);
+      const temperatureMatch = userPrompt.match(/(?:operating\s*)?temperature\s*(?:of|=|:)?\s*(-?\d+(?:\.\d+)?)\s*(?:°?c|celsius)/i);
+      const deflectionMatch = userPrompt.match(/(?:deflection\s*(?:limit|ratio)\s*(?:of|=|:)?\s*L\s*\/\s*|L\s*\/\s*)(\d+)/i);
+      const torque = torqueMatch ? Number(torqueMatch[1]) : undefined;
+      const rpm = rpmMatch ? Number(rpmMatch[1]) : undefined;
+      const span = spanMatch ? Number(spanMatch[1] || spanMatch[2]) : undefined;
+      const radialLoad = radialMatch
+        ? Number(radialMatch[1]) * (/^kN$/i.test(radialMatch[2] || '') ? 1000 : 1)
+        : undefined;
+      const fos = fosMatch ? Number(fosMatch[1]) : undefined;
+      const operatingTempC = temperatureMatch ? Number(temperatureMatch[1]) : undefined;
+      const deflectionLimitRatio = deflectionMatch ? Number(deflectionMatch[1]) : undefined;
+      const materialId = /\b4140\b/i.test(userPrompt) ? 'aisi-4140' : undefined;
+      const criterion = /\btresca\b/i.test(userPrompt) ? 'Tresca' :
+        /von\s*mises/i.test(userPrompt) ? 'Von Mises' : undefined;
+      const hasSupportedLoadCase = /simply\s+supported/i.test(userPrompt) &&
+        /(mid\s*span|midspan|central\s+point\s+load|center\s+point\s+load)/i.test(userPrompt);
+      const bendingLoadCase = hasSupportedLoadCase ? 'simply_supported_midspan_point' : undefined;
+      const missingInputs = [
+        ['torque (N·m)', torque],
+        ['rotational speed (RPM)', rpm],
+        ['bearing span (mm)', span],
+        ['radial load (N)', radialLoad],
+        ['target factor of safety', fos],
+        ['operating temperature (°C)', operatingTempC],
+        ['material grade (for example, AISI 4140)', materialId],
+        ['explicit supported midspan point-load arrangement', bendingLoadCase],
+        ['yield criterion (Von Mises or Tresca)', criterion],
+        ['deflection limit ratio (for example, L/1000)', deflectionLimitRatio],
+      ].filter(([_, value]) => value === undefined).map(([label]) => label);
+      if (missingInputs.length > 0) {
+        return {
+          message: { role: 'assistant', content: `The shaft workflow is paused. Please provide: ${missingInputs.join('; ')}. I will not substitute sample values.` },
+          toolsUsed,
+          toolExecutionLogs: toolLogs,
+          operationState: 'Waiting for Information',
+          provider: 'offline',
+          providerStatus: 'Awaiting Explicit Shaft Requirements',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
 
       // 1. Create project
       const projRes = callTool('create_project', {
@@ -1351,7 +1393,10 @@ export class EngineeringAgent {
         length: span,
         force: radialLoad,
         safetyFactor: fos,
-        criterion: 'Von Mises',
+        temperature: operatingTempC,
+        bendingLoadCase,
+        criterion,
+        deflectionLimitRatio,
       });
       const createdProjId = projRes.projectId;
       this.context.projectId = createdProjId;
@@ -1360,10 +1405,14 @@ export class EngineeringAgent {
       const wfRecord = workflowOrchestrator.planShaftDesignWorkflow(createdProjId, userPrompt, {
         torqueNm: torque,
         rpm,
-        materialId: 'aisi-4140',
+        materialId,
         safetyFactor: fos,
         radialLoadN: radialLoad,
         lengthMm: span,
+        temperatureC: operatingTempC,
+        bendingLoadCase,
+        criterion,
+        deflectionLimitRatio,
       });
 
       // 2. Set torque & speed & loads
@@ -1387,11 +1436,16 @@ export class EngineeringAgent {
         torqueNm: torque,
         radialForceN: radialLoad,
         lengthMm: span,
+        bendingLoadCase,
         yieldStrengthMPa: mat.yieldStrengthMPa,
         safetyFactor: fos,
-        criterion: 'Von Mises',
+        criterion,
       });
-      const reqDia = sizingRes.requiredDiameterMm || 32.0;
+      const reqDia = sizingRes.requiredDiameterMm;
+      if (typeof reqDia !== 'number' || !Number.isFinite(reqDia) || reqDia <= 0) {
+        throw new Error('ENGINEERING_INPUT_REQUIRED: Deterministic diameter sizing did not return a valid diameter. Review the stated loads, material properties and design criterion.');
+      }
+      callTool('set_shaft_diameter', { projectId: createdProjId, diameterMm: reqDia });
 
       // 5. Create shaft geometry
       callTool('create_shaft_geometry', {
@@ -1410,9 +1464,12 @@ export class EngineeringAgent {
         rpm,
         yieldStrengthMPa: mat.yieldStrengthMPa,
         tensileStrengthMPa: mat.tensileStrengthMPa,
-        elasticModulusGPa: mat.elasticModulusGPa,
+        materialId,
         targetSafetyFactor: fos,
-        criterion: 'Von Mises',
+        operatingTempC,
+        bendingLoadCase,
+        criterion,
+        deflectionLimitRatio,
       });
 
       // 7. Validate results
