@@ -208,8 +208,13 @@ export class AnalysisService {
           value: eqStress.toFixed(2),
           numeric: eqStress,
           unit: 'MPa',
-          verification: fos >= (params.safetyFactor) ? 'pass' : 'fail',
-          details: { criterion: params.criterion },
+          verification: status,
+          details: {
+            criterion: params.criterion,
+            requestedOperatingTemperatureC: params.temperature,
+            materialPropertyBaselineC: 20,
+            temperatureCorrectionApplied: false,
+          },
         },
         {
           type: 'factor_of_safety',
