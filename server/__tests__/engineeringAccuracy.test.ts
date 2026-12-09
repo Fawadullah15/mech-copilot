@@ -253,6 +253,31 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     assert.ok(ver.checks.some((check: any) => check.name === 'ISO Fits & Surface Finish Specification' && check.status === 'Not checked'));
   });
 
+  it('verifies the selected Tresca equivalent stress rather than relabeling it as Von Mises', () => {
+    const project = createProject({
+      name: 'Tresca Criterion Report Verification',
+      parameters: {
+        materialId: 'aisi-4140', diameter: 45, length: 320, torque: 500, force: 2500,
+        rpm: 1450, safetyFactor: 2, temperature: 20,
+        bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Tresca',
+        deflectionLimitRatio: 1000,
+      },
+    });
+    const report = reportService.compileProjectReport(project.id);
+    const mat = getMaterialById('aisi-4140')!;
+    const expected = calculateFullShaftAnalysis({
+      torqueNm: 500, radialForceN: 2500, diameterMm: 45, lengthMm: 320,
+      rpm: 1450, yieldStrengthMPa: mat.yieldStrength, tensileStrengthMPa: mat.tensileStrength,
+      elasticModulusGPa: mat.elasticModulus, targetSafetyFactor: 2, operatingTempC: 20,
+      bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Tresca',
+      deflectionLimitRatio: 1000,
+    });
+    const check = report.verification.checks.find((item) => item.name === 'Structural Stress Solver Execution')!;
+    assert.ok(Math.abs(report.calculations.equivalentStressMPa - expected.combinedStress.result.trescaStressMPa) < 1e-9);
+    assert.ok(Math.abs(Number(check.evaluatedValue.match(/[0-9.]+/)?.[0]) - expected.combinedStress.result.trescaStressMPa) < 0.1);
+    assert.notStrictEqual(expected.combinedStress.result.trescaStressMPa, expected.combinedStress.result.vonMisesStressMPa);
+  });
+
   it('keeps generated CAD preview features out of verified manufacturing dimensions in reports', () => {
     const project = createProject({
       name: 'Preview Geometry Must Not Become Manufacturing Specification',
