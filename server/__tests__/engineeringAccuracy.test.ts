@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { resetDatabase } from '../db/client.js';
 import { createProject } from '../services/projectService.js';
 import { reportService } from '../services/reportService.ts';
+import { analysisService } from '../services/analysisService.js';
 import { executeEngineeringTool } from '../tools/engineeringTools.ts';
 import { EngineeringAgent } from '../services/engineeringAgent.ts';
 import { processOfflineChat } from '../services/providers/offlineProvider.ts';
@@ -28,7 +29,9 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
         rpm: 1450,
         safetyFactor: 2.0,
         temperature: 60,
+        bendingLoadCase: 'simply_supported_midspan_point',
         criterion: 'Von Mises',
+        deflectionLimitRatio: 1000,
       },
     });
 
@@ -44,7 +47,9 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
       elasticModulusGPa: mat.elasticModulus, // 205 GPa
       targetSafetyFactor: 2.0,
       operatingTempC: 60,
+      bendingLoadCase: 'simply_supported_midspan_point',
       criterion: 'Von Mises',
+      deflectionLimitRatio: 1000,
     });
 
     const report = reportService.compileProjectReport(project.id);
@@ -59,6 +64,19 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     const ver = JSON.parse(verRaw);
     assert.strictEqual(ver.success, true);
     assert.strictEqual(ver.overallStatus, 'Passed', 'Valid 45mm AISI 4140 shaft must pass deflection verification');
+  });
+
+  it('analysisService refuses to run structural analysis with incomplete project inputs', () => {
+    const project = createProject({
+      name: 'Incomplete Structural Analysis Must Block',
+      parameters: { materialId: 'aisi-4140', diameter: 45, length: 320 },
+    });
+
+    assert.throws(
+      () => analysisService.executeAndSaveAnalysis({ projectId: project.id }),
+      /Structural shaft analysis was not run.*torque.*radial force.*rotational speed.*factor of safety.*operating temperature.*deflection limit ratio.*supported load case/i
+    );
+    assert.strictEqual(analysisService.getAnalysisRunsByProject(project.id).length, 0);
   });
 
   it('validate_design_results refuses to fabricate default stress/deflection when inputs are missing', () => {
@@ -78,7 +96,7 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
   it('calculate_required_shaft_diameter combined sizing requires yieldStrengthMPa or project material', () => {
     const resRaw = executeEngineeringTool(
       'calculate_required_shaft_diameter',
-      JSON.stringify({ torqueNm: 500, radialForceN: 2500, lengthMm: 320, safetyFactor: 2.0 })
+      JSON.stringify({ torqueNm: 500, radialForceN: 2500, lengthMm: 320, bendingLoadCase: 'simply_supported_midspan_point', safetyFactor: 2.0, criterion: 'Von Mises' })
     );
     const res = JSON.parse(resRaw);
     assert.strictEqual(res.success, false);
