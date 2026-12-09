@@ -157,6 +157,35 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     assert.match(res.error, /yieldStrengthMPa/i);
   });
 
+  it('matches an independent combined-stress reference for server-side required shaft diameter', () => {
+    const torqueNm = 500;
+    const radialForceN = 2500;
+    const lengthMm = 320;
+    const yieldStrengthMPa = 655;
+    const targetSafetyFactor = 2;
+    const bendingMomentNm = radialForceN * (lengthMm / 1000) / 4;
+    const expectedDiameterMm = Math.cbrt(
+      (16 * targetSafetyFactor / (Math.PI * yieldStrengthMPa)) *
+      Math.sqrt(4 * bendingMomentNm ** 2 + 3 * torqueNm ** 2)
+    ) * 1000;
+
+    const raw = executeEngineeringTool('calculate_required_shaft_diameter', JSON.stringify({
+      torqueNm,
+      radialForceN,
+      lengthMm,
+      bendingLoadCase: 'simply_supported_midspan_point',
+      yieldStrengthMPa,
+      safetyFactor: targetSafetyFactor,
+      criterion: 'Von Mises',
+    }));
+    const result = JSON.parse(raw);
+    assert.ok(Number.isFinite(result.requiredDiameterMm), result.error || 'Solver must return a finite required diameter');
+    assert.ok(
+      Math.abs(result.requiredDiameterMm - expectedDiameterMm) <= 0.11,
+      `Server result ${result.requiredDiameterMm} mm differs from independent reference ${expectedDiameterMm.toFixed(4)} mm`
+    );
+  });
+
   it('resolves non-4140 project materials (Aluminum 6061-T6, Sy=276 MPa) dynamically in offline agent & provider', () => {
     const project = createProject({
       name: 'Lightweight 6061-T6 Shaft',
