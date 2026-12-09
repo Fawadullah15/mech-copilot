@@ -5154,7 +5154,9 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         return JSON.stringify({ success: false, tool: name, status: 'INPUT_INCOMPLETE', error: 'Positive shaft diameter and length are required before model regeneration.' });
       }
       const geom = computeShaftGeometryModel({ diameter: d, length: L } as any);
-      const meshValid = d > 0 && L > 0 && geom.mainDia > 0 && geom.journalDia > 0;
+      if (Math.abs(geom.totalLength - L) > 1e-9 || Math.abs(geom.mainDia - d) > 1e-9) {
+        return JSON.stringify({ success: false, tool: name, status: 'INPUT_OUT_OF_PREVIEW_RANGE', error: 'The visual CAD preview would clamp the recorded diameter or length. No geometry artifact was saved.' });
+      }
       const nowIso = new Date().toISOString();
       const tessellationParams = {
         radialSegments: 48,
@@ -5189,14 +5191,19 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         projectId: p?.id || null,
         cadModelId,
         checksum,
-        status: meshValid ? 'REGENERATED' : 'INVALID_GEOMETRY',
-        meshValid,
-        tessellation: tessellationParams,
+        status: 'PREVIEW_SPEC_GENERATED',
+        geometryPurpose: 'VISUAL_PREVIEW_ONLY',
+        persistenceStatus: p ? 'JSON_GEOMETRY_SPEC_SAVED' : 'NOT_SAVED_NO_PROJECT',
+        meshStatus: 'NOT_GENERATED',
+        meshValidationStatus: 'NOT_PERFORMED',
+        tessellationSpecification: tessellationParams,
+        notEvaluatedChecks: ['Solid mesh generation', 'Mesh topology and watertightness', 'Collision and interference checks', 'CAD kernel validation', 'STEP/IGES export validation'],
         regeneratedAt: nowIso,
         dimensions: {
           diameterMm: d,
           lengthMm: L,
-          journalDiaMm: geom.journalDia,
+          previewJournalDiaMm: geom.journalDia,
+          previewFeaturesAreEngineeringInputs: false,
         },
         action: {
           type: 'model_regenerated',
@@ -5223,6 +5230,8 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         dimensions: {
           totalLengthMm: L,
           outerDiameterMm: d,
+          measurementBasis: 'INPUT_ENVELOPE_CALCULATION',
+          artifactInspected: false,
           boundingBox: {
             minX: -L / 2,
             maxX: L / 2,
