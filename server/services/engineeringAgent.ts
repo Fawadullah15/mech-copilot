@@ -22,7 +22,6 @@ import {
   getProjectById,
   updateProject,
   createProject,
-  getAllProjects,
 } from './projectService.js';
 import { getVersionsByProjectId, computeParameterDelta } from './versionService.js';
 import { materials } from '../../src/data/materials.ts';
