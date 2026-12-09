@@ -122,6 +122,27 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     assert.strictEqual(clamped.status, 'INPUT_OUT_OF_PREVIEW_RANGE');
   });
 
+  it('reports a saved JSON preview specification without claiming a valid mesh', () => {
+    const project = createProject({
+      name: 'Preview Spec Status Test',
+      parameters: { diameter: 45, length: 320 },
+    });
+    const regenerated = JSON.parse(executeEngineeringTool('regenerate_model', JSON.stringify({
+      projectId: project.id, diameterMm: 45, lengthMm: 320,
+    })));
+    assert.strictEqual(regenerated.success, true);
+    assert.strictEqual(regenerated.persistenceStatus, 'JSON_GEOMETRY_SPEC_SAVED');
+
+    const status = JSON.parse(executeEngineeringTool('get_model_status', JSON.stringify({
+      projectId: project.id,
+    })));
+    assert.strictEqual(status.status, 'PREVIEW_SPEC_SAVED');
+    assert.strictEqual(status.geometryPurpose, 'VISUAL_PREVIEW_ONLY');
+    assert.strictEqual(status.geometryEnvelopeValid, true);
+    assert.strictEqual(status.meshStatus, 'NOT_GENERATED');
+    assert.strictEqual(status.meshValidationPerformed, false);
+  });
+
   it('does not claim mesh generation or mesh validation from a tessellation specification', () => {
     const result = JSON.parse(executeEngineeringTool('regenerate_model', JSON.stringify({
       diameterMm: 45, lengthMm: 320,
@@ -166,6 +187,7 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
   it('blocks overflowed results from extreme but finite engineering inputs', () => {
     const cases = [
       ['calculate_power', '{"torqueNm":1e308,"rpm":1e308}'],
+      ['calculate_transmitted_power', '{"torqueNm":1e308,"rpm":1e308}'],
       ['calculate_torsional_stress', '{"torqueNm":500,"diameterMm":1e-100}'],
       ['calculate_bending_stress', '{"radialForceN":1e308,"lengthMm":1e308,"diameterMm":45,"loadCase":"simply_supported_midspan_point"}'],
       ['calculate_combined_stress', '{"torqueNm":1e308,"radialForceN":0,"lengthMm":320,"diameterMm":1e-100,"bendingLoadCase":"simply_supported_midspan_point","criterion":"Von Mises"}'],
