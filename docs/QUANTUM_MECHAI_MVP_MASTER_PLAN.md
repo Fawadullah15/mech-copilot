@@ -516,8 +516,32 @@ A task is done only when:
 - [x] Working branch `mvp/industrial-pilot` created from `main`.
 - [x] Initial static audit findings recorded in this plan.
 - [ ] Fresh runtime test/build baseline not yet executed.
-- [ ] No application code changed as part of the initial audit.
+- [x] Frontend auth gate restored in `src/App.tsx`.
+- [x] Removed the implicit guest-user fallback from auth bootstrap and session-expiry handling in `src/context/AppContext.tsx`.
+- [x] Existing backend auth middleware and integration tests inspected. The backend mounts `requireAuth` on project, chat, file, report, resource, and other protected API groups.
+- [ ] Auth integration tests and frontend production build not yet executed in this environment.
 - [ ] No production deployment performed.
+
+### Phase 1, Part 1: Frontend authentication gate
+
+**Status:** Implemented on `mvp/industrial-pilot`; runtime verification remains pending.
+
+Changes:
+- The app now shows a session-checking state while authentication bootstrap is in progress.
+- The workstation renders only after a verified authenticated user is present.
+- Unauthenticated users are shown the existing first-run setup or sign-in/register screen.
+- A failed or expired session now clears the user instead of assigning a fabricated local guest identity.
+- The existing server-side `requireAuth` middleware remains in place; this change does not weaken API authorization.
+
+Verification still required:
+- Run `npm run build`.
+- Run `npm run test:server`, including `server/__tests__/authAndSoftDelete.test.ts`.
+- Manually verify first-run setup, sign-in, refresh with a valid session, sign-out, expired session, and unavailable auth API.
+- Confirm no protected workspace page flashes before authentication completes.
+
+Commits:
+- `7c5671af98ff73d5ba42b309fd24ca5996a07f4e` - restore frontend gate.
+- `88be8ecb2ef73dabc92ea667dfbbd02351258b00` - remove guest fallback.
 
 ### Decision log
 
