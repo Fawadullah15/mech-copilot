@@ -407,7 +407,7 @@ export class EngineeringAgent {
             `**Error Code:** \`${simulatedError}\`\n\n` +
             `#### Integrity Safeguards & Status:\n` +
             `- **Project State Preserved:** Active SQLite project record \`${activeProjId}\` remains 100% intact with uncorrupted baseline parameters.\n` +
-            `- **No False Completion:** The workflow was safely halted; no incomplete or corrupted PDF/drawing documents were presented as certified.\n` +
+            `- **No False Completion:** The workflow was safely halted; no incomplete or corrupted PDF/drawing documents were presented as approved or released.\n` +
             `- **Recovery Recommended:** Verify sheet dimensions and projection standards, then re-execute documentation pipeline.`,
         },
         toolsUsed,
