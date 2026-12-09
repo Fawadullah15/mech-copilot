@@ -100,20 +100,20 @@ export class AnalysisService {
     }> = [];
 
     if (!computed) {
-      const requiredNumericInputs: Array<[string, unknown, 'positive' | 'nonnegative']> = [
+      const requiredNumericInputs: Array<[string, unknown, 'positive' | 'nonnegative' | 'finite']> = [
         ['diameter (mm)', params.diameter, 'positive'],
         ['length (mm)', params.length, 'positive'],
         ['torque (N·m)', params.torque, 'nonnegative'],
         ['radial force (N)', params.force, 'nonnegative'],
         ['rotational speed (RPM)', params.rpm, 'nonnegative'],
         ['target factor of safety', params.safetyFactor, 'positive'],
-        ['operating temperature (°C)', params.temperature, 'nonnegative'],
+        ['operating temperature (°C)', params.temperature, 'finite'],
         ['deflection limit ratio', params.deflectionLimitRatio, 'positive'],
       ];
       const missingOrInvalid = requiredNumericInputs
         .filter(([label, value, rule]) =>
           typeof value !== 'number' || !Number.isFinite(value) ||
-          (rule === 'positive' ? value <= 0 : value < 0)
+          (rule === 'positive' ? value <= 0 : rule === 'nonnegative' ? value < 0 : value <= -273.15)
         )
         .map(([label]) => label);
 
