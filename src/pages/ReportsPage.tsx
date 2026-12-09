@@ -12,12 +12,31 @@ import {
 export default function ReportsPage() {
   const { authUser, activeProject, designParams, selectedMaterial, navigateToStandards } = useApp();
 
-  const activeCriterion = designParams.criterion || 'Von Mises';
-  const deflectionLimitRatio = designParams.deflectionLimitRatio || 1000;
+  const criterionCandidate = designParams.criterion;
+  const deflectionLimitCandidate = designParams.deflectionLimitRatio;
+  const reportInputsReady = Boolean(activeProject) &&
+    Number.isFinite(designParams.diameter) && designParams.diameter > 0 &&
+    Number.isFinite(designParams.length) && designParams.length > 0 &&
+    Number.isFinite(designParams.torque) && designParams.torque >= 0 &&
+    Number.isFinite(designParams.force) && designParams.force >= 0 &&
+    (designParams.torque > 0 || designParams.force > 0) &&
+    Number.isFinite(designParams.rpm) && designParams.rpm > 0 &&
+    Number.isFinite(designParams.safetyFactor) && designParams.safetyFactor >= 1 &&
+    Number.isFinite(designParams.temperature) && designParams.temperature > -273.15 &&
+    (criterionCandidate === 'Von Mises' || criterionCandidate === 'Tresca') &&
+    designParams.bendingLoadCase === 'simply_supported_midspan_point' &&
+    typeof deflectionLimitCandidate === 'number' && Number.isFinite(deflectionLimitCandidate) && deflectionLimitCandidate > 0 &&
+    selectedMaterial.id === designParams.materialId &&
+    selectedMaterial.verificationStatus === 'verified' &&
+    Boolean(selectedMaterial.sourceCitation?.trim() || selectedMaterial.source?.sourceName?.trim()) &&
+    Number.isFinite(selectedMaterial.yieldStrength) && selectedMaterial.yieldStrength > 0 &&
+    Number.isFinite(selectedMaterial.tensileStrength) && selectedMaterial.tensileStrength > 0 &&
+    Number.isFinite(selectedMaterial.elasticModulus) && selectedMaterial.elasticModulus > 0;
 
-  const reportCalc = calculateFullShaftAnalysis({
+  const reportCalc = reportInputsReady ? calculateFullShaftAnalysis({
     torqueNm: designParams.torque,
     radialForceN: designParams.force,
+    bendingLoadCase: designParams.bendingLoadCase!,
     diameterMm: designParams.diameter,
     lengthMm: designParams.length,
     rpm: designParams.rpm,
@@ -26,9 +45,9 @@ export default function ReportsPage() {
     elasticModulusGPa: selectedMaterial.elasticModulus,
     targetSafetyFactor: designParams.safetyFactor,
     operatingTempC: designParams.temperature,
-    criterion: activeCriterion,
-    deflectionLimitRatio,
-  });
+    criterion: criterionCandidate!,
+    deflectionLimitRatio: deflectionLimitCandidate!,
+  }) : null;
 
   const [generating, setGenerating] = useState(false);
   const [savedReports, setSavedReports] = useState<SavedReportDTO[]>([]);
@@ -90,16 +109,29 @@ export default function ReportsPage() {
     window.print();
   };
 
+  if (!reportCalc) {
+    return (
+      <div className="p-6 max-w-3xl mx-auto space-y-3">
+        <h1 className="text-xl font-bold">Engineering report not available</h1>
+        <p className="text-sm text-slate-600">
+          No report calculation has been run. Select a verified material with a traceable source, enter the operating loads and conditions, select the supported beam model and yield criterion, and set an explicit deflection limit. Save the complete project inputs before generating a report.
+        </p>
+      </div>
+    );
+  }
+
+  const activeCriterion = criterionCandidate!;
+  const deflectionLimitRatio = deflectionLimitCandidate!;
   const canGenerate = Boolean(activeProject) && authUser?.role !== 'viewer';
 
-  const projectName = activeProject?.name || 'Solid Drive Shaft Assembly';
-  const projectId = activeProject?.id || 'PROJ-SHAFT-DEFAULT';
-  const projectType = activeProject?.type || 'Power Transmission';
-  const projectDescription = activeProject?.description || 'Heavy-duty industrial solid circular shaft design and structural verification.';
+  const projectName = activeProject!.name;
+  const projectId = activeProject!.id;
+  const projectType = activeProject!.type || 'Power Transmission';
+  const projectDescription = activeProject!.description || 'Industrial shaft design and structural verification.';
 
   const isPass = reportCalc.overallStatus === 'pass';
   const isUndersized = reportCalc.minRequiredDiameterMm ? designParams.diameter < reportCalc.minRequiredDiameterMm : false;
-  const isDeflectionPass = reportCalc.deflection.result.maxDeflectionMm <= (reportCalc.deflection.result.allowableDeflectionMm || (designParams.length / deflectionLimitRatio));
+  const isDeflectionPass = reportCalc.deflection.result.allowableDeflectionMm !== undefined && reportCalc.deflection.result.maxDeflectionMm <= reportCalc.deflection.result.allowableDeflectionMm;
   const isStressPass = reportCalc.combinedStress.result.factorOfSafety >= designParams.safetyFactor;
   const isTempExceeded = selectedMaterial.maxOperatingTempC ? designParams.temperature > selectedMaterial.maxOperatingTempC : false;
 
