@@ -32,7 +32,7 @@ describe('Prompt 08 Autonomous Engineering Workflow Acceptance Suite (Tests A-G)
   // ==========================================================================
   describe('TEST A: Complete Shaft Design Workflow', () => {
     it('should understand request, execute complete 10-tool design sequence, produce CAD, drawing, and PDF report', async () => {
-      const prompt = 'Design a shaft for 500 Nm torque at 1450 RPM. Use AISI 4140 and a factor of safety of 2.';
+      const prompt = 'Design a shaft for 500 Nm torque at 1450 RPM with radial load 2500 N over a bearing span of 320 mm, simply supported with a midspan point load. Use AISI 4140, factor of safety 2, operating temperature 60 C, Von Mises criterion, and deflection limit L/1000. Create the project, model and complete engineering report.';
       const result = await processChatRequest([
         { role: 'user', content: prompt }
       ]);
@@ -171,7 +171,7 @@ describe('Prompt 08 Autonomous Engineering Workflow Acceptance Suite (Tests A-G)
       const proj = createProject({
         name: 'Revision Lifecycle Test Shaft',
         description: 'Test shaft for non-destructive version delta tracking',
-        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140' },
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140', temperature: 60, bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises', deflectionLimitRatio: 1000 },
       });
 
       // 1. Initial report to establish document records
@@ -304,7 +304,16 @@ describe('Prompt 08 Autonomous Engineering Workflow Acceptance Suite (Tests A-G)
   // ==========================================================================
   describe('PDF Service & Document Binary Spec', () => {
     it('should generate valid standard-compliant PDF-1.4 file with correct magic bytes and sections', () => {
-      const reportData = reportService.compileProjectReport('proj-default');
+      const pdfProject = createProject({
+        name: 'PDF Binary Specification Shaft',
+        parameters: {
+          diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450,
+          materialId: 'aisi-4140', safetyFactor: 2.0, temperature: 60,
+          bendingLoadCase: 'simply_supported_midspan_point',
+          criterion: 'Von Mises', deflectionLimitRatio: 1000,
+        },
+      });
+      const reportData = reportService.compileProjectReport(pdfProject.id);
       const { buffer, hash } = pdfService.generateReportPdfBuffer(reportData);
 
       assert.ok(buffer.length > 5000, `Buffer size (${buffer.length} bytes) should be substantial`);
