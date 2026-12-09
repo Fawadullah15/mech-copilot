@@ -1982,14 +1982,14 @@ export class EngineeringAgent {
         message: {
           role: 'assistant',
           content: `### 📐 Parametric CAD Model Generated\n\n` +
-            `The shaft preview was generated from the recorded envelope dimensions. This is a geometry preview, not an engineering drawing or manufacturing release:\n\n` +
+            `The shaft preview was generated from the recorded envelope dimensions. This is a visual preview only, not an engineering drawing or manufacturing release:\n\n` +
             `#### Model Envelope & Mesh Telemetry:\n` +
             `- **Outer Shaft Diameter ($d$):** **⌀${d} mm**\n` +
             `- **Total Span Length ($L$):** **${L} mm**\n` +
             `- **Journal Diameter:** Not specified as a verified project dimension\n` +
             `- **Bounding Box:** ${hasValidBoundingBox ? `${boundingBox.widthMm} × ${boundingBox.heightMm} × ${boundingBox.lengthMm} mm` : 'Not reported by geometry inspection'}\n` +
-            `- **Volume:** **${typeof geomRes.volumeMm3 === 'number' && Number.isFinite(geomRes.volumeMm3) ? `${geomRes.volumeMm3.toLocaleString()} mm³` : 'Not reported'}**\n` +
-            `- **Estimated Mass:** **${typeof geomRes.estimatedMassKg === 'number' && Number.isFinite(geomRes.estimatedMassKg) && geometryMaterial && Number.isFinite(geometryMaterial.density) && geometryMaterial.density > 0 ? `${geomRes.estimatedMassKg} kg (${geometryMaterial.name}, density ${geometryMaterial.density} kg/m³)` : 'Not evaluated, selected catalog material density is unavailable'}**\n` +
+            `- **Cylindrical Envelope Volume:** **${typeof geomRes.cylindricalEnvelopeVolumeMm3 === 'number' && Number.isFinite(geomRes.cylindricalEnvelopeVolumeMm3) ? `${geomRes.cylindricalEnvelopeVolumeMm3.toLocaleString()} mm³ cylindrical envelope` : 'Not reported'}**\n` +
+            `- **Estimated Mass:** **${typeof geomRes.cylindricalEnvelopeMassUpperBoundKg === 'number' && Number.isFinite(geomRes.cylindricalEnvelopeMassUpperBoundKg) && geometryMaterial && Number.isFinite(geometryMaterial.density) && geometryMaterial.density > 0 ? `${geomRes.cylindricalEnvelopeMassUpperBoundKg} kg envelope upper-bound estimate (${geometryMaterial.name}, density ${geometryMaterial.density} kg/m³), not actual part mass` : 'Not evaluated, selected catalog material density is unavailable'}**\n` +
             `- **Mesh Status:** ${regenRes.meshStatus || 'Not independently reported'} (${typeof regenRes.vertexCount === 'number' && Number.isFinite(regenRes.vertexCount) && regenRes.vertexCount > 0 ? `${regenRes.vertexCount} vertices` : 'vertex count not reported'})\n\n` +
             `*CAD preview generated. Journal fits, shoulders, keyways, tolerances and drawing compliance remain unevaluated unless explicitly specified and checked.*`,
         },
