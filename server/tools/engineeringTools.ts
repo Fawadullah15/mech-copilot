@@ -352,19 +352,19 @@ export const validateDrawingDimensionsSchema = z.object({
 
 // Existing backward-compatibility schemas
 export const runFullShaftAnalysisSchema = z.object({
-  torqueNm: z.number().describe('Applied torque in N·m'),
-  radialForceN: z.number().describe('Radial bending force in N'),
-  diameterMm: z.number().describe('Shaft diameter in mm'),
-  lengthMm: z.number().describe('Shaft length in mm'),
-  rpm: z.number().describe('Rotational speed in RPM'),
-  yieldStrengthMPa: z.number().describe('Material yield strength in MPa'),
-  tensileStrengthMPa: z.number().describe('Material ultimate tensile strength in MPa'),
-  elasticModulusGPa: z.number().describe('Material elastic modulus in GPa'),
-  targetSafetyFactor: z.number().describe('Target factor of safety'),
-  operatingTempC: z.number().describe('Operating temperature in Celsius'),
-  bendingLoadCase: z.enum(['simply_supported_midspan_point']),
-  criterion: z.enum(['Tresca', 'Von Mises']),
-  deflectionLimitRatio: z.number().positive(),
+  torqueNm: z.number().nonnegative().describe('Applied torque in N·m'),
+  radialForceN: z.number().nonnegative().describe('Radial bending force in N'),
+  diameterMm: z.number().positive().describe('Shaft diameter in mm'),
+  lengthMm: z.number().positive().describe('Shaft length in mm'),
+  rpm: z.number().positive().describe('Rotational speed in RPM'),
+  yieldStrengthMPa: z.number().positive().describe('Material yield strength in MPa'),
+  tensileStrengthMPa: z.number().positive().describe('Material ultimate tensile strength in MPa'),
+  elasticModulusGPa: z.number().positive().describe('Material elastic modulus in GPa'),
+  targetSafetyFactor: z.number().positive().describe('Target factor of safety'),
+  operatingTempC: z.number().gt(-273.15).describe('Operating temperature in Celsius'),
+  bendingLoadCase: z.enum(['simply_supported_midspan_point']).describe('Explicit support and load arrangement'),
+  criterion: z.enum(['Tresca', 'Von Mises']).describe('Explicit yield criterion'),
+  deflectionLimitRatio: z.number().positive().describe('Explicit deflection acceptance ratio'),
 });
 
 const shaftConfigSchema = z.object({
