@@ -696,3 +696,7 @@ This section records the continuation after the earlier Part 2 entry. The older 
 - A successful static solver result or report is not manufacturing approval. Independent mechanical engineering review remains mandatory.
 
 **Current state:** The server-side static shaft path has stricter input and output gates, and the report no longer treats several visual CAD defaults as manufacturing specifications. Phase 1 remains open until the latest CI run passes and the remaining review gates are addressed.
+- Additional CAD preview integrity changes after the Part 3 entry: create_shaft_geometry, update_shaft_geometry and get_model_geometry now reject preview-range clamping. Geometry responses are labeled VISUAL_PREVIEW_ONLY; cylindrical envelope volume/mass are not presented as actual part volume/mass.
+- regenerate_model now reports PREVIEW_SPEC_GENERATED, NOT_GENERATED mesh status and NOT_PERFORMED mesh validation. It stores a JSON geometry/tessellation specification when a project exists; it does not claim to create or validate a solid mesh.
+- get_model_dimensions labels its bounds as input-envelope calculations rather than inspected CAD measurements. The Copilot response now states that mesh generation/validation was not performed.
+- Added server tests for preview-only geometry metadata, out-of-range clamp rejection, and the absence of false mesh-generation claims.
