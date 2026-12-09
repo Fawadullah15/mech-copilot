@@ -356,6 +356,10 @@ export interface ParsedProblemRequirements {
   length?: number;
   material?: string;
   force?: number;
+  temperature?: number;
+  bendingLoadCase?: 'simply_supported_midspan_point';
+  criterion?: 'Von Mises' | 'Tresca';
+  deflectionLimitRatio?: number;
   ready: boolean;
 }
 
