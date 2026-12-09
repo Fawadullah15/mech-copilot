@@ -331,7 +331,7 @@ export function calculateFullShaftAnalysis(
   if (overallStatus === 'pass') {
     summary = `Shaft design satisfies structural criteria under ${criterion} formulation. Equivalent stress: ${eqStress} MPa, FoS: ${fos} (target ${inputs.targetSafetyFactor}), midspan deflection: ${defl} mm. Minimum required diameter: ${reqD} mm (${constraintLabel} governed).`;
   } else if (overallStatus === 'warning' && temperatureDiffersFromBaseline && !checksHaveWarning) {
-    summary = `Static stress and deflection checks pass using 20°C catalog properties, but the operating temperature is ${inputs.operatingTempC}°C. Temperature-dependent yield strength, elastic modulus and thermal expansion corrections were not evaluated; the FoS is provisional. Minimum required diameter: ${reqD} mm.`;
+    summary = `Static stress and deflection checks pass using 20°C catalog properties under ${criterion}, but the operating temperature is ${inputs.operatingTempC}°C. Temperature-dependent yield strength, elastic modulus and thermal expansion corrections were not evaluated; the FoS is provisional. Minimum required diameter: ${reqD} mm.`;
   } else if (overallStatus === 'warning') {
     summary = `Shaft design exhibits marginal performance under ${criterion} formulation. FoS is ${fos} (target ${inputs.targetSafetyFactor}) or deflection (${defl} mm) is approaching limits. Minimum required diameter: ${reqD} mm.`;
   } else {
