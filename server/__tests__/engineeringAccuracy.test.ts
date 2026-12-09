@@ -42,10 +42,13 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     const fos: any = declarations.get('calculate_factor_of_safety');
     const deflection: any = declarations.get('calculate_deflection');
     const requiredDiameter: any = declarations.get('calculate_required_diameter');
+    const fullShaft: any = declarations.get('run_full_shaft_analysis');
     assert.ok(bending.required.includes('loadCase'));
     assert.ok(combined.required.includes('bendingLoadCase'));
     assert.ok(combined.required.includes('criterion'));
     assert.ok(fos.required.includes('targetSafetyFactor'));
+    assert.ok(fos.required.includes('yieldStrengthMPa'));
+    assert.ok(fullShaft.required.includes('yieldStrengthMPa'));
     assert.ok(deflection.required.includes('elasticModulusGPa'));
     assert.ok(deflection.required.includes('deflectionLimitRatio'));
     assert.ok(deflection.required.includes('loadCase'));
