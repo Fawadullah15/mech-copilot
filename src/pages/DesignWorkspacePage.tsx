@@ -123,7 +123,8 @@ export default function DesignWorkspacePage() {
   } = useApp();
 
   const { theme } = useTheme();
-  const criterion = designParams.criterion || 'Von Mises';
+  const criterion = designParams.criterion;
+  const criterionLabel = criterion ?? 'Not selected';
 
   const [viewTab, setViewTab] = useState<ViewTab>('3D View');
   const [dockTab, setDockTab] = useState<DockTab>('Analysis Results');
@@ -135,13 +136,19 @@ export default function DesignWorkspacePage() {
   const [compBusy, setCompBusy] = useState(false);
 
   // ─── Deterministic Engineering Physics Calculations ──────────────────────
-  const safeDiameter = Math.max(designParams.diameter || 0.1, 0.1);
-  const safeLength = Math.max(designParams.length || 1, 1);
+  const safeDiameter = designParams.diameter;
+  const safeLength = designParams.length;
+  const hasTraceableSelectedMaterial = Boolean(selectedMaterial.id) &&
+    selectedMaterial.verificationStatus === 'verified' &&
+    Boolean(selectedMaterial.sourceCitation?.trim() || selectedMaterial.source?.sourceName?.trim()) &&
+    Number.isFinite(selectedMaterial.yieldStrength) && selectedMaterial.yieldStrength > 0 &&
+    Number.isFinite(selectedMaterial.tensileStrength) && selectedMaterial.tensileStrength > 0 &&
+    Number.isFinite(selectedMaterial.elasticModulus) && selectedMaterial.elasticModulus > 0;
 
   const torsionCalc = calculateShaftTorsion({
     torque: designParams.torque,
     diameter: safeDiameter,
-    yieldStrength: selectedMaterial.yieldStrength,
+    yieldStrength: hasTraceableSelectedMaterial ? selectedMaterial.yieldStrength : undefined,
     targetSafetyFactor: designParams.safetyFactor,
   });
 
@@ -149,7 +156,7 @@ export default function DesignWorkspacePage() {
     force: designParams.force,
     length: safeLength,
     diameter: safeDiameter,
-    allowableYieldStrength: selectedMaterial.yieldStrength,
+    allowableYieldStrength: hasTraceableSelectedMaterial ? selectedMaterial.yieldStrength : undefined,
     loadCase: designParams.bendingLoadCase,
   });
 
@@ -167,13 +174,26 @@ export default function DesignWorkspacePage() {
     deflectionLimitRatio: designParams.deflectionLimitRatio,
   });
 
-  const combinedStressCalc = calculateCombinedStress({
-    bendingStressMPa: bendingCalc.result.bendingStressMPa,
-    shearStressMPa: torsionCalc.result.shearStressMPa,
-    yieldStrengthMPa: selectedMaterial.yieldStrength,
-    criterion,
-    targetSafetyFactor: designParams.safetyFactor,
-  });
+  const combinedStressCalc = (() => {
+    if (
+      !hasTraceableSelectedMaterial ||
+      (criterion !== 'Von Mises' && criterion !== 'Tresca') ||
+      !Number.isFinite(designParams.safetyFactor) || designParams.safetyFactor < 1 ||
+      (designParams.torque <= 0 && designParams.force <= 0) ||
+      (designParams.force > 0 && designParams.bendingLoadCase !== 'simply_supported_midspan_point')
+    ) return null;
+    try {
+      return calculateCombinedStress({
+        bendingStressMPa: bendingCalc.result.bendingStressMPa,
+        shearStressMPa: torsionCalc.result.shearStressMPa,
+        yieldStrengthMPa: selectedMaterial.yieldStrength,
+        criterion,
+        targetSafetyFactor: designParams.safetyFactor,
+      });
+    } catch {
+      return null;
+    }
+  })();
 
   const minDiameterSol = (() => {
     if (!designParams.criterion) return null;
@@ -210,15 +230,15 @@ export default function DesignWorkspacePage() {
     []
   );
 
-  const equivalentStress = combinedStressCalc.result.equivalentStressMPa;
+  const equivalentStress = combinedStressCalc?.result.equivalentStressMPa ?? 0;
   const allowableStressMPa = selectedMaterial.yieldStrength / Math.max(designParams.safetyFactor, 0.1);
-  const fos = combinedStressCalc.result.factorOfSafety;
+  const fos = combinedStressCalc?.result.factorOfSafety ?? 0;
   const allowableDeflectionMm = deflectionCalc.result.allowableDeflectionMm;
   const isUndersized = minDiameterSol !== null && designParams.diameter < minDiameterSol.requiredDiameterMm;
-  const hasInvalidInputs = designParams.diameter <= 0 || designParams.length <= 0 || designParams.safetyFactor < 1 || !designParams.criterion || !minDiameterSol || (designParams.force > 0 && designParams.bendingLoadCase !== 'simply_supported_midspan_point') || typeof designParams.deflectionLimitRatio !== 'number' || designParams.deflectionLimitRatio <= 0;
+  const hasInvalidInputs = designParams.diameter <= 0 || designParams.length <= 0 || designParams.safetyFactor < 1 || !hasTraceableSelectedMaterial || !designParams.criterion || !minDiameterSol || !combinedStressCalc || (designParams.force > 0 && designParams.bendingLoadCase !== 'simply_supported_midspan_point') || typeof designParams.deflectionLimitRatio !== 'number' || designParams.deflectionLimitRatio <= 0;
 
-  const isPass = !hasInvalidInputs && combinedStressCalc.status === 'pass' && deflectionCalc.status === 'pass' && !isUndersized;
-  const isWarning = !hasInvalidInputs && (combinedStressCalc.status === 'warning' || deflectionCalc.status === 'warning') && !isUndersized;
+  const isPass = !hasInvalidInputs && combinedStressCalc?.status === 'pass' && deflectionCalc.status === 'pass' && !isUndersized;
+  const isWarning = !hasInvalidInputs && (combinedStressCalc?.status === 'warning' || deflectionCalc.status === 'warning') && !isUndersized;
 
   const d_m = safeDiameter / 1000;
   const l_m = safeLength / 1000;
@@ -230,14 +250,14 @@ export default function DesignWorkspacePage() {
     () => ({
       shearStress: torsionCalc.result.shearStressMPa,
       bendingStress: bendingCalc.result.bendingStressMPa,
-      vonMisesStress: combinedStressCalc.result.equivalentStressMPa,
-      equivalentStress: combinedStressCalc.result.equivalentStressMPa,
+      vonMisesStress: equivalentStress,
+      equivalentStress,
       yieldStrength: selectedMaterial.yieldStrength,
-      factorOfSafety: combinedStressCalc.result.factorOfSafety,
+      factorOfSafety: fos,
       maxDeflection: deflectionCalc.result.maxDeflectionMm,
       torqueCapacity: torsionCalc.result.polarSectionModulusMm3,
       status: isPass ? ('pass' as const) : isWarning ? ('warning' as const) : ('fail' as const),
-      statusMessage: isPass ? 'Design compliant' : 'Check stress or deflection limits',
+      statusMessage: isPass ? 'Design compliant' : isWarning ? 'Design meets the recorded checks with warnings.' : combinedStressCalc?.warnings.join(' ') || 'Not evaluated: complete verified material and explicit design inputs are required.',
       isPass,
     }),
     [torsionCalc, bendingCalc, combinedStressCalc, selectedMaterial, deflectionCalc, isPass, isWarning]
@@ -380,7 +400,7 @@ export default function DesignWorkspacePage() {
                 isPass={isPass}
                 isWarning={isWarning}
                 equivalentStress={equivalentStress}
-                criterion={criterion}
+                criterion={criterionLabel}
                 theme={theme}
                 shadingModeOverride={viewTab === 'Simulation' ? 'stress' : null}
               />
@@ -615,10 +635,11 @@ export default function DesignWorkspacePage() {
                 <div>
                   <label className="text-[11px] text-[#64748B] font-medium block mb-1">Failure Criterion</label>
                   <select
-                    value={criterion}
+                    value={criterion || ''}
                     onChange={(e) => updateDesignParam('criterion', e.target.value as 'Von Mises' | 'Tresca')}
                     className="w-full px-2.5 py-1.5 bg-white dark:bg-[#1B2942] border border-[#E2E8F0] dark:border-[#334155] rounded-[6px] text-[#172033] dark:text-white text-[12px] font-mono focus:outline-none focus:border-[#2563EB]"
                   >
+                    <option value="">Select yield criterion</option>
                     <option value="Von Mises">Von Mises (Distortion Energy)</option>
                     <option value="Tresca">Tresca (Max Shear Stress)</option>
                   </select>
@@ -846,7 +867,7 @@ export default function DesignWorkspacePage() {
             <span>DIN 743 / ISO 281</span>
             <span className="text-[#CBD5E1] dark:text-[#334155]">|</span>
             <span className="px-1.5 py-0.5 rounded-[4px] bg-[#EFF6FF] dark:bg-[#1B2942] text-[#2563EB] font-semibold">
-              {criterion.toUpperCase()}
+              {criterionLabel.toUpperCase()}
             </span>
           </div>
         </div>
@@ -906,7 +927,7 @@ export default function DesignWorkspacePage() {
               {/* KPI 2: Max Equivalent Stress */}
               <div className="p-3 rounded-[8px] border border-[#E2E8F0] dark:border-[#24344F] bg-[#F8FAFC] dark:bg-[#162236] flex flex-col justify-between">
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold text-[#64748B]">Max Stress ({criterion})</span>
+                  <span className="text-[11px] font-semibold text-[#64748B]">Max Stress ({criterionLabel})</span>
                   <Activity size={13} className="text-[#2563EB]" />
                 </div>
                 <div className="my-0.5 tabular-nums">
@@ -1012,7 +1033,7 @@ export default function DesignWorkspacePage() {
                 <span className="text-[10px] text-[#64748B] ml-1">MPa</span>
               </div>
               <div className="p-3 rounded-[8px] bg-[#F8FAFC] dark:bg-[#162236] border border-[#E2E8F0] dark:border-[#24344F]">
-                <span className="text-[#64748B] block text-[10px] mb-1">{criterion.toUpperCase()} EQUIV.</span>
+                <span className="text-[#64748B] block text-[10px] mb-1">{criterionLabel.toUpperCase()} EQUIV.</span>
                 <span className="text-[17px] font-bold text-[#2563EB]">{equivalentStress.toFixed(1)}</span>
                 <span className="text-[10px] text-[#64748B] ml-1">MPa</span>
               </div>
