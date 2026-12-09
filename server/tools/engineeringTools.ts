@@ -3391,14 +3391,21 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const parsed = runFullShaftAnalysisSchema.parse(args);
       const targetProjectId = context?.projectId;
       const project = targetProjectId ? getProjectById(targetProjectId) : null;
-      if (!project) {
+      if (targetProjectId && !project) {
         return JSON.stringify({
           success: false,
-          error: 'Full shaft analysis requires an explicitly selected, saved project. Save and select the engineering inputs before running the solver.',
+          error: 'The selected project was not found. No transient or substitute project data will be used.',
+        }, null, 2);
+      }
+      const recordedParameters = project?.parameters || (!targetProjectId ? context?.parameters : undefined);
+      if (!recordedParameters) {
+        return JSON.stringify({
+          success: false,
+          error: 'Full shaft analysis requires complete engineering inputs from a saved project or an explicit one-run parameter context. No model-supplied values are treated as recorded inputs.',
         }, null, 2);
       }
 
-      const { inputs: recordedInputs } = resolveShaftAnalysisInputs(project.parameters || {});
+      const { inputs: recordedInputs } = resolveShaftAnalysisInputs(recordedParameters);
       const suppliedToRecorded: Array<[string, unknown, unknown, string]> = [
         ['torqueNm', parsed.torqueNm, recordedInputs.torqueNm, 'torque'],
         ['radialForceN', parsed.radialForceN, recordedInputs.radialForceN, 'force'],
@@ -3449,6 +3456,9 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         flexuralDeflectionMm: Math.round(analysis.deflection.result.maxDeflectionMm * 1000) / 1000,
         maxDeflectionMm: Math.round(analysis.deflection.result.maxDeflectionMm * 1000) / 1000,
         failureCriterion: parsed.criterion,
+        projectId: project?.id || null,
+        persistenceStatus: project ? 'saved_project_context' : 'not_saved_transient',
+        designReleaseStatus: 'REVIEW_REQUIRED',
       }, null, 2);
     }
 
