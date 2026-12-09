@@ -210,7 +210,29 @@ export class EngineeringAgent {
 
     const callTool = (name: string, args: any) => {
       if (!toolsUsed.includes(name)) toolsUsed.push(name);
-      const { output, log } = this.executeTool(name, args);
+      let toolArgs = args;
+      if (name === 'run_complete_shaft_analysis') {
+        const saved = {
+          ...(this.getActiveProject()?.parameters || {}),
+          ...(this.context.parameters || {}),
+        };
+        // Copy only explicitly recorded project/context values. Missing values remain missing.
+        toolArgs = {
+          ...args,
+          diameterMm: args?.diameterMm ?? saved.diameter,
+          lengthMm: args?.lengthMm ?? saved.length,
+          torqueNm: args?.torqueNm ?? saved.torque,
+          radialForceN: args?.radialForceN ?? saved.force,
+          rpm: args?.rpm ?? saved.rpm,
+          materialId: args?.materialId ?? saved.materialId,
+          targetSafetyFactor: args?.targetSafetyFactor ?? saved.safetyFactor,
+          operatingTempC: args?.operatingTempC ?? saved.temperature,
+          bendingLoadCase: args?.bendingLoadCase ?? saved.bendingLoadCase,
+          criterion: args?.criterion ?? saved.criterion,
+          deflectionLimitRatio: args?.deflectionLimitRatio ?? saved.deflectionLimitRatio,
+        };
+      }
+      const { output, log } = this.executeTool(name, toolArgs);
       if (name === 'create_project' && output?.projectId && !this.context.projectId) {
         this.context.projectId = output.projectId;
       }
