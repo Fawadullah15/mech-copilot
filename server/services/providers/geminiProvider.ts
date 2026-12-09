@@ -126,6 +126,9 @@ export async function processGeminiChat(
   if (!env.GEMINI_API_KEY || env.GEMINI_API_KEY.trim() === '') {
     throw new Error('GEMINI_API_KEY is not configured in the server environment.');
   }
+  if (!execCtx?.userId) {
+    throw new Error('An authenticated user session is required before Gemini can execute engineering tools.');
+  }
 
   const ai = new GoogleGenAI({ apiKey: env.GEMINI_API_KEY });
   const model = env.GEMINI_MODEL;
