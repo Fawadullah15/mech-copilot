@@ -104,6 +104,24 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     assert.match(unbound.error, /saved project or an explicit one-run parameter context/i);
   });
 
+  it('marks generated shaft geometry as preview-only and refuses dimensions that the preview clamps', () => {
+    const preview = JSON.parse(executeEngineeringTool('create_shaft_geometry', JSON.stringify({
+      diameterMm: 45, lengthMm: 320,
+    })));
+    assert.strictEqual(preview.success, true);
+    assert.strictEqual(preview.geometryPurpose, 'VISUAL_PREVIEW_ONLY');
+    assert.strictEqual(preview.meshStatus, 'NOT_GENERATED');
+    assert.strictEqual(preview.dimensions.previewFeaturesAreEngineeringInputs, false);
+    assert.ok(Number.isFinite(preview.cylindricalEnvelopeVolumeMm3));
+    assert.strictEqual(preview.cylindricalEnvelopeMassUpperBoundKg, null);
+
+    const clamped = JSON.parse(executeEngineeringTool('create_shaft_geometry', JSON.stringify({
+      diameterMm: 8, lengthMm: 40,
+    })));
+    assert.strictEqual(clamped.success, false);
+    assert.strictEqual(clamped.status, 'INPUT_OUT_OF_PREVIEW_RANGE');
+  });
+
   it('does not allow caller-supplied results to bypass deterministic structural shaft validation', () => {
     const project = createProject({
       name: 'Caller Supplied Structural Result Must Block',
