@@ -940,7 +940,9 @@ export default function DesignWorkspacePage() {
                     />
                   </div>
                   <span className="text-[10px] font-mono text-[#64748B] tabular-nums block truncate">
-                    Limit: {allowableDeflectionMm.toFixed(2)} mm (L/{designParams.deflectionLimitRatio || 1000})
+                    {allowableDeflectionMm !== undefined
+                      ? `Limit: ${allowableDeflectionMm.toFixed(2)} mm (L/${designParams.deflectionLimitRatio})`
+                      : 'Deflection limit not supplied, compliance not evaluated'}
                   </span>
                 </div>
               </div>
