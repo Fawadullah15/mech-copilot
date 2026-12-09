@@ -370,16 +370,19 @@ export const runFullShaftAnalysisSchema = z.object({
 const shaftConfigSchema = z.object({
   name: z.string().default('Configuration'),
   materialId: z.string().optional(),
-  torqueNm: z.number(),
+  torqueNm: z.number().nonnegative(),
   radialForceN: z.number().nonnegative(),
-  diameterMm: z.number(),
-  lengthMm: z.number(),
-  rpm: z.number().nonnegative(),
+  diameterMm: z.number().positive(),
+  lengthMm: z.number().positive(),
+  rpm: z.number().positive(),
   yieldStrengthMPa: z.number().positive().optional(),
   tensileStrengthMPa: z.number().positive().optional(),
   elasticModulusGPa: z.number().positive().optional(),
   densityKgM3: z.number().positive().optional(),
   targetSafetyFactor: z.number().positive(),
+  operatingTempC: z.number().gt(-273.15),
+  bendingLoadCase: z.enum(['simply_supported_midspan_point']),
+  deflectionLimitRatio: z.number().positive(),
   criterion: z.enum(['Tresca', 'Von Mises']),
 });
 
@@ -4288,16 +4291,20 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           throw new Error(`Unknown materialId '${cfg.materialId}' in design comparison.`);
         }
         const yieldStrengthMPa = cfg.yieldStrengthMPa ?? mat?.yieldStrength;
-        const tensileStrengthMPa = cfg.tensileStrengthMPa ?? mat?.tensileStrength ?? (yieldStrengthMPa ? yieldStrengthMPa * 1.35 : undefined);
-        const elasticModulusGPa = cfg.elasticModulusGPa ?? mat?.elasticModulus ?? 205;
-        const densityKgM3 = cfg.densityKgM3 ?? mat?.density ?? 7850;
-        if (!yieldStrengthMPa || !tensileStrengthMPa) {
-          throw new Error(`Design '${cfg.name}' requires either yieldStrengthMPa or a valid materialId.`);
+        const tensileStrengthMPa = cfg.tensileStrengthMPa ?? mat?.tensileStrength;
+        const elasticModulusGPa = cfg.elasticModulusGPa ?? mat?.elasticModulus;
+        const densityKgM3 = cfg.densityKgM3 ?? mat?.density;
+        if (typeof yieldStrengthMPa !== 'number' || !Number.isFinite(yieldStrengthMPa) || yieldStrengthMPa <= 0 ||
+            typeof tensileStrengthMPa !== 'number' || !Number.isFinite(tensileStrengthMPa) || tensileStrengthMPa <= 0 ||
+            typeof elasticModulusGPa !== 'number' || !Number.isFinite(elasticModulusGPa) || elasticModulusGPa <= 0 ||
+            typeof densityKgM3 !== 'number' || !Number.isFinite(densityKgM3) || densityKgM3 <= 0) {
+          throw new Error(`Design '${cfg.name}' requires a catalog material or explicit valid yield strength, tensile strength, elastic modulus and density.`);
         }
 
         const analysis = calculateFullShaftAnalysis({
           torqueNm: cfg.torqueNm,
           radialForceN: cfg.radialForceN,
+          bendingLoadCase: cfg.bendingLoadCase,
           diameterMm: cfg.diameterMm,
           lengthMm: cfg.lengthMm,
           rpm: cfg.rpm,
@@ -4305,8 +4312,9 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           tensileStrengthMPa,
           elasticModulusGPa,
           targetSafetyFactor: cfg.targetSafetyFactor,
-          operatingTempC: 20,
+          operatingTempC: cfg.operatingTempC,
           criterion: cfg.criterion,
+          deflectionLimitRatio: cfg.deflectionLimitRatio,
         });
         const volumeM3 = Math.PI * Math.pow(cfg.diameterMm / 2000, 2) * (cfg.lengthMm / 1000);
         const massKg = Math.round(volumeM3 * densityKgM3 * 1000) / 1000;
