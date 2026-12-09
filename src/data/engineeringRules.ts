@@ -424,10 +424,19 @@ export function parseEngineeringProblem(text: string): ParsedProblemRequirements
   else if (lower.includes('titanium') || lower.includes('ti-6al')) material = 'Titanium Grade 5';
   else if (lower.includes('304') || lower.includes('stainless')) material = 'Stainless Steel 304';
 
-  const ready = torque !== undefined && rpm !== undefined && safetyFactor !== undefined && safetyFactor >= 1 &&
-    material !== undefined && force !== undefined && length !== undefined &&
-    temperature !== undefined && bendingLoadCase !== undefined &&
-    criterion !== undefined && deflectionLimitRatio !== undefined;
+  const ready =
+    torque !== undefined && Number.isFinite(torque) && torque >= 0 &&
+    rpm !== undefined && Number.isFinite(rpm) && rpm > 0 &&
+    safetyFactor !== undefined && Number.isFinite(safetyFactor) && safetyFactor >= 1 &&
+    material !== undefined &&
+    force !== undefined && Number.isFinite(force) && force >= 0 &&
+    (torque > 0 || force > 0) &&
+    length !== undefined && Number.isFinite(length) && length > 0 &&
+    temperature !== undefined && Number.isFinite(temperature) && temperature > -273.15 &&
+    bendingLoadCase !== undefined &&
+    criterion !== undefined &&
+    deflectionLimitRatio !== undefined && Number.isFinite(deflectionLimitRatio) && deflectionLimitRatio > 0 &&
+    (diameter === undefined || (Number.isFinite(diameter) && diameter > 0));
 
   return {
     rawText: text,
