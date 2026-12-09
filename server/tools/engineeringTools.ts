@@ -1116,7 +1116,7 @@ export const toolMetadataRegistry: Record<string, ToolMetadata> = {
   create_shaft_geometry: {
     name: 'create_shaft_geometry',
     category: 'CAD',
-    description: 'Generates parametric 3D/2D shaft CAD model from input parameters, computing volume and bounding envelope.',
+    description: 'Generates a visual-only parametric shaft preview from the recorded envelope. Generated journals, shoulders and keyways are not verified engineering dimensions; volume and mass are envelope estimates.',
     permission: 'REVERSIBLE',
     requiresApproval: true,
   },
@@ -1137,21 +1137,21 @@ export const toolMetadataRegistry: Record<string, ToolMetadata> = {
   get_model_geometry: {
     name: 'get_model_geometry',
     category: 'CAD',
-    description: 'Returns current CAD geometry tree, section coordinates, volume, and mass properties.',
+    description: 'Returns visual-only preview geometry and generated feature defaults. It does not provide verified solid volume or mass properties.',
     permission: 'READ_ONLY',
     requiresApproval: false,
   },
   regenerate_model: {
     name: 'regenerate_model',
     category: 'CAD',
-    description: 'Forces complete CAD geometry recomputation and parametric mesh regeneration.',
+    description: 'Stores a JSON geometry and tessellation preview specification. It does not generate or validate a solid mesh.',
     permission: 'REVERSIBLE',
     requiresApproval: true,
   },
   get_model_dimensions: {
     name: 'get_model_dimensions',
     category: 'CAD',
-    description: 'Returns bounding box dimensions and envelope coordinates of the CAD model.',
+    description: 'Returns input-derived envelope bounds. It does not inspect or measure a generated CAD mesh.',
     permission: 'READ_ONLY',
     requiresApproval: false,
   },
@@ -1172,7 +1172,7 @@ export const toolMetadataRegistry: Record<string, ToolMetadata> = {
   get_model_status: {
     name: 'get_model_status',
     category: 'CAD',
-    description: 'Returns CAD mesh validity, generation status, and regeneration timestamp.',
+    description: 'Returns the saved JSON preview-spec status. Mesh generation and mesh validation are not performed by this workflow.',
     permission: 'READ_ONLY',
     requiresApproval: false,
   },
