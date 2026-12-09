@@ -24,15 +24,22 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
   );
   const [isEditing, setIsEditing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [bendingLoadCase, setBendingLoadCase] = useState('');
+  const [inputError, setInputError] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
   const parsed = parseEngineeringProblem(inputProblem);
 
   const handleApplyAndAnalyze = async () => {
+    if (!bendingLoadCase) {
+      setInputError('Select the shaft support and transverse load arrangement before running a design calculation.');
+      return;
+    }
+    setInputError(null);
     setSubmitting(true);
     try {
-      const patch: Record<string, any> = {};
+      const patch: Record<string, any> = { bendingLoadCase };
       if (parsed.torque) patch.torque = parsed.torque;
       if (parsed.rpm) patch.rpm = parsed.rpm;
       if (parsed.safetyFactor) patch.safetyFactor = parsed.safetyFactor;
@@ -51,6 +58,7 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
             ...(parsed.safetyFactor ? { safetyFactor: parsed.safetyFactor } : {}),
             ...(parsed.diameter ? { diameter: parsed.diameter } : {}),
             ...(parsed.length ? { length: parsed.length } : {}),
+            bendingLoadCase,
           },
         });
       } else if (Object.keys(patch).length > 0) {
@@ -63,7 +71,6 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
         sendCopilotMessage(inputProblem);
       }
       onClose();
-      runAnalysis();
     } finally {
       setSubmitting(false);
     }
@@ -124,6 +131,24 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
                 className="w-full px-2.5 py-2 bg-[#F8FAFC] dark:bg-[#162236] border border-[#E2E8F0] dark:border-[#334155] rounded-[6px] text-xs text-[#172033] dark:text-white placeholder-[#94A3B8] focus:outline-none focus:border-[#2563EB]"
               />
             </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-[10px] font-mono font-semibold text-[#64748B] dark:text-[#94A3B8] uppercase tracking-wider">
+              Shaft Supports and Transverse Load
+            </label>
+            <select
+              value={bendingLoadCase}
+              onChange={(e) => { setBendingLoadCase(e.target.value); setInputError(null); }}
+              className="w-full px-3 py-2 rounded-lg text-xs bg-[#F8FAFC] dark:bg-[#162236] border border-[#CBD5E1] dark:border-[#334155] text-[#172033] dark:text-white"
+            >
+              <option value="">Select the actual arrangement</option>
+              <option value="simply_supported_midspan_point">Simply supported, one point load at midspan</option>
+            </select>
+            <p className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">
+              Only this load case is currently supported for bending and deflection. Other arrangements must not be approximated with this model.
+            </p>
+            {inputError && <p role="alert" className="text-xs text-red-600 dark:text-red-400">{inputError}</p>}
           </div>
 
           {/* Textarea */}
