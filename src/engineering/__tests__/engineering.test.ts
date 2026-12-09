@@ -130,6 +130,7 @@ describe('Bending Stress (Textbook Verification)', () => {
     // I = pi * 0.05^4 / 64 = 3.06796e-7 m^4
     // sigma_b = 32 * 1250 / (pi * 0.05^3) = 101.859 MPa
     const bending = calculateShaftBending({
+      loadCase: 'simply_supported_midspan_point',
       force: 5000,
       length: 1000,
       diameter: 50,
@@ -197,6 +198,7 @@ describe('Shaft Deflection (Simply Supported Central Point Load)', () => {
     // F = 5000 N, L = 1 m, E = 200 GPa, d = 0.05 m
     // delta = 5000 * 1^3 / (48 * 200e9 * 3.06796e-7) = 1.6976 mm
     const defl = calculateShaftDeflection({
+      loadModel: 'simply_supported_midspan_point',
       force: 5000,
       length: 1000,
       diameter: 50,
@@ -209,6 +211,7 @@ describe('Shaft Deflection (Simply Supported Central Point Load)', () => {
 
   it('rejects invalid geometric inputs with status fail and Invalid Input', () => {
     const invalidD = calculateShaftDeflection({
+      loadModel: 'simply_supported_midspan_point',
       force: 5000,
       length: 1000,
       diameter: -50,
@@ -218,6 +221,7 @@ describe('Shaft Deflection (Simply Supported Central Point Load)', () => {
     assert.strictEqual(invalidD.displayValue, 'Invalid Input');
 
     const invalidE = calculateShaftDeflection({
+      loadModel: 'simply_supported_midspan_point',
       force: 5000,
       length: 1000,
       diameter: 50,
