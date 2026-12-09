@@ -1683,8 +1683,8 @@ export class EngineeringAgent {
       // 10. Save project milestone checkpoint
       const saveRes = callTool('save_project', {
         projectId: createdProjId,
-        label: 'Autonomous Baseline Release v1.0',
-        notes: `Validated sizing: ⌀${reqDia} mm achieves FoS ${analysisRes.safetyFactor?.toFixed(2)}x (Target ${fos.toFixed(1)}x). Orthographic drawing and generated PDF report attached.`,
+        label: 'Static Analysis Draft v1.0',
+        notes: `Saved deterministic run ${analysisRes.analysisRunId}. Static checks: ${validationResult.staticChecksStatus}; overall status: ${validationResult.overallStatus}. Drawing is a draft preview. This checkpoint is not approved for manufacturing release.`,
       });
 
       // Update workflow record as completed
@@ -1700,19 +1700,19 @@ export class EngineeringAgent {
         },
       });
 
-      const content = `### 🎯 Autonomous Shaft Design Workflow Completed\n\n` +
+      const content = `### 🎯 Static Shaft Analysis Draft Generated\n\n` +
         `The AI Engineering Agent executed the complete end-to-end design sequence across **${toolsUsed.length} specialized engineering tools**:\n\n` +
         `#### 📋 Execution Sequence & Generated Deliverables:\n` +
         `1. **Project Creation:** \`${createdProjId}\` registered in SQLite.\n` +
         `2. **Operating Parameters:** Transmitted Torque = **${torque} N·m**, Speed = **${rpm} RPM**, Span $L = ${span}\\text{ mm}$, Radial Load $F = ${radialLoad}\\text{ N}$.\n` +
         `3. **Material Assignment:** Selected **${mat.name || 'AISI 4140 Alloy Steel'}** ($S_y = ${mat.yieldStrengthMPa}\\text{ MPa}$, $E = ${mat.elasticModulusGPa}\\text{ GPa}$).\n` +
         `4. **Deterministic Sizing:** Solved minimum required diameter $d_{\\text{min}} = \\mathbf{${reqDia}\\text{ mm}}$ via combined bisection.\n` +
-        `5. **CAD Geometry:** Parametric 3D/2D model generated ($V = ${Math.round(Math.PI * Math.pow(reqDia / 2, 2) * span)}\\text{ mm}^3$).\n` +
-        `6. **Analytical Verification:** Von Mises Stress $\\sigma_{\\text{vm}} = \\mathbf{${analysisRes.equivalentStressMPa?.toFixed(1)}\\text{ MPa}}$, Factor of Safety $n = \\mathbf{${analysisRes.safetyFactor?.toFixed(2)}x}$ (Target: ${fos.toFixed(1)}x, Solver status: **${String(analysisRes.status || 'not reported').toUpperCase()}**).\n` +
-        `7. **Engineering Drawing:** Rendered ISO 5457 A3 orthographic views (Front, Top, Section A-A, Isometric) with associative dimensions.\n` +
+        `5. **CAD Preview:** JSON geometry/tessellation specification saved. Reference plain-cylinder volume: ${Math.round(Math.PI * Math.pow(reqDia / 2, 2) * span)} mm³. This is not actual CAD volume; no solid mesh was generated or validated.\n` +
+        `6. **Analytical Verification:** ${criterion} equivalent stress = ${analysisRes.equivalentStressMPa?.toFixed(1)} MPa; achieved FoS = ${analysisRes.safetyFactor?.toFixed(2)}x (target ${fos.toFixed(1)}x). Solver status: **${String(analysisRes.solverStatus || 'not reported').toUpperCase()}**. Static validation: **${validationResult.staticChecksStatus}**; overall: **${validationResult.overallStatus}**.\n` +
+        `7. **Drawing:** A3 first-angle layout preview generated. ISO compliance, fits, tolerances and manufacturing dimensions are not verified.\n` +
         `8. **Engineering Report & PDF:** Compiled 10-section engineering audit report; PDF generated at \`${repRes.pdfDownloadUrl}\`.\n` +
         `9. **Project Milestone Saved:** Checkpoint \`${saveRes.version?.id || 'v1.0'}\` saved to version audit history.\n\n` +
-        `*Live workspace updated with synthesized 3D CAD model, orthographic drawing layout, and downloadable PDF report.*`;
+        `*Static checks passed for the saved run. Overall status remains REVIEW_REQUIRED. The CAD output is a JSON preview specification, not a validated solid mesh. This is not a manufacturing release.*`;
 
       return {
         message: {
