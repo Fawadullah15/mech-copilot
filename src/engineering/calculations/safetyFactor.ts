@@ -27,8 +27,8 @@ export function calculateFactorOfSafety(
   if (!Number.isFinite(appliedStressMPa) || appliedStressMPa <= 0) {
     throw new Error('A finite positive applied equivalent stress in MPa is required for factor-of-safety evaluation; zero or missing stress is not a valid design result.');
   }
-  if (!Number.isFinite(targetSafetyFactor) || targetSafetyFactor <= 0) {
-    throw new Error('An explicit finite positive target factor of safety is required for factor-of-safety evaluation.');
+  if (!Number.isFinite(targetSafetyFactor) || targetSafetyFactor < 1) {
+    throw new Error('An explicit finite target factor of safety of at least 1.0 is required for factor-of-safety evaluation.');
   }
 
   const warnings: string[] = [];
