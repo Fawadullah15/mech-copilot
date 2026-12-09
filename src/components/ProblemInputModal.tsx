@@ -19,9 +19,7 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
   const { createNewProject, applyRecommendation, runAnalysis, sendCopilotMessage, setActivePage, setCopilotOpen, updateDesignParam } = useApp();
   const [projectName, setProjectName] = useState('');
   const [engineeringPurpose, setEngineeringPurpose] = useState('');
-  const [inputProblem, setInputProblem] = useState(
-    'Design a shaft for 500 Nm torque at 1500 RPM with a safety factor of 2.'
-  );
+  const [inputProblem, setInputProblem] = useState('');
   const [isEditing, setIsEditing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [bendingLoadCase, setBendingLoadCase] = useState('');
@@ -253,7 +251,7 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
                   <label className="text-[10px] font-mono text-[#64748B] block mb-0.5">Torque (N·m)</label>
                   <input
                     type="number"
-                    defaultValue={parsed.torque || 500}
+                    defaultValue={parsed.torque ?? ''}
                     onChange={(e) => updateDesignParam('torque', Number(e.target.value))}
                     className="w-full bg-white dark:bg-[#101A2B] border border-[#E2E8F0] dark:border-[#334155] rounded-[6px] px-2 py-1 text-xs text-[#172033] dark:text-white font-mono"
                   />
@@ -262,7 +260,7 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
                   <label className="text-[10px] font-mono text-[#64748B] block mb-0.5">RPM</label>
                   <input
                     type="number"
-                    defaultValue={parsed.rpm || 1500}
+                    defaultValue={parsed.rpm ?? ''}
                     onChange={(e) => updateDesignParam('rpm', Number(e.target.value))}
                     className="w-full bg-white dark:bg-[#101A2B] border border-[#E2E8F0] dark:border-[#334155] rounded-[6px] px-2 py-1 text-xs text-[#172033] dark:text-white font-mono"
                   />
@@ -272,7 +270,7 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
                   <input
                     type="number"
                     step={0.1}
-                    defaultValue={parsed.safetyFactor || 2.0}
+                    defaultValue={parsed.safetyFactor ?? ''}
                     onChange={(e) => updateDesignParam('safetyFactor', Number(e.target.value))}
                     className="w-full bg-white dark:bg-[#101A2B] border border-[#E2E8F0] dark:border-[#334155] rounded-[6px] px-2 py-1 text-xs text-[#172033] dark:text-white font-mono"
                   />
