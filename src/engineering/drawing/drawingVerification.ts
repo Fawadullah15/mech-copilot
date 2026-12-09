@@ -66,16 +66,21 @@ export function runDesignVerification(
   });
 
   // 3. INPUTS: Parameter Completeness
-  const hasTorque = typeof params.torque === 'number' && !isNaN(params.torque) && params.torque > 0;
-  const hasSpeed = typeof params.rpm === 'number' && !isNaN(params.rpm) && params.rpm > 0;
-  const hasForce = typeof params.force === 'number' && !isNaN(params.force);
-  const hasFoS = typeof params.safetyFactor === 'number' && !isNaN(params.safetyFactor) && params.safetyFactor >= 1.0;
+  const hasTorque = typeof params.torque === 'number' && Number.isFinite(params.torque) && params.torque >= 0;
+  const hasSpeed = typeof params.rpm === 'number' && Number.isFinite(params.rpm) && params.rpm > 0;
+  const hasForce = typeof params.force === 'number' && Number.isFinite(params.force) && params.force >= 0;
+  const hasFoS = typeof params.safetyFactor === 'number' && Number.isFinite(params.safetyFactor) && params.safetyFactor > 0;
+  const hasLoadCase = params.bendingLoadCase === 'simply_supported_midspan_point';
+  const hasAppliedLoad = (hasTorque && params.torque > 0) || (hasForce && params.force > 0);
 
-  let inputStatus: 'Passed' | 'Warning' | 'Failed' = 'Passed';
-  let inputMsg = 'All required kinematic and boundary parameters are fully specified.';
-  if (!hasTorque || !hasSpeed || !hasForce || !hasFoS) {
+  let inputStatus: 'Passed' | 'Warning' | 'Failed' | 'Not checked' = 'Not checked';
+  let inputMsg = 'Input completeness has not been evaluated.';
+  if (!hasTorque || !hasSpeed || !hasForce || !hasFoS || !hasAppliedLoad || (params.force > 0 && !hasLoadCase)) {
     inputStatus = 'Failed';
-    inputMsg = 'Missing essential design inputs: verify Torque, Speed, Transverse Force, and Target Safety Factor.';
+    inputMsg = 'Missing or invalid essential inputs: provide finite nonnegative torque and transverse force, at least one nonzero applied load, positive RPM, a positive target safety factor, and an explicit supported load case when transverse force is nonzero.';
+  } else {
+    inputStatus = 'Passed';
+    inputMsg = 'Required kinematic and boundary parameters are present and within basic numeric bounds.';
   }
 
   checks.push({
@@ -92,16 +97,22 @@ export function runDesignVerification(
 
   // 4. MATERIAL: Material Specification & Mechanical Properties
   let matStatus: 'Passed' | 'Warning' | 'Failed' = 'Passed';
-  let matMsg = `Certified material '${material?.name || 'Unknown'}' with Sy = ${material?.yieldStrength || 0} MPa, Su = ${material?.tensileStrength || 0} MPa.`;
+  let matMsg = `Catalog material '${material?.name || 'Unknown'}' properties are available.`;
   if (!material) {
     matStatus = 'Failed';
-    matMsg = 'No certified engineering material assigned to shaft.';
-  } else if (!material.yieldStrength || material.yieldStrength <= 0) {
+    matMsg = 'No catalog material is assigned to the shaft.';
+  } else if (
+    !Number.isFinite(material.yieldStrength) || material.yieldStrength <= 0 ||
+    !Number.isFinite(material.tensileStrength) || material.tensileStrength <= 0 ||
+    !Number.isFinite(material.elasticModulus) || material.elasticModulus <= 0
+  ) {
     matStatus = 'Failed';
-    matMsg = `Invalid yield strength for material ${material.name}: Sy must be > 0 MPa.`;
-  } else if (!material.density || material.density <= 0) {
+    matMsg = `Material ${material.name} is missing valid yield strength, tensile strength, or elastic modulus data.`;
+  } else if (!Number.isFinite(material.density) || material.density <= 0) {
     matStatus = 'Warning';
-    matMsg = 'Material density missing or zero; component mass estimates may be inaccurate.';
+    matMsg = 'Material density is not recorded; mass estimates are unavailable.';
+  } else {
+    matMsg = `Catalog properties: Sy = ${material.yieldStrength} MPa, Su = ${material.tensileStrength} MPa, E = ${material.elasticModulus} GPa.`;
   }
 
   checks.push({
@@ -150,20 +161,25 @@ export function runDesignVerification(
   let evaluatedFosStr = 'Uncomputed';
 
   const fosVal = analysis?.factorOfSafety ?? (analysis as any)?.safetyFactor;
-  if (analysis && typeof fosVal === 'number' && !isNaN(fosVal)) {
+  const targetFos = params.safetyFactor;
+  if (
+    analysis &&
+    typeof fosVal === 'number' && Number.isFinite(fosVal) &&
+    typeof targetFos === 'number' && Number.isFinite(targetFos) && targetFos > 0
+  ) {
     evaluatedFosStr = `FoS = ${fosVal.toFixed(2)}`;
-    const targetFos = params.safetyFactor || 2.0;
-
     if (fosVal >= targetFos) {
       fosStatus = 'Passed';
-      fosMsg = `Design complies with safety requirements (FoS = ${fosVal.toFixed(2)} ≥ Target ${targetFos.toFixed(2)}).`;
+      fosMsg = `Calculated FoS (${fosVal.toFixed(2)}) meets the explicitly specified target (${targetFos.toFixed(2)}).`;
     } else if (fosVal >= 1.0) {
       fosStatus = 'Warning';
-      fosMsg = `Design marginal (FoS = ${fosVal.toFixed(2)} < Target ${targetFos.toFixed(2)}). May not survive shock or cyclic overload.`;
+      fosMsg = `Calculated FoS (${fosVal.toFixed(2)}) is below the specified target (${targetFos.toFixed(2)}).`;
     } else {
       fosStatus = 'Failed';
-      fosMsg = `CRITICAL FAILURE: Design factor of safety ${fosVal.toFixed(2)} < 1.0. Permanent plastic yield will occur.`;
+      fosMsg = `Calculated FoS (${fosVal.toFixed(2)}) is below 1.0 and the specified target (${targetFos.toFixed(2)}).`;
     }
+  } else {
+    fosMsg = 'FoS compliance was not evaluated because a valid analysis result and explicit positive target factor of safety are both required.';
   }
 
   checks.push({
@@ -172,19 +188,19 @@ export function runDesignVerification(
     title: 'Factor of Safety Compliance',
     status: fosStatus,
     evaluatedValue: evaluatedFosStr,
-    requiredValue: `FoS ≥ ${(params.safetyFactor || 2.0).toFixed(2)}`,
+    requiredValue: typeof targetFos === 'number' && Number.isFinite(targetFos) && targetFos > 0
+      ? `FoS ≥ ${targetFos.toFixed(2)}`
+      : 'Explicit positive target factor of safety required',
     message: fosMsg,
     standardReference: 'DIN 743-2 / ASME B106.1M',
     timestamp: now,
   });
 
   // 7. DRAWING: Technical Drawing Consistency
-  let drawStatus: 'Passed' | 'Warning' | 'Failed' = 'Passed';
-  let drawMsg = 'Drawing sheet generated in accordance with ISO 5457; views scaled within printable borders.';
-  if (drawingConfig?.isDraft) {
-    drawStatus = 'Warning';
-    drawMsg = 'Drawing status is set to DRAFT; final engineering release pending.';
-  }
+  const drawStatus: 'Passed' | 'Warning' | 'Failed' | 'Not checked' = 'Not checked';
+  const drawMsg = drawingConfig
+    ? 'Drawing configuration was supplied, but no generated drawing artifact or dimensional inspection evidence was provided to this verification function.'
+    : 'No drawing artifact or drawing inspection evidence was supplied; drawing compliance was not evaluated.';
 
   checks.push({
     id: 'chk-drawing',
@@ -199,12 +215,8 @@ export function runDesignVerification(
   });
 
   // 8. TOLERANCES: Fits, Tolerancing & Surface Finish
-  let tolStatus: 'Passed' | 'Warning' | 'Failed' = 'Passed';
-  let tolMsg = 'Standard ISO k5 fits assigned to bearing journals; DIN 6885-1 P9 keyway fit; Ra 0.8 µm grind specified.';
-  if (geom.journalDia < 10) {
-    tolStatus = 'Warning';
-    tolMsg = 'Small journal diameter (< 10 mm) requires micro-bearing tolerance class.';
-  }
+  const tolStatus: 'Passed' | 'Warning' | 'Failed' | 'Not checked' = 'Not checked';
+  const tolMsg = 'Fit classes, dimensional tolerances, and surface-finish requirements were not supplied as verified project data; no standard fit or finish has been assumed.';
 
   checks.push({
     id: 'chk-tolerances',
@@ -219,17 +231,26 @@ export function runDesignVerification(
   });
 
   // 9. WARNINGS: Unresolved Engineering Advisories & Deflection Limit
-  let warnStatus: 'Passed' | 'Warning' | 'Failed' | 'Not checked' = 'Passed';
-  let warnMsg = 'No active engineering advisories or constraint violations.';
-  let evaluatedWarnStr = 'None';
+  let warnStatus: 'Passed' | 'Warning' | 'Failed' | 'Not checked' = 'Not checked';
+  let warnMsg = 'Deflection compliance was not evaluated because a valid deflection result and explicit positive deflection limit ratio are required.';
+  let evaluatedWarnStr = 'Uncomputed';
 
-  if (analysis) {
-    const maxAllowableDeflection = geom.totalLength / (params.deflectionLimitRatio || 1000);
-    const deflVal = analysis.maxDeflection ?? (analysis as any).deflection ?? 0;
+  const deflVal = analysis?.maxDeflection ?? (analysis as any)?.deflection;
+  const limitRatio = params.deflectionLimitRatio;
+  if (
+    analysis &&
+    typeof deflVal === 'number' && Number.isFinite(deflVal) && deflVal >= 0 &&
+    typeof limitRatio === 'number' && Number.isFinite(limitRatio) && limitRatio > 0 &&
+    typeof params.length === 'number' && Number.isFinite(params.length) && params.length > 0
+  ) {
+    const maxAllowableDeflection = params.length / limitRatio;
+    evaluatedWarnStr = `Deflection = ${deflVal.toFixed(4)} mm; limit = ${maxAllowableDeflection.toFixed(4)} mm (L/${limitRatio})`;
     if (deflVal > maxAllowableDeflection) {
       warnStatus = 'Warning';
-      warnMsg = `Shaft deflection (${deflVal.toFixed(3)} mm) exceeds recommended gearbox limit (${maxAllowableDeflection.toFixed(3)} mm).`;
-      evaluatedWarnStr = `Deflection ${deflVal.toFixed(3)} mm > ${maxAllowableDeflection.toFixed(3)} mm limit`;
+      warnMsg = `Shaft deflection (${deflVal.toFixed(3)} mm) exceeds the explicitly specified limit (${maxAllowableDeflection.toFixed(3)} mm).`;
+    } else {
+      warnStatus = 'Passed';
+      warnMsg = `Shaft deflection (${deflVal.toFixed(3)} mm) is within the explicitly specified limit (${maxAllowableDeflection.toFixed(3)} mm).`;
     }
   }
 
@@ -239,7 +260,9 @@ export function runDesignVerification(
     title: 'Operational Deflection & Vibration Limit',
     status: warnStatus,
     evaluatedValue: evaluatedWarnStr,
-    requiredValue: `Deflection ≤ L/${params.deflectionLimitRatio || 1000}`,
+    requiredValue: typeof limitRatio === 'number' && Number.isFinite(limitRatio) && limitRatio > 0
+      ? `Deflection ≤ L/${limitRatio}`
+      : 'Explicit positive deflection limit ratio required',
     message: warnMsg,
     standardReference: 'AGMA 9005-E02 / ISO 10816',
     timestamp: now,
