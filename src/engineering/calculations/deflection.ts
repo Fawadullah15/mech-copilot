@@ -39,6 +39,29 @@ export function calculateShaftDeflection(
   const diameterM = normalizeLengthToM(inputs.diameter);
   const elasticModulusPa = normalizeStressToPa(inputs.elasticModulus, 'GPa');
 
+  if (inputs.loadModel !== 'simply_supported_midspan_point') {
+    return {
+      calculationType: 'deflection',
+      name: 'Shaft Centerline Deflection',
+      model: 'Unsupported or unspecified beam load case',
+      formula: 'delta_max = F L^3 / (48 E I), I = pi d^4 / 64',
+      inputs,
+      normalizedInputsSI: { forceN, lengthM, diameterM, elasticModulusPa },
+      result: {
+        areaMomentOfInertiaM4: 0,
+        maxDeflectionM: 0,
+        maxDeflectionMm: 0,
+        slopeAtSupportsRad: 0,
+      },
+      displayValue: 'Needs load case',
+      displayUnit: 'mm',
+      assumptions: [],
+      warnings: ['Select the supported simply-supported midspan point-load case before calculating deflection. No deflection result was calculated.'],
+      disclaimer: 'Engineering calculation — incomplete inputs — not a design result.',
+      status: 'fail',
+    };
+  }
+
   const warnings: string[] = [];
 
   const val = validateShaftInputs({
