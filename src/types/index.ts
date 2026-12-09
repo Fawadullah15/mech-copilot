@@ -143,7 +143,7 @@ export interface AnalysisResult {
   factorOfSafety: number;
   maxDeflection: number;      // mm
   torqueCapacity: number;     // Nm
-  fatigueLife: number;        // cycles
+  fatigueLife?: number;       // cycles, omitted when fatigue analysis has not been performed
   shearStress: number;        // MPa
   bendingStress: number;      // MPa
   equivalentStress?: number;  // MPa (under selected criterion)
