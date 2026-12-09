@@ -366,6 +366,6 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     );
 
     const alRes = computeAnalysis(alParams);
-    assert.ok(typeof alRes.fatigueLife === 'number' && alRes.fatigueLife < 1e7, 'High-stress Aluminum shaft must evaluate finite fatigue life');
+    assert.strictEqual(alRes.fatigueLife, undefined, 'Static shaft analysis must not publish a component fatigue-life estimate from hidden notch/surface/reliability assumptions');
   });
 });
