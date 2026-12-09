@@ -36,7 +36,7 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
   });
 
   it('publishes the explicit beam, material and acceptance inputs required by deterministic tool schemas', () => {
-    const declarations = new Map(geminiFunctionDeclarations.map((item: any) => [item.name, item.parameters]));
+    const declarations = new Map(geminiFunctionDeclarations.map((item: any) => [item.function.name, item.function.parameters]));
     const bending: any = declarations.get('calculate_bending_stress');
     const combined: any = declarations.get('calculate_combined_stress');
     const fos: any = declarations.get('calculate_factor_of_safety');
