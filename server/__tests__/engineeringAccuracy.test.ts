@@ -78,6 +78,50 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     assert.strictEqual(analysisService.getAnalysisRunsByProject(project.id).length, 0);
   });
 
+  it('blocks failure-criteria evaluation when no applied stress source is supplied', () => {
+    const raw = executeEngineeringTool('calculate_failure_criteria', JSON.stringify({
+      yieldStrengthMPa: 655,
+      targetSafetyFactor: 2,
+    }));
+    const result = JSON.parse(raw);
+    assert.strictEqual(result.success, false);
+    assert.match(result.error, /at least one finite, nonzero verified bending or torsional stress/i);
+  });
+
+  it('requires target FoS and rejects conflicting direct and load-derived stresses', () => {
+    const missingTarget = executeEngineeringTool('calculate_failure_criteria', JSON.stringify({
+      torqueNm: 500,
+      diameterMm: 45,
+      yieldStrengthMPa: 655,
+    }));
+    assert.ok(JSON.parse(missingTarget).error);
+
+    const conflicting = executeEngineeringTool('calculate_failure_criteria', JSON.stringify({
+      shearStressMPa: 20,
+      torqueNm: 500,
+      diameterMm: 45,
+      yieldStrengthMPa: 655,
+      targetSafetyFactor: 2,
+    }));
+    const conflictResult = JSON.parse(conflicting);
+    assert.strictEqual(conflictResult.success, false);
+    assert.match(conflictResult.error, /choose either a directly verified shearStressMPa/i);
+  });
+
+  it('calculates torsion-only failure criteria from explicit torque, diameter, strength and target', () => {
+    const raw = executeEngineeringTool('calculate_failure_criteria', JSON.stringify({
+      torqueNm: 500,
+      diameterMm: 45,
+      yieldStrengthMPa: 655,
+      targetSafetyFactor: 2,
+    }));
+    const result = JSON.parse(raw);
+    assert.strictEqual(result.success, true);
+    assert.ok(Number.isFinite(result.governingFoS));
+    assert.ok(Math.abs(result.shearStressMPa - 27.94) < 0.02);
+    assert.strictEqual(result.targetSafetyFactor, 2);
+  });
+
   it('uses elasticModulus in GPa without 1000x division in reportService and run_design_verification', () => {
     const project = createProject({
       name: 'Modulus Consistency Shaft',
