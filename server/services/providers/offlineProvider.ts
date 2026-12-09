@@ -310,6 +310,19 @@ export function processOfflineChat(
   const hasExplicitLoadCase = params.bendingLoadCase === 'simply_supported_midspan_point';
   const hasExplicitCriterion = params.criterion === 'Von Mises' || params.criterion === 'Tresca';
   const hasExplicitDeflectionLimit = typeof params.deflectionLimitRatio === 'number' && Number.isFinite(params.deflectionLimitRatio) && params.deflectionLimitRatio > 0;
+  const fullAnalysisMissing = [
+    ['catalog material', !!activeMat],
+    ['positive shaft diameter', typeof params.diameter === 'number' && Number.isFinite(params.diameter) && params.diameter > 0],
+    ['positive shaft span', typeof params.length === 'number' && Number.isFinite(params.length) && params.length > 0],
+    ['nonnegative transmitted torque', typeof params.torque === 'number' && Number.isFinite(params.torque) && params.torque >= 0],
+    ['nonnegative transverse force', typeof params.force === 'number' && Number.isFinite(params.force) && params.force >= 0],
+    ['positive rotational speed', typeof params.rpm === 'number' && Number.isFinite(params.rpm) && params.rpm > 0],
+    ['positive target factor of safety', hasExplicitFoS],
+    ['operating temperature', hasExplicitTemperature],
+    ['supported beam/load case', hasExplicitLoadCase],
+    ['yield criterion', hasExplicitCriterion],
+    ['deflection limit ratio', hasExplicitDeflectionLimit],
+  ].filter(([_, valid]) => !valid).map(([label]) => label as string);
 
   // --- SCENARIO A: Basic Shaft Request with Missing Parameters ---
   const isBasicShaftRequest =
@@ -880,45 +893,17 @@ export function processOfflineChat(
 
   // 3. Routing: Weight reduction & Mass optimization (checked before generic FoS query)
   if (query.includes('weight') || query.includes('reduce weight') || query.includes('mass')) {
-    const rawResult = runOfflineTool(
-      'calculate_required_shaft_diameter',
-      JSON.stringify({
-        torqueNm: params.torque,
-        yieldStrengthMPa: yieldStrength,
-        safetyFactor: requestedFoS
-      })
-    ).rawResult;
-    const parsed = JSON.parse(rawResult);
-    const dMin = parsed.requiredDiameterMm || 42.3;
-
-    const content = `### ⚖️ Shaft Mass Reduction Strategies\n\n` +
-      `Target Safety Factor: **${requestedFoS.toFixed(1)}x**\n\n` +
-      `1. **Hollow Shaft Bore ($d_i / d_o = 0.55$):**\n` +
-      `   - Drilling an axial center bore of $d_i \\approx ${(params.diameter * 0.55).toFixed(1)}\\text{ mm}$ removes **~30% of the rotating mass**.\n` +
-      `   - Because polar moment of inertia $J = \\frac{\\pi(d_o^4 - d_i^4)}{32}$, torsional stiffness drops by **less than 9.1%**.\n\n` +
-      `2. **Geometry Sizing Limit:**\n` +
-      `   - Current solid diameter is ⌀${params.diameter} mm. Minimum required solid diameter for pure torque at ${requestedFoS.toFixed(1)}x FoS is **${dMin.toFixed(1)} mm**.\n` +
-      `   - Non-critical bearing overhangs can be stepped down to save localized mass.\n\n` +
-      `3. **Material Substitution:**\n` +
-      `   - Upgrading from AISI 4140 to **Ti-6Al-4V Grade 5** cuts density from 7,850 kg/m³ to 4,430 kg/m³ (**-43.6% mass savings**) while increasing yield strength to 880 MPa.\n\n` +
-      `> **System Scope Limitation:** Complex multi-objective 3D topology optimization requires external 3D finite element solvers and is beyond the analytical solid mechanics beam formulations provided by this copilot.`;
-
     return {
       message: {
         role: 'assistant',
-        content
+        content: 'A verified shaft mass optimizer is not available yet. I will not suggest hollow-bore ratios, diameter reductions or material substitutions from preset assumptions. A valid optimization needs a defined shaft geometry, material, load cases, stiffness and strength constraints, plus a deterministic candidate evaluation.',
       },
-      toolsUsed: ['calculate_required_shaft_diameter'],
-      toolExecutionLogs: buildToolLogs(['calculate_required_shaft_diameter']),
+      toolsUsed: [],
+      toolExecutionLogs: [],
       operationState: 'Completed',
-      engineeringResult: {
-        tool: 'calculate_required_shaft_diameter',
-        inputs: { ...params, torqueNm: params.torque, yieldStrengthMPa: yieldStrength, safetyFactor: requestedFoS },
-        outputs: parsed
-      },
       provider: 'offline',
-      providerStatus: 'Engineering Calculation Completed',
-      model: 'Deterministic Physics Kernel v2.4'
+      providerStatus: 'Optimization Not Implemented',
+      model: 'Deterministic Physics Kernel v2.4',
     };
   }
 
@@ -932,56 +917,72 @@ export function processOfflineChat(
     !isDiaChange;
 
   if (isRequiredDiameterQuery) {
-    const rawResult = runOfflineTool(
-      'calculate_required_shaft_diameter',
-      JSON.stringify({
-        torqueNm: params.torque,
+    const yieldStrengthForSizing = yieldStrength ?? params.yieldStrengthMPa;
+    const missing: string[] = [];
+    if (typeof params.torque !== 'number' || !Number.isFinite(params.torque) || params.torque < 0) missing.push('transmitted torque (N·m)');
+    if (typeof yieldStrengthForSizing !== 'number' || !Number.isFinite(yieldStrengthForSizing) || yieldStrengthForSizing <= 0) missing.push('catalog material or explicit yield strength (MPa)');
+    if (!hasExplicitFoS) missing.push('target factor of safety');
+    if (!hasExplicitCriterion) missing.push('yield criterion (Von Mises or Tresca)');
+    const hasBendingInputs = params.force !== undefined || params.length !== undefined;
+    if (hasBendingInputs) {
+      if (typeof params.force !== 'number' || !Number.isFinite(params.force) || params.force < 0) missing.push('nonnegative radial force (N)');
+      if (typeof params.length !== 'number' || !Number.isFinite(params.length) || params.length <= 0) missing.push('positive bearing span (mm)');
+      if (!hasExplicitLoadCase) missing.push('explicit supported beam/load case');
+    }
+    if (missing.length) {
+      return {
+        message: { role: 'assistant', content: `I cannot calculate a required diameter yet. Please provide: ${missing.join('; ')}. No material strength, safety factor or beam model will be assumed.` },
+        toolsUsed: [], toolExecutionLogs: [], operationState: 'Waiting for Information',
+        provider: 'offline', providerStatus: 'Awaiting Sizing Inputs', model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
+
+    const sizingArgs = {
+      torqueNm: params.torque,
+      ...(hasBendingInputs ? {
         radialForceN: params.force,
         lengthMm: params.length,
-        yieldStrengthMPa: yieldStrength,
-        elasticModulusGPa: elasticModulus,
-        safetyFactor: requestedFoS,
-        criterion: params.criterion || 'Von Mises'
-      })
-    ).rawResult;
+        bendingLoadCase: params.bendingLoadCase,
+      } : {}),
+      yieldStrengthMPa: yieldStrengthForSizing,
+      ...(elasticModulus !== undefined ? { elasticModulusGPa: elasticModulus } : {}),
+      ...(hasExplicitDeflectionLimit ? { deflectionLimitRatio: params.deflectionLimitRatio } : {}),
+      safetyFactor: requestedFoS,
+      criterion: params.criterion,
+    };
+    const rawResult = runOfflineTool('calculate_required_shaft_diameter', JSON.stringify(sizingArgs)).rawResult;
     const parsed = JSON.parse(rawResult);
-    const dMin = parsed.requiredDiameterMm || 32.0;
-    const stdD = Math.max(25, Math.ceil(dMin / 5) * 5);
-
-    const content = `### 📐 Minimum Shaft Diameter Derivation (${parsed.criterion || 'Von Mises'})\n\n` +
-      `1. **Applied Torque:** $T = ${params.torque}\\text{ N}\\cdot\\text{m}$\n` +
-      `2. **Radial Force & Span:** $F = ${params.force}\\text{ N}$, $L = ${params.length}\\text{ mm}$ (Peak moment $M = ${(params.force * params.length / 4000).toFixed(1)}\\text{ N}\\cdot\\text{m}$)\n` +
-      `3. **Material Yield Strength:** $S_y = ${yieldStrength}\\text{ MPa}$ (${materialDisplayName})\n` +
-      `4. **Target Factor of Safety:** $n = ${requestedFoS.toFixed(1)}$\n` +
-      `5. **Minimum Required Diameter (Bounded Bisection Solver):**\n` +
-      `   $$d_{\\text{min}} = **${dMin.toFixed(1)}\\text{ mm}**$$\n` +
-      `6. **Governing Constraint:** ${parsed.governingConstraint === 'deflection_stiffness' ? 'Flexural Stiffness Limit' : 'Combined Stress Formulation'}\n` +
-      `7. **Recommended Standard Size:** **${stdD} mm** (matches ISO standard bearing inner race size).\n\n` +
-      `*Analytical result calculated using deterministic engineering equations (100% offline).*`;
-
+    const dMin = parsed.requiredDiameterMm;
+    if (typeof dMin !== 'number' || !Number.isFinite(dMin) || dMin <= 0) {
+      return {
+        message: { role: 'assistant', content: parsed.error || 'The sizing solver did not return a valid diameter. No fallback diameter was substituted.' },
+        toolsUsed: ['calculate_required_shaft_diameter'],
+        toolExecutionLogs: buildToolLogs(['calculate_required_shaft_diameter']),
+        operationState: 'Failed', provider: 'offline', providerStatus: 'Sizing Result Unavailable', model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
+    const roundedStockSuggestion = Math.ceil(dMin / 5) * 5;
+    const content = `### Minimum Shaft Diameter Derivation (${params.criterion})\\n\\n` +
+      `- **Applied torque:** ${params.torque} N·m\\n` +
+      (hasBendingInputs ? `- **Radial force and span:** ${params.force} N over ${params.length} mm, ${params.bendingLoadCase}\\n` : '- **Load model:** Pure torsion only; no bending load was supplied\\n') +
+      `- **Material basis:** ${activeMat?.name || 'User-supplied yield strength'}; Sy = ${yieldStrengthForSizing} MPa\\n` +
+      `- **Target factor of safety:** ${requestedFoS}\\n` +
+      `- **Calculated minimum diameter:** **${dMin.toFixed(2)} mm**\\n` +
+      `- **Nominal 5 mm upward rounding suggestion:** ${roundedStockSuggestion} mm, confirm stock availability and re-run checks at the selected size\\n` +
+      `- **Checks not evaluated:** ${Array.isArray(parsed.notEvaluatedChecks) && parsed.notEvaluatedChecks.length ? parsed.notEvaluatedChecks.join('; ') : 'None reported by the sizing solver'}`;
     return {
-      message: {
-        role: 'assistant',
-        content
-      },
+      message: { role: 'assistant', content },
       toolsUsed: ['calculate_required_shaft_diameter'],
       toolExecutionLogs: buildToolLogs(['calculate_required_shaft_diameter']),
       operationState: 'Completed',
       engineeringResult: {
         tool: 'calculate_required_shaft_diameter',
-        inputs: {
-          ...params,
-          torqueNm: params.torque,
-          radialForceN: params.force,
-          lengthMm: params.length,
-          yieldStrengthMPa: yieldStrength,
-          safetyFactor: requestedFoS
-        },
-        outputs: parsed
+        inputs: sizingArgs,
+        outputs: parsed,
       },
       provider: 'offline',
       providerStatus: 'Engineering Calculation Completed',
-      model: 'Deterministic Physics Kernel v2.4'
+      model: 'Deterministic Physics Kernel v2.4',
     };
   }
 
