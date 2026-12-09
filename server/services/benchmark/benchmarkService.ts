@@ -989,28 +989,39 @@ export class BenchmarkService {
     // 4B. Engineering Calculations (Strictly when genuine loads, geometry & material exist)
     const reqs = comp.manufacturingRequirements || {};
     const mat = comp.materialId ? resourceService.getMaterialById(comp.materialId, { workspaceIds }) : null;
-    if (
-      typeof reqs.diameterMm === 'number' &&
-      reqs.diameterMm > 0 &&
-      typeof reqs.lengthMm === 'number' &&
-      reqs.lengthMm > 0 &&
-      (typeof reqs.torqueNm === 'number' || typeof reqs.radialForceN === 'number') &&
-      mat?.yieldStrength &&
-      mat?.elasticModulus
-    ) {
+    const hasTraceableMaterial = !!mat &&
+      mat.verificationStatus === 'verified' &&
+      Boolean(mat.sourceCitation?.trim() || mat.source?.sourceName?.trim()) &&
+      Number.isFinite(mat.yieldStrength) && mat.yieldStrength > 0 &&
+      Number.isFinite(mat.tensileStrength) && mat.tensileStrength > 0 &&
+      Number.isFinite(mat.elasticModulus) && mat.elasticModulus > 0;
+    const hasExplicitShaftInputs =
+      typeof reqs.diameterMm === 'number' && Number.isFinite(reqs.diameterMm) && reqs.diameterMm > 0 &&
+      typeof reqs.lengthMm === 'number' && Number.isFinite(reqs.lengthMm) && reqs.lengthMm > 0 &&
+      typeof reqs.torqueNm === 'number' && Number.isFinite(reqs.torqueNm) && reqs.torqueNm >= 0 &&
+      typeof reqs.radialForceN === 'number' && Number.isFinite(reqs.radialForceN) && reqs.radialForceN >= 0 &&
+      (reqs.torqueNm > 0 || reqs.radialForceN > 0) &&
+      typeof reqs.rpm === 'number' && Number.isFinite(reqs.rpm) && reqs.rpm > 0 &&
+      typeof reqs.operatingTempC === 'number' && Number.isFinite(reqs.operatingTempC) && reqs.operatingTempC > -273.15 &&
+      typeof reqs.targetSafetyFactor === 'number' && Number.isFinite(reqs.targetSafetyFactor) && reqs.targetSafetyFactor >= 1 &&
+      (reqs.criterion === 'Von Mises' || reqs.criterion === 'Tresca') &&
+      reqs.bendingLoadCase === 'simply_supported_midspan_point' &&
+      typeof reqs.deflectionLimitRatio === 'number' && Number.isFinite(reqs.deflectionLimitRatio) && reqs.deflectionLimitRatio > 0;
+    if (hasExplicitShaftInputs && hasTraceableMaterial) {
       const calc = calculateFullShaftAnalysis({
         diameterMm: reqs.diameterMm,
         lengthMm: reqs.lengthMm,
-        torqueNm: Number(reqs.torqueNm ?? 0),
-        radialForceN: Number(reqs.radialForceN ?? 0),
-        rpm: Number(reqs.rpm ?? 1000),
-        yieldStrengthMPa: mat.yieldStrength,
-        tensileStrengthMPa: mat.tensileStrength ?? mat.yieldStrength * 1.25,
-        elasticModulusGPa: mat.elasticModulus,
-        operatingTempC: Number(reqs.operatingTempC ?? 20),
-        targetSafetyFactor: Number(reqs.targetSafetyFactor ?? 2.0),
-        criterion: reqs.criterion || 'Von Mises',
-        deflectionLimitRatio: Number(reqs.deflectionLimitRatio ?? 1000),
+        torqueNm: reqs.torqueNm,
+        radialForceN: reqs.radialForceN,
+        bendingLoadCase: reqs.bendingLoadCase,
+        rpm: reqs.rpm,
+        yieldStrengthMPa: mat!.yieldStrength,
+        tensileStrengthMPa: mat!.tensileStrength,
+        elasticModulusGPa: mat!.elasticModulus,
+        operatingTempC: reqs.operatingTempC,
+        targetSafetyFactor: reqs.targetSafetyFactor,
+        criterion: reqs.criterion,
+        deflectionLimitRatio: reqs.deflectionLimitRatio,
       });
 
       snapshot.domains.ENGINEERING_CALCULATION = {
