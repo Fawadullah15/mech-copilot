@@ -490,7 +490,7 @@ export function processOfflineChat(
     !query.includes('recalculate');
 
   if (isGeometryModification) {
-    const currentD = params.diameter;
+    const currentD = projectParams?.diameter;
     const targetD = params.diameter;
     if (typeof currentD !== 'number' || !Number.isFinite(currentD) || currentD <= 0 ||
         typeof params.torque !== 'number' || !Number.isFinite(params.torque) || params.torque < 0) {
