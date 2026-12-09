@@ -449,7 +449,7 @@ export function processOfflineChat(
       `#### 📐 Deterministic Sizing Results:\n` +
       `- **Minimum Required Diameter ($d_{\\text{min}}$):** **${parsedSizing.requiredDiameterMm} mm**\n` +
       `- **Governing Sizing Constraint:** ${parsedSizing.governingConstraint === 'deflection_stiffness' ? 'Flexural Deflection Limit' : 'Combined Stress'}\n` +
-      `- **Equivalent Stress (Von Mises):** **${parsedAnalysis.equivalentStressMPa !== undefined ? parsedAnalysis.equivalentStressMPa : 'N/A'} MPa**\n` +
+      `- **Equivalent Stress (${params.criterion}):** **${parsedAnalysis.equivalentStressMPa !== undefined ? parsedAnalysis.equivalentStressMPa : 'N/A'} MPa**\n` +
       `- **Achieved Safety Factor:** **${parsedAnalysis.safetyFactor !== undefined ? parsedAnalysis.safetyFactor.toFixed(2) : 'N/A'}x**\n` +
       `- **Centerline Deflection:** **${parsedAnalysis.maxDeflectionMm !== undefined ? parsedAnalysis.maxDeflectionMm.toFixed(3) : 'N/A'} mm**\n\n` +
       `*Static calculation completed. CAD geometry, fatigue life, local stress concentrations, bearing selection and manufacturing validation remain separate. This result is not a manufacturing release.*`;
@@ -918,7 +918,7 @@ export function processOfflineChat(
       `10. Torsional Shear & Transverse Bending Stresses\n` +
       `11. Combined Multiaxial Equivalent Stress Tensor\n` +
       `12. Actual Evaluated Factor of Safety\n` +
-      `13. Elastic Deflection & Allowable Limit ($L/1000$)\n` +
+      `13. Elastic Deflection & Allowable Limit (L/${params.deflectionLimitRatio || 'not specified'})\n` +
       `14. Governing Structural Constraint\n` +
       `15. Pass/Fail Decision Matrix\n` +
       `16. Engineering Warnings & Service Limitations\n` +
@@ -1194,44 +1194,38 @@ export function processOfflineChat(
 
   // 7. Routing: Material selection comparison
   if (query.includes('material') || query.includes('alloy')) {
-    const content = `### 🔩 Material Selection Comparison\n\n` +
-      `Here is a comparison of candidate alloys for high-performance transmission shafts:\n\n` +
-      `| Material | Yield Strength | Tensile Strength | Density | Application |\n` +
-      `|---|---|---|---|---|\n` +
-      `| **AISI 4140 (Current)** | 655 MPa | 1020 MPa | 7,850 kg/m³ | General heavy-duty industrial shafts |\n` +
-      `| **AISI 4340** | 710 MPa | 1110 MPa | 7,850 kg/m³ | High shock load & extreme fatigue resistance |\n` +
-      `| **Ti-6Al-4V Grade 5** | 880 MPa | 950 MPa | 4,430 kg/m³ | Lightweight aerospace / 43% mass reduction |\n` +
-      `| **Structural Steel A36** | 250 MPa | 400 MPa | 7,850 kg/m³ | Low-cost static applications (not recommended for dynamic torque) |\n\n` +
-      `**Recommendation:** AISI 4140 provides the best balance of torsional endurance, machinability, and cost.`;
-
+    const content = activeMat
+      ? `The active project material is **${activeMat.name}**. The local materials catalog can provide its recorded yield strength, tensile strength, elastic modulus and density. A material recommendation requires the actual load spectrum, temperature, heat treatment, fatigue requirements, corrosion environment and cost constraints. I will not recommend a substitute from a generic ranking.`
+      : 'No material is selected for this project. Please provide an exact catalog grade or the candidate grades you want compared. A safe recommendation also needs the load spectrum, temperature, heat treatment, fatigue requirements, corrosion environment and cost constraints.';
     return {
-      message: {
-        role: 'assistant',
-        content
-      },
-      toolsUsed: ['search_materials'],
-      toolExecutionLogs: buildToolLogs(['search_materials']),
-      operationState: 'Completed',
+      message: { role: 'assistant', content },
+      toolsUsed: activeMat ? ['get_material_properties'] : [],
+      toolExecutionLogs: activeMat ? buildToolLogs(['get_material_properties']) : [],
+      operationState: 'Waiting for Information',
       provider: 'offline',
-      providerStatus: 'Offline Mode',
-      model: 'Deterministic Physics Kernel v2.4'
+      providerStatus: 'Material Requirements Needed',
+      model: 'Deterministic Physics Kernel v2.4',
     };
   }
 
-  // 8. Fallback
-  const content = `I have received your inquiry: **"${lastUserMsg}"**.\n\n` +
-    `**Current Active Engineering Parameters:**\n` +
-    `- **Shaft Dimensions:** ⌀${params.diameter} mm × ${params.length} mm\n` +
-    `- **Operating Load:** ${params.torque} N·m torque, ${params.force} N radial force @ ${params.rpm} RPM\n` +
-    `- **Material:** ${materialDisplayName} ($S_y = ${yieldStrength}\\text{ MPa}$)\n` +
-    `- **Target Safety Factor:** ${params.safetyFactor.toFixed(1)}x\n\n` +
-    `Ask me to **check the shaft design**, **calculate required diameter**, **evaluate fatigue margins**, or **suggest material upgrades**.`;
+  // 8. Fallback: never present unrecorded parameters as active design inputs.
+  const content = `I have received your inquiry: **"${lastUserMsg}"**.\\n\\n` +
+    `**Recorded project inputs:**\\n` +
+    `- **Diameter:** ${params.diameter ?? 'Not recorded'} mm\\n` +
+    `- **Span:** ${params.length ?? 'Not recorded'} mm\\n` +
+    `- **Torque:** ${params.torque ?? 'Not recorded'} N·m\\n` +
+    `- **Radial force:** ${params.force ?? 'Not recorded'} N\\n` +
+    `- **Speed:** ${params.rpm ?? 'Not recorded'} RPM\\n` +
+    `- **Material:** ${materialDisplayName}\\n` +
+    `- **Target FoS:** ${requestedFoS ?? 'Not recorded'}\\n` +
+    `- **Operating temperature:** ${params.temperature ?? 'Not recorded'} °C\\n` +
+    `- **Support/load case:** ${params.bendingLoadCase ?? 'Not recorded'}\\n` +
+    `- **Yield criterion:** ${params.criterion ?? 'Not recorded'}\\n` +
+    `- **Deflection limit:** ${params.deflectionLimitRatio ? `L/${params.deflectionLimitRatio}` : 'Not recorded'}\\n\\n` +
+    `No calculation has been run for this message. Ask for a specific calculation or provide the missing engineering inputs.`;
 
   return {
-    message: {
-      role: 'assistant',
-      content
-    },
+    message: { role: 'assistant', content },
     toolsUsed: [],
     toolExecutionLogs: [],
     operationState: 'Completed',
