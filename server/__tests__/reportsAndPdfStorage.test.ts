@@ -9,6 +9,7 @@ import { db, resetDatabase } from '../db/client.js';
 import { reportService } from '../services/reportService.ts';
 import { pdfService } from '../services/pdfService.ts';
 import { fileStorageService } from '../services/fileStorageService.js';
+import { createProject } from '../services/projectService.js';
 import { authHeaders, ensureTestOwnerSession } from './testAuthHelper.ts';
 
 describe('Task 8: PDF WinAnsi Encoding, Report DB Persistence & Authorized Storage Downloads', () => {
@@ -32,7 +33,23 @@ describe('Task 8: PDF WinAnsi Encoding, Report DB Persistence & Authorized Stora
 
   it('sanitizes Unicode engineering symbols cleanly for WinAnsi PDF encoding and isolates test artifacts to temp dir', () => {
     const owner = ensureTestOwnerSession();
-    const projRes = reportService.compileProjectReport('nonexistent-triggers-baseline');
+    const project = createProject({
+      name: 'Unicode PDF Encoding Test Shaft',
+      parameters: {
+        materialId: 'aisi-4140',
+        diameter: 45,
+        length: 320,
+        torque: 500,
+        force: 2500,
+        rpm: 1450,
+        safetyFactor: 2.0,
+        temperature: 60,
+        bendingLoadCase: 'simply_supported_midspan_point',
+        criterion: 'Von Mises',
+        deflectionLimitRatio: 1000,
+      },
+    });
+    const projRes = reportService.compileProjectReport(project.id);
     projRes.projectName = 'Main Shaft ⌀45×320 — σ_vM ≤ 250 MPa · 60°';
     projRes.material.name = 'AISI 4140 — μ-alloy ≥ 655 MPa';
 
