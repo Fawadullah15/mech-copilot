@@ -76,6 +76,7 @@ export const createProjectSchema = z.object({
   rpm: z.number().nonnegative().optional().describe('Operating speed in RPM'),
   safetyFactor: z.number().positive().optional().describe('Target factor of safety'),
   temperature: z.number().optional().describe('Operating temperature in °C'),
+  bendingLoadCase: z.enum(['simply_supported_midspan_point']).optional().describe('Explicit support and transverse load model'),
   criterion: z.enum(['Von Mises', 'Tresca']).optional().describe('Failure criterion'),
   deflectionLimitRatio: z.number().positive().optional().describe('Deflection screening ratio L/R (default 1000)'),
 });
@@ -3204,29 +3205,69 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         if (all.length > 0) targetProj = all[all.length - 1];
       }
 
+      if (!targetProj) {
+        return JSON.stringify({ success: false, tool: name, error: 'Select a project or provide a complete shaft design input set before validation.' }, null, 2);
+      }
+
+      const saved = targetProj.parameters || {};
       const params = {
-        diameter: parsed.diameterMm ?? targetProj?.parameters.diameter ?? 45,
-        length: parsed.lengthMm ?? targetProj?.parameters.length ?? 320,
-        torque: parsed.torqueNm ?? targetProj?.parameters.torque ?? 500,
-        force: parsed.radialForceN ?? targetProj?.parameters.force ?? 2500,
-        rpm: parsed.rpm ?? targetProj?.parameters.rpm ?? 1450,
-        safetyFactor: parsed.safetyFactor ?? targetProj?.parameters.safetyFactor ?? 2.0,
-        materialId: parsed.materialId ?? targetProj?.parameters.materialId ?? 'aisi-4140',
-        temperature: targetProj?.parameters.temperature ?? 20,
+        diameter: parsed.diameterMm ?? saved.diameter,
+        length: parsed.lengthMm ?? saved.length,
+        torque: parsed.torqueNm ?? saved.torque,
+        force: parsed.radialForceN ?? saved.force,
+        rpm: parsed.rpm ?? saved.rpm,
+        safetyFactor: parsed.safetyFactor ?? saved.safetyFactor,
+        materialId: parsed.materialId ?? saved.materialId,
+        temperature: saved.temperature,
+        bendingLoadCase: parsed.bendingLoadCase ?? saved.bendingLoadCase,
+        criterion: parsed.criterion ?? saved.criterion,
+        deflectionLimitRatio: parsed.deflectionLimitRatio ?? saved.deflectionLimitRatio,
       };
 
-      const mat = materials.find((m) => m.id === params.materialId) || materials[0];
+      const requiredValues: Array<[string, unknown, 'positive' | 'nonnegative']> = [
+        ['diameter (mm)', params.diameter, 'positive'],
+        ['span length (mm)', params.length, 'positive'],
+        ['torque (N·m)', params.torque, 'nonnegative'],
+        ['radial force (N)', params.force, 'nonnegative'],
+        ['rotational speed (RPM)', params.rpm, 'nonnegative'],
+        ['target factor of safety', params.safetyFactor, 'positive'],
+        ['operating temperature (°C)', params.temperature, 'nonnegative'],
+        ['deflection limit ratio', params.deflectionLimitRatio, 'positive'],
+      ];
+      const missing = requiredValues.filter(([_, value, rule]) =>
+        typeof value !== 'number' || !Number.isFinite(value) ||
+        (rule === 'positive' ? value <= 0 : value < 0)
+      ).map(([label]) => label);
+      if (params.bendingLoadCase !== 'simply_supported_midspan_point') missing.push('explicit supported load case');
+      if (params.criterion !== 'Von Mises' && params.criterion !== 'Tresca') missing.push('explicit yield criterion');
+
+      const mat = typeof params.materialId === 'string'
+        ? materials.find((m) => m.id === params.materialId)
+        : undefined;
+      if (!mat) missing.push('a selected material present in the engineering catalog');
+      if (mat && (!Number.isFinite(mat.yieldStrength) || mat.yieldStrength <= 0 ||
+          !Number.isFinite(mat.tensileStrength) || mat.tensileStrength <= 0 ||
+          !Number.isFinite(mat.elasticModulus) || mat.elasticModulus <= 0)) {
+        missing.push('valid yield strength, tensile strength and elastic modulus for the selected material');
+      }
+      if (missing.length > 0) {
+        return JSON.stringify({ success: false, tool: name, error: `Design verification blocked. Missing or invalid: ${missing.join('; ')}. No default engineering values were applied.` }, null, 2);
+      }
+
       const analysisRes = calculateFullShaftAnalysis({
         torqueNm: params.torque,
         radialForceN: params.force,
+        bendingLoadCase: params.bendingLoadCase,
         diameterMm: params.diameter,
         lengthMm: params.length,
         rpm: params.rpm,
-        yieldStrengthMPa: mat.yieldStrength,
-        tensileStrengthMPa: mat.tensileStrength,
-        elasticModulusGPa: mat.elasticModulus,
+        yieldStrengthMPa: mat!.yieldStrength,
+        tensileStrengthMPa: mat!.tensileStrength,
+        elasticModulusGPa: mat!.elasticModulus,
         targetSafetyFactor: params.safetyFactor,
         operatingTempC: params.temperature,
+        criterion: params.criterion,
+        deflectionLimitRatio: params.deflectionLimitRatio,
       });
 
       const report = runDesignVerification(params, mat, {
@@ -3430,17 +3471,19 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       }
 
       const projId = `proj-${Date.now()}`;
+      // A project may be created as an empty draft. Persist only values the user supplied.
       const defaultParams = {
-        materialId: parsed.materialId || 'aisi-4140',
-        diameter: parsed.diameter || 45,
-        length: parsed.length || 320,
-        torque: parsed.torque ?? 500,
-        force: parsed.force ?? 2500,
-        rpm: parsed.rpm ?? 1450,
-        safetyFactor: parsed.safetyFactor || 2.0,
-        temperature: parsed.temperature ?? 20,
-        criterion: parsed.criterion || 'Von Mises',
-        deflectionLimitRatio: parsed.deflectionLimitRatio || 1000,
+        ...(parsed.materialId !== undefined ? { materialId: parsed.materialId } : {}),
+        ...(parsed.diameter !== undefined ? { diameter: parsed.diameter } : {}),
+        ...(parsed.length !== undefined ? { length: parsed.length } : {}),
+        ...(parsed.torque !== undefined ? { torque: parsed.torque } : {}),
+        ...(parsed.force !== undefined ? { force: parsed.force } : {}),
+        ...(parsed.rpm !== undefined ? { rpm: parsed.rpm } : {}),
+        ...(parsed.safetyFactor !== undefined ? { safetyFactor: parsed.safetyFactor } : {}),
+        ...(parsed.temperature !== undefined ? { temperature: parsed.temperature } : {}),
+        ...(parsed.bendingLoadCase !== undefined ? { bendingLoadCase: parsed.bendingLoadCase } : {}),
+        ...(parsed.criterion !== undefined ? { criterion: parsed.criterion } : {}),
+        ...(parsed.deflectionLimitRatio !== undefined ? { deflectionLimitRatio: parsed.deflectionLimitRatio } : {}),
       };
 
       const newProj = createProject({
