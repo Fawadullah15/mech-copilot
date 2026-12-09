@@ -518,6 +518,9 @@ export function createPendingApprovalProposal(
   },
   database: DatabaseSync = getDb()
 ): { approvalRequestId: string; proposedChange: ProposedEngineeringChange; toolExecutionId: string; agentExecutionId: string } {
+  if (!input.ctx.userId || !input.ctx.userId.trim()) {
+    throw new Error('Authenticated user ID is required to request tool approval.');
+  }
   const meta = getToolMetadata(input.toolName);
   const now = new Date().toISOString();
   const approvalId = `appr-${randomUUID().slice(0, 12)}`;
@@ -532,7 +535,7 @@ export function createPendingApprovalProposal(
   const agentExecutionId = input.ctx.agentExecutionId || startAgentExecution({
     conversationId: safeConvId || undefined,
     projectId: safeProjId || undefined,
-    userId: input.ctx.userId || 'user-default-owner',
+    userId: input.ctx.userId,
     operationName: `${input.ctx.provider}:propose:${input.toolName}`,
   }, database);
 
@@ -591,7 +594,7 @@ export function createPendingApprovalProposal(
         safeProjId,
         safeConvId,
         input.ctx.provider,
-        input.ctx.userId || 'user-default-owner',
+        input.ctx.userId,
         input.toolName,
         meta.category,
         meta.permission,
