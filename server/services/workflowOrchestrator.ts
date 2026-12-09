@@ -4,6 +4,7 @@ import { EngineeringAgent } from './engineeringAgent.ts';
 import { reportService } from './reportService.ts';
 import { documentService } from './documentService.ts';
 import { getProjectById, updateProject } from './projectService.js';
+import type { YieldCriterion, ShaftBendingLoadCase } from '../../src/engineering/types/engineering.ts';
 
 export type WorkflowState =
   | 'Created'
@@ -138,23 +139,38 @@ export class WorkflowOrchestrator {
     projectId: string,
     userRequest: string,
     extractedParams: {
-      torqueNm?: number;
-      rpm?: number;
-      materialId?: string;
-      safetyFactor?: number;
-      radialLoadN?: number;
-      lengthMm?: number;
+      torqueNm: number;
+      rpm: number;
+      materialId: string;
+      safetyFactor: number;
+      radialLoadN: number;
+      lengthMm: number;
+      operatingTempC: number;
+      bendingLoadCase: ShaftBendingLoadCase;
+      criterion: YieldCriterion;
+      deflectionLimitRatio: number;
       includeDrawings?: boolean;
       includeReport?: boolean;
       includePrint?: boolean;
     }
   ): EngineeringWorkflowRecord {
-    const torque = extractedParams.torqueNm || 500;
-    const rpm = extractedParams.rpm || 1450;
-    const matId = extractedParams.materialId || 'aisi-4140';
-    const fos = extractedParams.safetyFactor || 2.0;
-    const span = extractedParams.lengthMm || 320;
-    const radialLoad = extractedParams.radialLoadN || 2500;
+    const { torqueNm: torque, rpm, materialId: matId, safetyFactor: fos, lengthMm: span, radialLoadN: radialLoad, operatingTempC, bendingLoadCase, criterion, deflectionLimitRatio } = extractedParams;
+    const invalidInputs = [
+      !Number.isFinite(torque) || torque < 0 ? 'nonnegative torque' : null,
+      !Number.isFinite(rpm) || rpm <= 0 ? 'positive RPM' : null,
+      !matId?.trim() ? 'selected material ID' : null,
+      !Number.isFinite(fos) || fos < 1 ? 'target factor of safety >= 1' : null,
+      !Number.isFinite(span) || span <= 0 ? 'positive bearing span' : null,
+      !Number.isFinite(radialLoad) || radialLoad < 0 ? 'nonnegative radial load' : null,
+      torque === 0 && radialLoad === 0 ? 'at least one nonzero applied load' : null,
+      !Number.isFinite(operatingTempC) || operatingTempC <= -273.15 ? 'operating temperature' : null,
+      bendingLoadCase !== 'simply_supported_midspan_point' ? 'supported beam/load case' : null,
+      criterion !== 'Von Mises' && criterion !== 'Tresca' ? 'yield criterion' : null,
+      !Number.isFinite(deflectionLimitRatio) || deflectionLimitRatio <= 0 ? 'deflection limit ratio' : null,
+    ].filter((value): value is string => value !== null);
+    if (invalidInputs.length > 0) {
+      throw new Error(`Cannot plan shaft design workflow. Missing or invalid inputs: ${invalidInputs.join('; ')}. No sample values are substituted.`);
+    }
 
     const plannedOps: PlannedOperation[] = [
       {
@@ -165,7 +181,7 @@ export class WorkflowOrchestrator {
         description: `Configure torque = ${torque} N*m, speed = ${rpm} RPM, span = ${span} mm, radial load = ${radialLoad} N`,
         dependencies: [],
         status: 'pending',
-        inputs: { torqueNm: torque, rpm, lengthMm: span, radialForceN: radialLoad },
+        inputs: { torqueNm: torque, rpm, lengthMm: span, radialForceN: radialLoad, operatingTempC, bendingLoadCase, criterion, deflectionLimitRatio },
       },
       {
         id: 'op-material',
