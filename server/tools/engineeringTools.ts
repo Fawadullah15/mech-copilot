@@ -21,6 +21,7 @@ import {
 } from '../services/projectService.js';
 import { createDesignVersion, getVersionsByProjectId } from '../services/versionService.js';
 import { resolveEngineeringMaterial } from '../services/resourceService.js';
+import { resolveShaftAnalysisInputs } from '../services/shaftAnalysisInputService.js';
 import { componentService } from '../services/componentService.js';
 import { analysisService } from '../services/analysisService.js';
 import { projectHistoryService } from '../services/projectHistoryService.js';
@@ -3635,19 +3636,8 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const proj = getProjectById(targetId);
       if (!proj) return JSON.stringify({ success: false, error: `Project ${targetId} not found.` });
 
-      const mat = materials.find((m) => m.id === proj.parameters.materialId) || materials[0];
-      const analysis = calculateFullShaftAnalysis({
-        torqueNm: proj.parameters.torque || 500,
-        radialForceN: proj.parameters.force || 2500,
-        diameterMm: proj.parameters.diameter || 45,
-        lengthMm: proj.parameters.length || 320,
-        rpm: proj.parameters.rpm || 1450,
-        yieldStrengthMPa: mat.yieldStrength,
-        tensileStrengthMPa: mat.tensileStrength,
-        elasticModulusGPa: mat.elasticModulus,
-        targetSafetyFactor: proj.parameters.safetyFactor || 2.0,
-        operatingTempC: proj.parameters.temperature || 20,
-      });
+      const { inputs: analysisInputs, material: mat } = resolveShaftAnalysisInputs(proj.parameters || {});
+      const analysis = calculateFullShaftAnalysis(analysisInputs);
 
       const verRecord = createDesignVersion({
         projectId: targetId,
@@ -4100,44 +4090,17 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           targetId = proj.id;
         }
       }
-      const params = {
-        materialId: 'aisi-4140',
-        diameter: 45,
-        length: 320,
-        torque: 500,
-        force: 2500,
-        rpm: 1450,
-        safetyFactor: 2.0,
-        temperature: 60,
-        criterion: 'Von Mises',
-        ...(proj?.parameters || {}),
-      };
-      const mat = resolveEngineeringMaterial(params.materialId || 'aisi-4140');
-      if (!mat) {
-        return JSON.stringify({
-          success: false,
-          tool: name,
-          error: `Material '${params.materialId}' was not found in the certified materials catalog.`,
-        }, null, 2);
+      if (!proj) {
+        return JSON.stringify({ success: false, tool: name, error: 'A project with recorded shaft design inputs is required for verification.' }, null, 2);
       }
-      const analysis = calculateFullShaftAnalysis({
-        torqueNm: params.torque,
-        radialForceN: params.force,
-        diameterMm: params.diameter,
-        lengthMm: params.length,
-        rpm: params.rpm,
-        yieldStrengthMPa: mat.yieldStrength,
-        tensileStrengthMPa: mat.tensileStrength,
-        elasticModulusGPa: mat.elasticModulus,
-        targetSafetyFactor: params.safetyFactor || 2.0,
-        operatingTempC: params.temperature || 60,
-        criterion: (params.criterion as any) || 'Von Mises',
-      });
+      const params = proj.parameters || {};
+      const { inputs: analysisInputs, material: mat } = resolveShaftAnalysisInputs(params);
+      const analysis = calculateFullShaftAnalysis(analysisInputs);
       const verificationAnalysis = toVerificationAnalysisResult(
         analysis,
         mat.yieldStrength,
-        params.diameter,
-        params.safetyFactor || 2.0
+        analysisInputs.diameterMm,
+        analysisInputs.targetSafetyFactor
       );
       const verReport = runDesignVerification(params as any, mat, verificationAnalysis);
 
