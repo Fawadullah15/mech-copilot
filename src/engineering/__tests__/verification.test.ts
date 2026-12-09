@@ -214,6 +214,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
     const solVM = solveMinimumShaftDiameterCombined({
       torqueNm: 500,
       radialForceN: 12000,
+      bendingLoadCase: 'simply_supported_midspan_point',
       lengthMm: 320,
       yieldStrengthMPa: 655,
       targetSafetyFactor: 2.0,
@@ -233,6 +234,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
     const solTresca = solveMinimumShaftDiameterCombined({
       torqueNm: 500,
       radialForceN: 12000,
+      bendingLoadCase: 'simply_supported_midspan_point',
       lengthMm: 320,
       yieldStrengthMPa: 655,
       targetSafetyFactor: 2.0,
@@ -256,6 +258,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
     const solVM = solveMinimumShaftDiameterCombined({
       torqueNm: 500,
       radialForceN: 12000,
+      bendingLoadCase: 'simply_supported_midspan_point',
       lengthMm: 320,
       yieldStrengthMPa: 655,
       targetSafetyFactor: 2.0,
@@ -267,6 +270,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
     const atRoot = calculateFullShaftAnalysis({
       torqueNm: 500,
       radialForceN: 12000,
+      bendingLoadCase: 'simply_supported_midspan_point',
       lengthMm: 320,
       diameterMm: dMin,
       rpm: 1450,
@@ -287,6 +291,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
     const belowRoot = calculateFullShaftAnalysis({
       torqueNm: 500,
       radialForceN: 12000,
+      bendingLoadCase: 'simply_supported_midspan_point',
       lengthMm: 320,
       diameterMm: dMin - 0.2,
       rpm: 1450,
@@ -306,6 +311,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
     const aboveRoot = calculateFullShaftAnalysis({
       torqueNm: 500,
       radialForceN: 12000,
+      bendingLoadCase: 'simply_supported_midspan_point',
       lengthMm: 320,
       diameterMm: dMin + 0.2,
       rpm: 1450,
@@ -328,6 +334,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
     const combinedWithTorsionDiameter = calculateFullShaftAnalysis({
       torqueNm: 500,
       radialForceN: 12000,
+      bendingLoadCase: 'simply_supported_midspan_point',
       lengthMm: 320,
       diameterMm: 24.96,
       rpm: 1450,
@@ -362,6 +369,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
     const solStiffness = solveMinimumShaftDiameterCombined({
       torqueNm: 500,
       radialForceN: 12000,
+      bendingLoadCase: 'simply_supported_midspan_point',
       lengthMm: 320,
       yieldStrengthMPa: 655,
       targetSafetyFactor: 2.0,
@@ -386,6 +394,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
     const solRelaxed = solveMinimumShaftDiameterCombined({
       torqueNm: 500,
       radialForceN: 12000,
+      bendingLoadCase: 'simply_supported_midspan_point',
       lengthMm: 320,
       yieldStrengthMPa: 655,
       targetSafetyFactor: 2.0,
@@ -407,6 +416,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
     const sol4140 = solveMinimumShaftDiameterCombined({
       torqueNm: 500,
       radialForceN: 12000,
+      bendingLoadCase: 'simply_supported_midspan_point',
       lengthMm: 320,
       yieldStrengthMPa: 655,
       targetSafetyFactor: 2.0,
@@ -416,6 +426,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
     const sol1045 = solveMinimumShaftDiameterCombined({
       torqueNm: 500,
       radialForceN: 12000,
+      bendingLoadCase: 'simply_supported_midspan_point',
       lengthMm: 320,
       yieldStrengthMPa: 310,
       targetSafetyFactor: 2.0,
@@ -425,6 +436,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
     const solA36 = solveMinimumShaftDiameterCombined({
       torqueNm: 500,
       radialForceN: 12000,
+      bendingLoadCase: 'simply_supported_midspan_point',
       lengthMm: 320,
       yieldStrengthMPa: 250,
       targetSafetyFactor: 2.0,
@@ -483,6 +495,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
     const full = calculateFullShaftAnalysis({
       torqueNm: 500,
       radialForceN: 12000,
+      bendingLoadCase: 'simply_supported_midspan_point',
       diameterMm: 45,
       lengthMm: 320,
       rpm: 1450,
