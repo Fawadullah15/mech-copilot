@@ -526,3 +526,74 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
     assert.ok(full.summary.includes('Minimum required diameter: 39.9 mm'));
   });
 });
+
+
+describe('Strict shaft sizing intake and explicit load-case contract', () => {
+  test('refuses the supplied 500 Nm, 1450 RPM, 320 mm example as an incomplete design', () => {
+    assert.throws(
+      () => solveMinimumShaftDiameterCombined({
+        torqueNm: 500,
+        lengthMm: 320,
+        yieldStrengthMPa: undefined as unknown as number,
+        targetSafetyFactor: 2.0
+      }),
+      /verified material yield strength/
+    );
+  });
+
+  test('does not infer a central point load from force and span without an explicit load case', () => {
+    assert.throws(
+      () => solveMinimumShaftDiameterCombined({
+        torqueNm: 500,
+        radialForceN: 12000,
+        lengthMm: 320,
+        yieldStrengthMPa: 655,
+        targetSafetyFactor: 2.0
+      }),
+      /Specify the supported load case explicitly/
+    );
+  });
+
+  test('rejects missing factor of safety and non-finite loads instead of substituting defaults', () => {
+    assert.throws(
+      () => solveMinimumShaftDiameterCombined({
+        torqueNm: 500,
+        bendingMomentNm: 960,
+        yieldStrengthMPa: 655
+      }),
+      /positive target factor of safety/
+    );
+    assert.throws(
+      () => solveMinimumShaftDiameterCombined({
+        torqueNm: Number.NaN,
+        bendingMomentNm: 960,
+        yieldStrengthMPa: 655,
+        targetSafetyFactor: 2
+      }),
+      /finite, non-negative/
+    );
+  });
+
+  test('matches an independently evaluated combined-stress sizing equation', () => {
+    const torqueNm = 500;
+    const momentNm = 960;
+    const yieldStrengthPa = 655e6;
+    const targetFoS = 2;
+    const expectedDiameterMm = Math.cbrt(
+      (16 * targetFoS / (Math.PI * yieldStrengthPa)) *
+      Math.sqrt(4 * momentNm ** 2 + 3 * torqueNm ** 2)
+    ) * 1000;
+
+    const result = solveMinimumShaftDiameterCombined({
+      torqueNm,
+      bendingMomentNm: momentNm,
+      yieldStrengthMPa: 655,
+      targetSafetyFactor: targetFoS,
+      criterion: 'Von Mises'
+    });
+
+    assert.ok(Math.abs(result.combinedStressDiameterMm - expectedDiameterMm) < 0.02);
+    assert.ok(result.notEvaluatedChecks.some((check) => check.includes('Deflection')));
+    assert.ok(result.assumptions.some((assumption) => assumption.includes('Peak bending moment is supplied directly')));
+  });
+});
