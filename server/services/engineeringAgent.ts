@@ -1736,7 +1736,25 @@ export class EngineeringAgent {
     // ------------------------------------------------------------------------
     if (
       (query.includes('find') || query.includes('search') || query.includes('select') || query.includes('use')) &&
-      (query.includes('aisi 4140') || query.includes('4140') || query.includes('material'))
+      query.includes('material') && !query.includes('4140')
+    ) {
+      return {
+        message: {
+          role: 'assistant',
+          content: 'Please specify a material grade or provide the design requirements for a material comparison. I will not assign AISI 4140 or another material as an unstated default.',
+        },
+        toolsUsed,
+        toolExecutionLogs: toolLogs,
+        operationState: 'Waiting for Information',
+        provider: 'offline',
+        providerStatus: 'Material Specification Required',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
+
+    if (
+      (query.includes('find') || query.includes('search') || query.includes('select') || query.includes('use')) &&
+      (query.includes('aisi 4140') || query.includes('4140'))
     ) {
       const searchRes = callTool('search_materials', { query: '4140' });
       const detailsRes = callTool('get_material_details', { materialId: 'aisi-4140' });
