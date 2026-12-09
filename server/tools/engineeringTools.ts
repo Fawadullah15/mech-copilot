@@ -5579,15 +5579,23 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const currentMaterial = p.parameters?.materialId
         ? resolveEngineeringMaterial(p.parameters.materialId)
         : null;
-      const sourceCitation = materialSnapshot.sourceCitation || '';
+      const sourceCitation = materialSnapshot.sourceCitation || materialSnapshot.source?.sourceName || '';
       const currentSourceCitation = currentMaterial?.sourceCitation || currentMaterial?.source?.sourceName || '';
+      const sameMaterialValue = (saved: unknown, current: unknown) =>
+        typeof saved === 'number' && Number.isFinite(saved) &&
+        typeof current === 'number' && Number.isFinite(current) &&
+        Math.abs(saved - current) <= Math.max(0.01, Math.abs(saved) * 0.001);
       const materialIsTraceable =
         materialSnapshot.verificationStatus === 'verified' &&
         typeof sourceCitation === 'string' && sourceCitation.trim().length > 0 &&
         !!currentMaterial && currentMaterial.verificationStatus === 'verified' &&
         !!currentSourceCitation &&
         materialSnapshot.id === currentMaterial.id &&
-        sourceCitation === currentSourceCitation;
+        inputs.materialId === materialSnapshot.id &&
+        sourceCitation === currentSourceCitation &&
+        sameMaterialValue(materialSnapshot.yieldStrength, currentMaterial.yieldStrength) &&
+        sameMaterialValue(materialSnapshot.tensileStrength, currentMaterial.tensileStrength) &&
+        sameMaterialValue(materialSnapshot.elasticModulus, currentMaterial.elasticModulus);
 
       const changedProjectInputs = [
         'diameter', 'length', 'torque', 'force', 'rpm', 'safetyFactor',
