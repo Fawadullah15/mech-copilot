@@ -137,7 +137,28 @@ export class EngineeringAgent {
 
   private resolveMaterialForProject(projectParams: Record<string, any> = {}, explicitMaterialId?: string): any {
     const activeP = this.getActiveProject();
-    const matId = explicitMaterialId ?? activeP?.parameters?.materialId ?? projectParams.materialId;
+    const params = { ...(activeP?.parameters || {}), ...projectParams };
+    const required: Array<[string, unknown, 'positive' | 'nonnegative' | 'temperature']> = [
+      ['shaft diameter (mm)', params.diameter, 'positive'],
+      ['bearing span (mm)', params.length, 'positive'],
+      ['transmitted torque (N·m)', params.torque, 'nonnegative'],
+      ['transverse radial force (N)', params.force, 'nonnegative'],
+      ['rotational speed (RPM)', params.rpm, 'positive'],
+      ['target factor of safety', params.safetyFactor, 'positive'],
+      ['operating temperature (°C)', params.temperature, 'temperature'],
+      ['deflection limit ratio', params.deflectionLimitRatio, 'positive'],
+    ];
+    const missing = required.filter(([_, value, rule]) =>
+      typeof value !== 'number' || !Number.isFinite(value) ||
+      (rule === 'positive' ? value <= 0 : rule === 'nonnegative' ? value < 0 : value <= -273.15)
+    ).map(([label]) => label);
+    if (params.bendingLoadCase !== 'simply_supported_midspan_point') missing.push('explicit supported beam/load case');
+    if (params.criterion !== 'Von Mises' && params.criterion !== 'Tresca') missing.push('explicit yield criterion');
+    if (missing.length > 0) {
+      throw new Error(`ENGINEERING_INPUT_REQUIRED: Complete the shaft design inputs before structural analysis: ${missing.join('; ')}.`);
+    }
+
+    const matId = explicitMaterialId ?? params.materialId;
     if (typeof matId !== 'string' || matId.trim().length === 0) {
       throw new Error('ENGINEERING_INPUT_REQUIRED: Select a material from the engineering materials catalog before running a material-dependent calculation.');
     }
