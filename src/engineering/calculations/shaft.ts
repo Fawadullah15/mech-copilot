@@ -110,7 +110,7 @@ export function solveMinimumShaftDiameterCombined(
     issues.push('Elastic modulus is required when a deflection limit is requested.');
   }
 
-  const criterion: YieldCriterion = inputs.criterion ?? 'Von Mises';
+  const criterion = inputs.criterion;
   if (criterion !== 'Von Mises' && criterion !== 'Tresca') {
     issues.push('Yield criterion must be Von Mises or Tresca.');
   }
@@ -229,7 +229,7 @@ export function solveMinimumShaftDiameterCombined(
 export function calculateFullShaftAnalysis(
   inputs: CompositeShaftAnalysisInputs
 ): CompositeShaftAnalysisResult {
-  const criterion: YieldCriterion = inputs.criterion || 'Von Mises';
+  const criterion = inputs.criterion;
 
   // 1. Torsion
   const torsion = calculateShaftTorsion({
