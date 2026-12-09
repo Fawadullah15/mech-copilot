@@ -10,6 +10,13 @@ describe('Prompt 05 Engineering AI Agent & Tool Execution Workflows', () => {
     initDatabase();
   });
 
+  it('refuses to start an agent execution without an authenticated user ID', () => {
+    const agent = new (require('../services/engineeringAgent.ts').EngineeringAgent)();
+    const result = agent.executeWorkflow('Create a new shaft project.');
+    assert.equal(result.operationState, 'Failed');
+    assert.match(result.message.content, /authenticated user session is required/i);
+  });
+
   // --------------------------------------------------------------------------
   // 1. Tool Registry & Permission Classification Tests (Prompt 05 Section 3 & 6)
   // --------------------------------------------------------------------------
