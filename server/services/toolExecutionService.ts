@@ -7,6 +7,7 @@ import { getProjectById } from './projectService.js';
 import { checkProjectPermission, getUserById, type AuthUser, type UserRole } from './authService.js';
 import { recordAuditEvent } from './auditService.js';
 import { redactSecrets } from '../utils/security.js';
+import { resolveShaftAnalysisInputs } from './shaftAnalysisInputService.js';
 import type { ProposedEngineeringChange } from './providers/types.ts';
 
 export type ProviderOrigin = 'gemini' | 'openai' | 'offline';
@@ -451,6 +452,123 @@ export function executeGuardedTool(
           message: `Action '${toolName}' requires user approval before execution. Explain the proposed change and ask the user to approve or reject request ${created.approvalRequestId}.`,
         }),
       };
+    }
+  }
+
+  // Central shaft-analysis guard: every provider (Gemini, OpenAI, Offline and
+  // EngineeringAgent) must use recorded inputs and verified material properties.
+  // LLM arguments may request a run, but cannot introduce or override engineering data.
+  if (toolName === 'run_full_shaft_analysis' || toolName === 'run_complete_shaft_analysis') {
+    const failShaftGuard = (message: string): GuardedToolOutcome => {
+      const payload = { success: false, blocked: true, error: message, tool: toolName };
+      const finishedAt = new Date().toISOString();
+      database
+        .prepare('UPDATE tool_executions SET execution_status = ?, output_summary = ?, completed_at = ? WHERE id = ?;')
+        .run('failed', JSON.stringify(payload), finishedAt, toolExecutionId);
+      recordAuditEvent({
+        userId: effectiveUserId,
+        projectId: targetProjectId,
+        actionType: 'shaft_analysis_blocked',
+        entityType: 'tool_execution',
+        entityId: toolExecutionId,
+        actionSummary: message,
+        metadata: { toolName, provider: ctx.provider },
+      }, database);
+      return {
+        executed: false,
+        awaitingApproval: false,
+        blocked: true,
+        error: message,
+        agentExecutionId,
+        toolExecutionId,
+        parsedResult: payload,
+        rawResult: JSON.stringify(payload),
+      };
+    };
+
+    if (ctx.projectId && parsedArgs.projectId && parsedArgs.projectId !== ctx.projectId) {
+      return failShaftGuard('Shaft analysis blocked: requested projectId does not match the authenticated active project context.');
+    }
+
+    const project = targetProjectId && targetProjectId !== 'default'
+      ? getProjectById(targetProjectId, false, database)
+      : null;
+    if (targetProjectId && targetProjectId !== 'default' && !project) {
+      return failShaftGuard('Shaft analysis blocked: the selected project could not be loaded.');
+    }
+
+    // Persisted project inputs are authoritative. If no saved project exists,
+    // only server-supplied context parameters may be used, never LLM tool values.
+    const recorded = {
+      ...(ctx.parameters || {}),
+      ...(project?.parameters || {}),
+    };
+    const suppliedToRecorded: Array<[string, string]> = [
+      ['diameterMm', 'diameter'],
+      ['lengthMm', 'length'],
+      ['torqueNm', 'torque'],
+      ['radialForceN', 'force'],
+      ['rpm', 'rpm'],
+      ['materialId', 'materialId'],
+      ['targetSafetyFactor', 'safetyFactor'],
+      ['operatingTempC', 'temperature'],
+      ['bendingLoadCase', 'bendingLoadCase'],
+      ['criterion', 'criterion'],
+      ['deflectionLimitRatio', 'deflectionLimitRatio'],
+    ];
+    const conflicts = suppliedToRecorded
+      .filter(([toolKey, projectKey]) => {
+        const supplied = parsedArgs[toolKey];
+        if (supplied === undefined) return false;
+        const saved = recorded[projectKey];
+        if (saved === undefined || saved === null) return true;
+        if (typeof supplied === 'number' && typeof saved === 'number') {
+          return Math.abs(supplied - saved) > Math.max(1e-9, Math.abs(saved) * 1e-9);
+        }
+        return supplied !== saved;
+      })
+      .map(([toolKey, projectKey]) => `${toolKey} does not match recorded project input ${projectKey}`);
+
+    try {
+      const resolved = resolveShaftAnalysisInputs(recorded);
+      for (const [toolKey, materialKey] of [
+        ['yieldStrengthMPa', 'yieldStrength'],
+        ['tensileStrengthMPa', 'tensileStrength'],
+        ['elasticModulusGPa', 'elasticModulus'],
+      ] as Array<[string, 'yieldStrength' | 'tensileStrength' | 'elasticModulus']>) {
+        const supplied = parsedArgs[toolKey];
+        const catalogValue = resolved.material[materialKey];
+        if (supplied !== undefined &&
+            (typeof supplied !== 'number' || !Number.isFinite(supplied) ||
+             Math.abs(supplied - catalogValue) > Math.max(1e-9, Math.abs(catalogValue) * 1e-9))) {
+          conflicts.push(`${toolKey} conflicts with the verified selected material record`);
+        }
+      }
+      if (conflicts.length > 0) {
+        return failShaftGuard(`Shaft analysis blocked. Update and save project inputs before recalculation: ${conflicts.join('; ')}.`);
+      }
+
+      parsedArgs = {
+        ...parsedArgs,
+        projectId: targetProjectId,
+        diameterMm: resolved.inputs.diameterMm,
+        lengthMm: resolved.inputs.lengthMm,
+        torqueNm: resolved.inputs.torqueNm,
+        radialForceN: resolved.inputs.radialForceN,
+        rpm: resolved.inputs.rpm,
+        yieldStrengthMPa: resolved.material.yieldStrength,
+        tensileStrengthMPa: resolved.material.tensileStrength,
+        elasticModulusGPa: resolved.material.elasticModulus,
+        targetSafetyFactor: resolved.inputs.targetSafetyFactor,
+        operatingTempC: resolved.inputs.operatingTempC,
+        bendingLoadCase: resolved.inputs.bendingLoadCase,
+        criterion: resolved.inputs.criterion,
+        deflectionLimitRatio: resolved.inputs.deflectionLimitRatio,
+        materialId: resolved.material.id,
+      };
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      return failShaftGuard(`Shaft analysis blocked. ${detail}`);
     }
   }
 
