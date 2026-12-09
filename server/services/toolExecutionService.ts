@@ -169,11 +169,14 @@ export function startAgentExecution(
   opts: {
     conversationId?: string;
     projectId?: string;
-    userId?: string;
+    userId: string;
     operationName: string;
   },
   database: DatabaseSync = getDb()
 ): string {
+  if (!opts.userId || !opts.userId.trim()) {
+    throw new Error('Authenticated user ID is required to start an agent execution.');
+  }
   ensureExecutionTables(database);
   const id = `agx-${randomUUID().slice(0, 12)}`;
   const now = new Date().toISOString();
@@ -190,7 +193,7 @@ export function startAgentExecution(
       `INSERT INTO agent_executions (id, conversation_id, project_id, user_id, operation_name, execution_status, started_at)
        VALUES (?, ?, ?, ?, ?, 'attempted', ?);`
     )
-    .run(id, safeConvId, safeProjId, opts.userId || 'user-default-owner', opts.operationName, now);
+    .run(id, safeConvId, safeProjId, opts.userId, opts.operationName, now);
 
   return id;
 }
@@ -221,11 +224,25 @@ export function executeGuardedTool(
   ctx: ToolExecutionContext,
   database: DatabaseSync = getDb()
 ): GuardedToolOutcome {
+  if (!ctx.userId || !ctx.userId.trim()) {
+    const error = 'Authenticated user context is required before any engineering tool can execute.';
+    const rawResult = JSON.stringify({ error });
+    return {
+      executed: false,
+      awaitingApproval: false,
+      blocked: true,
+      error,
+      agentExecutionId: ctx.agentExecutionId || '',
+      toolExecutionId: '',
+      parsedResult: { error },
+      rawResult,
+    };
+  }
   ensureExecutionTables(database);
   const meta = getToolMetadata(toolName);
   const now = new Date().toISOString();
-  const effectiveUserId = ctx.userId || 'user-default-owner';
-  const effectiveRole: GateRole = ctx.userRole || 'engineer';
+  const effectiveUserId = ctx.userId;
+  const effectiveRole: GateRole = ctx.userRole || 'viewer';
 
   let parsedArgs: Record<string, any>;
   if (typeof rawArgs === 'string') {
