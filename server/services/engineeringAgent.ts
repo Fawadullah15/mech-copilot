@@ -124,14 +124,9 @@ export class EngineeringAgent {
    * Resolves the active project record from database or context.
    */
   public getActiveProject() {
-    let targetId = this.context.projectId;
-    if (!targetId) {
-      const all = getAllProjects({
-        workspaceIds: this.context.workspaceIds,
-        userId: this.context.userId,
-      });
-      if (all.length > 0) targetId = all[0].id;
-    }
+    // Never infer a target project from recency. Only the authenticated active-project
+    // context may select engineering state for a calculation or proposed change.
+    const targetId = this.context.projectId;
     if (!targetId) return null;
     return getProjectById(targetId);
   }
