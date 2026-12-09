@@ -125,7 +125,7 @@ export interface Material {
 export interface DesignParameters {
   materialId: string;
   diameter: number;           // mm
-  length: number;             // mm
+  length: number;             // mm, also used as bearing support span in the current simplified shaft model
   torque: number;             // Nm
   force: number;              // N
   rpm: number;
