@@ -34,7 +34,7 @@ describe('LLM Integration (Mocked API)', () => {
                 type: 'function',
                 function: {
                   name: 'calculate_required_shaft_diameter',
-                  arguments: JSON.stringify({ torqueNm: 1000, safetyFactor: 2 })
+                  arguments: JSON.stringify({ torqueNm: 1000, yieldStrengthMPa: 250, safetyFactor: 2.5, criterion: 'Von Mises' })
                 }
               }]
             }
@@ -51,7 +51,7 @@ describe('LLM Integration (Mocked API)', () => {
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     };
 
-    const response = await processChatRequest([{ role: 'user', content: 'Calculate required shaft diameter for 1000 Nm torque.' }]);
+    const response = await processChatRequest([{ role: 'user', content: 'Calculate required shaft diameter for 1000 Nm torque using yield strength 250 MPa, factor of safety 2.5, and Von Mises criterion.' }]);
     assert.ok(response);
 
     assert.strictEqual(response.message.content, 'The required shaft diameter is 46.7 mm.');
@@ -80,7 +80,8 @@ describe('LLM Integration (Mocked API)', () => {
                   arguments: JSON.stringify({
                     torqueNm: 1000, radialForceN: 500, diameterMm: 50, lengthMm: 1000,
                     rpm: 1500, yieldStrengthMPa: 400, tensileStrengthMPa: 500,
-                    elasticModulusGPa: 200, targetSafetyFactor: 2.0, operatingTempC: 25
+                    elasticModulusGPa: 200, targetSafetyFactor: 2.0, operatingTempC: 25,
+                    bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises', deflectionLimitRatio: 1000
                   })
                 }
               }]
@@ -93,7 +94,7 @@ describe('LLM Integration (Mocked API)', () => {
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     };
 
-    const response = await processChatRequest([{ role: 'user', content: 'Run analysis.' }]);
+    const response = await processChatRequest([{ role: 'user', content: 'Run a full shaft analysis for 1000 Nm torque, 500 N radial load, 50 mm diameter, 1000 mm span, 1500 RPM, material yield strength 400 MPa, tensile strength 500 MPa, elastic modulus 200 GPa, factor of safety 2, operating temperature 25 C, simply supported midspan point load, Von Mises criterion and deflection limit L/1000.' }]);
     assert.ok(response);
     
     assert.ok(response.engineeringResult);
