@@ -677,7 +677,7 @@ describe('Beam model input safeguards', () => {
 
 
 describe('Target factor of safety boundary', () => {
-  it('rejects a target factor of safety below 1.0', () => {
+  test('rejects a target factor of safety below 1.0', () => {
     assert.throws(() => solveMinimumShaftDiameterCombined({
       torqueNm: 500, yieldStrengthMPa: 655, targetSafetyFactor: 0.9,
       criterion: 'Von Mises',
