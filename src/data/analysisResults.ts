@@ -26,13 +26,16 @@ function buildFatigueMaterialProfile(mat: Material): MaterialFatigueData {
 
   const categoryLower = (mat.category || '').toLowerCase();
   const isFerrous = categoryLower.includes('steel') || categoryLower.includes('iron');
-  const sut = Math.max(100, mat.tensileStrength);
-  const sy = Math.max(50, mat.yieldStrength);
+  const sut = mat.tensileStrength;
+  const sy = mat.yieldStrength;
+  if (!Number.isFinite(sut) || sut <= 0 || !Number.isFinite(sy) || sy <= 0) {
+    throw new Error('A verified positive tensile and yield strength are required to generate a material fatigue reference curve.');
+  }
   const enduranceCycles = isFerrous ? 1e6 : 5e8;
   const unmodifiedEndurance = isFerrous ? Math.min(0.5 * sut, 700) : 0.4 * sut;
   const sm1e3 = 0.9 * sut;
   const expSpan = Math.log10(enduranceCycles / 1e3);
-  const basquinB = -Math.log10(sm1e3 / Math.max(10, unmodifiedEndurance)) / expSpan;
+  const basquinB = -Math.log10(sm1e3 / unmodifiedEndurance) / expSpan;
   const basquinA = sm1e3 / Math.pow(1e3, basquinB);
 
   return {
