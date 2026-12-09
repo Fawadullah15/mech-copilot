@@ -608,6 +608,7 @@ export const validateDesignResultsSchema = z.object({
   safetyFactor: z.number().positive().optional().describe('Achieved factor of safety'),
   targetSafetyFactor: z.number().positive().optional().describe('Explicit required factor of safety'),
   deflectionLimitRatio: z.number().positive().optional().describe('Explicit allowable deflection ratio L/R'),
+  analysisStatus: z.enum(['pass', 'warning', 'fail']).describe('Overall status returned by the deterministic full shaft solver'),
 });
 
 // ============================================================================
@@ -2599,7 +2600,10 @@ export const engineeringTools = [
           lengthMm: { type: 'number', description: 'Length in mm' },
           safetyFactor: { type: 'number', description: 'Achieved FoS' },
           targetSafetyFactor: { type: 'number', description: 'Required FoS' },
+          deflectionLimitRatio: { type: 'number', description: 'Explicit allowable deflection ratio L/R' },
+          analysisStatus: { type: 'string', enum: ['pass', 'warning', 'fail'], description: 'Status returned by deterministic full shaft analysis' },
         },
+        required: ['analysisStatus'],
       },
     },
   },
@@ -5411,18 +5415,26 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const L = parsed.lengthMm ?? p?.parameters?.length;
       const maxDeflection = parsed.maxDeflectionMm;
       const deflectionLimitRatio = parsed.deflectionLimitRatio ?? p?.parameters?.deflectionLimitRatio;
+      const operatingTempC = p?.parameters?.temperature;
+      const solverStatus = parsed.analysisStatus;
 
       const missingInputs: string[] = [];
+      if (!p) missingInputs.push('explicit target project or active project context');
       if (!materialIsTraceable) missingInputs.push('verified selected material with traceable source citation');
       if (parsed.yieldStrengthMPa !== undefined && Sy !== undefined && Math.abs(parsed.yieldStrengthMPa - Sy) > Math.max(0.01, Sy * 0.001)) {
         missingInputs.push('yieldStrengthMPa consistent with the selected material record');
       }
       if (Sy === undefined || !Number.isFinite(Sy) || Sy <= 0) missingInputs.push('yieldStrengthMPa from the selected material record');
-      if (sigmaEquiv === undefined || !Number.isFinite(sigmaEquiv) || sigmaEquiv < 0) missingInputs.push('equivalentStressMPa');
+      if (sigmaEquiv === undefined || !Number.isFinite(sigmaEquiv) || sigmaEquiv <= 0) missingInputs.push('positive equivalentStressMPa');
       if (maxDeflection === undefined || !Number.isFinite(maxDeflection) || maxDeflection < 0) missingInputs.push('maxDeflectionMm');
       if (L === undefined || !Number.isFinite(L) || L <= 0) missingInputs.push('lengthMm');
       if (targetFoS === undefined || !Number.isFinite(targetFoS) || targetFoS <= 0) missingInputs.push('targetSafetyFactor');
       if (deflectionLimitRatio === undefined || !Number.isFinite(deflectionLimitRatio) || deflectionLimitRatio <= 0) missingInputs.push('deflectionLimitRatio');
+      if (operatingTempC === undefined || !Number.isFinite(operatingTempC) || operatingTempC <= -273.15) missingInputs.push('recorded operating temperature');
+      if (solverStatus !== 'pass' && solverStatus !== 'warning' && solverStatus !== 'fail') missingInputs.push('analysisStatus from the deterministic shaft solver');
+      if (projMat?.maxOperatingTempC !== undefined && operatingTempC !== undefined && operatingTempC > projMat.maxOperatingTempC) {
+        missingInputs.push(`operating temperature at or below material catalog limit (${projMat.maxOperatingTempC}°C)`);
+      }
 
       if (missingInputs.length > 0) {
         return JSON.stringify({
@@ -5432,7 +5444,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           overallStatus: 'UNAVAILABLE',
           status: 'UNAVAILABLE',
           missingInputs,
-          message: `Cannot validate design results without computed values: missing ${missingInputs.join(', ')}. Run structural analysis first.`,
+          message: `Cannot validate design results without complete traceable inputs and deterministic solver status: ${missingInputs.join(', ')}.`,
         }, null, 2);
       }
 
@@ -5449,7 +5461,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           permission: meta.permission,
           overallStatus: 'UNAVAILABLE',
           missingInputs: ['factorOfSafety consistent with yieldStrengthMPa / equivalentStressMPa'],
-          message: 'The supplied factor of safety conflicts with the value independently derived from the supplied material strength and equivalent stress.',
+          message: 'The supplied factor of safety conflicts with the value independently derived from the selected material strength and equivalent stress.',
         }, null, 2);
       }
       const achievedFoS = calculatedFoS;
@@ -5458,13 +5470,17 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const stressPass = validSigma <= validSy / targetFoS;
       const fosPass = achievedFoS >= targetFoS;
       const deflectionPass = validMaxDefl <= allowableDeflection;
-      const allPass = stressPass && fosPass && deflectionPass;
+      const temperatureAtCatalogBaseline = Math.abs((operatingTempC as number) - 20) <= 1e-6;
+      const solverFailed = solverStatus === 'fail';
+      const solverNeedsReview = solverStatus !== 'pass';
+      const hardFailure = !stressPass || !fosPass || !deflectionPass || solverFailed;
+      const allPass = !hardFailure && !solverNeedsReview && temperatureAtCatalogBaseline;
 
       return JSON.stringify({
         success: true,
         tool: name,
         permission: meta.permission,
-        overallStatus: allPass ? 'PASS' : 'FAIL',
+        overallStatus: hardFailure ? 'FAIL' : allPass ? 'PASS' : 'REVIEW_REQUIRED',
         checks: {
           stressCompliance: {
             status: stressPass ? 'PASS' : 'FAIL',
@@ -5473,7 +5489,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           },
           safetyFactorCompliance: {
             status: fosPass ? 'PASS' : 'FAIL',
-            achievedFoS: Number.isFinite(achievedFoS) ? Math.round(achievedFoS * 100) / 100 : null,
+            achievedFoS: Math.round(achievedFoS * 100) / 100,
             requiredFoS: targetFoS,
           },
           deflectionCompliance: {
@@ -5481,8 +5497,27 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
             maxDeflectionMm: Math.round(validMaxDefl * 1000) / 1000,
             allowableDeflectionMm: Math.round(allowableDeflection * 1000) / 1000,
           },
+          solverStatus: {
+            status: solverStatus === 'pass' ? 'PASS' : solverStatus === 'warning' ? 'WARNING' : 'FAIL',
+            value: solverStatus,
+          },
+          temperaturePropertyBasis: {
+            status: temperatureAtCatalogBaseline ? 'PASS' : 'WARNING',
+            requestedOperatingTemperatureC: operatingTempC,
+            catalogPropertyBaselineC: 20,
+            temperatureCorrectionApplied: false,
+          },
         },
-        remediationAdvice: allPass ? 'Design meets all engineering stress and stiffness requirements.' : 'Increase outer shaft diameter to reduce peak stresses and flexural deflection.',
+        scopeLimitations: [
+          'Fatigue life and cumulative damage were not evaluated by this static check.',
+          'Stress concentrations at shoulders, keyways, grooves and fillets require separate assessment.',
+          'Critical speed, resonance, bearing life and manufacturing acceptance are outside this check.',
+        ],
+        remediationAdvice: hardFailure
+          ? 'Do not release this design. Resolve the failed structural checks and rerun the deterministic solver.'
+          : allPass
+            ? 'The supplied static stress, factor-of-safety and deflection checks pass at the 20°C material property baseline. Independent engineering review and the listed scope limitations remain.'
+            : 'Static checks are not sufficient for a pass. Resolve solver warnings or provide temperature-corrected material properties and rerun the analysis.',
       }, null, 2);
     }
 
