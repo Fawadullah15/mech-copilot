@@ -87,7 +87,10 @@ export function calculateShaftTorsion(
   if (inputs.yieldStrength !== undefined) {
     const Sy_Pa = toPascals(inputs.yieldStrength, 'MPa');
     const Sy_MPa = Sy_Pa / 1e6;
-    const n = inputs.targetSafetyFactor ?? 2.0;
+    const n = inputs.targetSafetyFactor;
+    if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) {
+      throw new Error('A finite positive target factor of safety is required when calculating allowable torsional stress from material yield strength.');
+    }
 
     // Allowable shear stress: τ_allow = Sy / (2·n)
     tau_allow_MPa = Sy_MPa / (2 * n);
