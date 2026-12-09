@@ -1181,7 +1181,7 @@ export class EngineeringAgent {
         tensileStrengthMPa: activeMat.tensileStrength,
         elasticModulusGPa: activeMat.elasticModulus,
         targetSafetyFactor: targetFos,
-        analysisStatus: revisedAnalysis.overallStatus,
+        analysisStatus: revisedAnalysis.solverStatus,
         deflectionLimitRatio: activeP?.parameters?.deflectionLimitRatio ?? currentParams.deflectionLimitRatio,
       });
 
@@ -1569,7 +1569,7 @@ export class EngineeringAgent {
         lengthMm: span,
         safetyFactor: analysisRes.safetyFactor,
         targetSafetyFactor: fos,
-        analysisStatus: analysisRes.overallStatus,
+        analysisStatus: analysisRes.solverStatus,
         deflectionLimitRatio,
       });
 
@@ -1806,7 +1806,7 @@ export class EngineeringAgent {
         safetyFactor: analysis4140.safetyFactor,
         targetSafetyFactor: comparisonParams.safetyFactor,
         deflectionLimitRatio: comparisonParams.deflectionLimitRatio,
-        analysisStatus: analysis4140.overallStatus,
+        analysisStatus: analysis4140.solverStatus,
       });
 
       // 5. Save revision
