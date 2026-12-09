@@ -1170,7 +1170,7 @@ export class EngineeringAgent {
             `#### Revision & Document Traceability Lifecycle:\n` +
             `- **Previous Documents Invalidated:** Stale drawing and PDF report records marked as \`OUTDATED\` in SQLite.\n` +
             `- **Parametric CAD Geometry:** Regenerated for ⌀${newD} mm with updated journal transitions.\n` +
-            `- **Recalculated Stresses:** Von Mises stress = **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**, FoS = **${analysisRes.safetyFactor?.toFixed(2)}x** (Solver status: **${String(analysisRes.solverStatus || 'not reported').toUpperCase()}**).\n` +
+            `- **Recalculated Stresses:** Selected-criterion equivalent stress (${currentParams.criterion}) = **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**, FoS = **${analysisRes.safetyFactor?.toFixed(2)}x** (Solver status: **${String(analysisRes.solverStatus || 'not reported').toUpperCase()}**).\n` +
             `- **Draft Drawing Layout Preview:** Regenerated as an A3 preview layout with ${typeof dwgRes.totalDimensions === 'number' ? dwgRes.totalDimensions : 'not reported'} preview dimensions; ISO compliance and manufacturing tolerances were not checked.\n` +
             `- **PDF Report:** Re-compiled with 10 sections and downloaded at \`${repRes.pdfDownloadUrl}\`.\n` +
             `- **Milestone Checkpoint:** Saved as \`${saveRes.version?.id || 'REV-2.0'}\` with immutable parameter diff.`,
@@ -1296,7 +1296,7 @@ export class EngineeringAgent {
           content: `### ⚙️ Shaft Diameter Correction, Static Checks Passed\n\n` +
             `Evaluated shaft structural margin against target safety factor ($n_{\\text{target}} = ${targetFos.toFixed(1)}\\text{x}$):\n\n` +
             `#### Design Correction Telemetry:\n` +
-            `- **Initial State (⌀${curD} mm):** Stress $\\sigma_{\\text{vm}} = ${initialAnalysis.equivalentStressMPa?.toFixed(1)}\\text{ MPa}$, FoS $n = ${initialAnalysis.safetyFactor?.toFixed(2)}\\text{x}$ (Deficit vs target).\n` +
+            `- **Initial State (⌀${curD} mm):** ${currentParams.criterion} equivalent stress = ${initialAnalysis.equivalentStressMPa?.toFixed(1)} MPa, FoS $n = ${initialAnalysis.safetyFactor?.toFixed(2)}\\text{x}$ (Deficit vs target).\n` +
             `- **Deterministic Bisection Sizing:** Solved minimum diameter $d_{\\text{min}} = \\mathbf{${finalD}\\text{ mm}}$ to satisfy $n \\ge ${targetFos.toFixed(1)}\\text{x}$.\n` +
             `- **Applied Correction:** Updated shaft diameter from **⌀${curD} mm** to **⌀${finalD} mm** (+${finalD - curD} mm).\n` +
             `- **Revised Verification:** Stress reduced to **${revisedAnalysis.equivalentStressMPa?.toFixed(1)} MPa**, FoS increased to **${revisedAnalysis.safetyFactor?.toFixed(2)}x** (Solver status: **${String(revisedAnalysis.solverStatus || 'not reported').toUpperCase()}**).\n` +
@@ -1711,7 +1711,7 @@ export class EngineeringAgent {
         `6. **Analytical Verification:** ${criterion} equivalent stress = ${analysisRes.equivalentStressMPa?.toFixed(1)} MPa; achieved FoS = ${analysisRes.safetyFactor?.toFixed(2)}x (target ${fos.toFixed(1)}x). Solver status: **${String(analysisRes.solverStatus || 'not reported').toUpperCase()}**. Static validation: **${validationResult.staticChecksStatus}**; overall: **${validationResult.overallStatus}**.\n` +
         `7. **Drawing:** A3 first-angle layout preview generated. ISO compliance, fits, tolerances and manufacturing dimensions are not verified.\n` +
         `8. **Engineering Report & PDF:** Compiled 10-section engineering audit report; PDF generated at \`${repRes.pdfDownloadUrl}\`.\n` +
-        `9. **Project Milestone Saved:** Checkpoint \`${saveRes.version?.id || 'v1.0'}\` saved to version audit history.\n\n` +
+        `9. **Project Milestone Saved:** Checkpoint \`${saveRes.version?.id || 'No version ID returned'}\` saved to version audit history.\n\n` +
         `*Static checks passed for the saved run. Overall status remains REVIEW_REQUIRED. The CAD output is a JSON preview specification, not a validated solid mesh. This is not a manufacturing release.*`;
 
       return {
@@ -2113,7 +2113,7 @@ export class EngineeringAgent {
             `#### Calculated Stresses & Margins:\n` +
             `- **Torsional Shear Stress ($\\tau$):** **${analysisRes.torsionalShearMPa?.toFixed(1)} MPa** ($\\tau = 16T/\\pi d^3$)\n` +
             `- **Bending Normal Stress ($\\sigma_b$):** **${analysisRes.bendingStressMPa?.toFixed(1)} MPa** ($\\sigma_b = 32M/\\pi d^3$)\n` +
-            `- **Von Mises Equivalent Stress ($\\sigma_{\\text{vm}}$):** **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**\n` +
+            `- **Selected-Criterion Equivalent Stress (${currentParams.criterion}):** **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**\n` +
             `- **Yield Strength ($S_y$):** ${Sy} MPa\n` +
             `- **Factor of Safety ($n$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Target: ${currentParams.safetyFactor}x, Status: **${valRes.overallStatus}**)\n` +
             `- **Max Centerline Deflection:** **${analysisRes.maxDeflectionMm?.toFixed(3)} mm** (Allowable: ${(L / currentParams.deflectionLimitRatio).toFixed(3)} mm, L/${currentParams.deflectionLimitRatio})\\n\\n` +
@@ -2172,7 +2172,7 @@ export class EngineeringAgent {
             `#### Engineering Delta & Recalculation:\n` +
             `- **Diameter Change:** ⌀${prevD} mm → **⌀${newD} mm** (+${newD - prevD} mm)\n` +
             `- **Torsional Shear Stress ($\\tau$):** ${prevTau.toFixed(1)} MPa → **${newTau.toFixed(1)} MPa** (${tauDeltaPct}% reduction)\n` +
-            `- **Von Mises Equivalent Stress:** **${newAnalysis.equivalentStressMPa?.toFixed(1)} MPa**\n` +
+            `- **Selected-Criterion Equivalent Stress (${currentParams.criterion}):** **${newAnalysis.equivalentStressMPa?.toFixed(1)} MPa**\n` +
             `- **Factor of Safety ($n$):** **${newAnalysis.safetyFactor?.toFixed(2)}x** (Solver status: ${String(newAnalysis.solverStatus || 'not reported').toUpperCase()})\n` +
             `- **Centerline Deflection:** **${newAnalysis.maxDeflectionMm?.toFixed(3)} mm** (Stiffness increased)\n\n` +
             `*JSON CAD preview specification updated. No solid mesh was generated or validated.*`,
@@ -2337,7 +2337,7 @@ export class EngineeringAgent {
             `- **Torsional Shear Stress ($\\tau = 16T/\\pi d^3$):** **${analysisRes.torsionalShearMPa?.toFixed(1)} MPa**\n` +
             `- **Bending Normal Stress ($\\sigma_b = 32M/\\pi d^3$):** **${analysisRes.bendingStressMPa?.toFixed(1)} MPa** ($M = ${analysisRes.bendingMomentNm?.toFixed(1) ?? 'not reported'}\\text{ N·m}$)\n` +
             `- **Von Mises Equivalent Stress ($\\sigma_{\\text{vm}}$):** **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**\n` +
-            `- **Factor of Safety ($n = S_y / \\sigma_{\\text{vm}}$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Target: ${currentParams.safetyFactor}x, Solver status: **${String(analysisRes.solverStatus || 'not reported').toUpperCase()}**)\n` +
+            `- **Factor of Safety ($n = S_y / \\sigma_{\\text{eq,criterion}}$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Target: ${currentParams.safetyFactor}x, Solver status: **${String(analysisRes.solverStatus || 'not reported').toUpperCase()}**)\n` +
             `- **Centerline Deflection ($\\delta_{\\max}$):** **${analysisRes.maxDeflectionMm?.toFixed(3)} mm** (Allowable: ${(L / currentParams.deflectionLimitRatio).toFixed(3)} mm, L/${currentParams.deflectionLimitRatio})\\n\\n` +
             `*Values reflect current active CAD geometry in project \`${projId}\`.*`,
         },
