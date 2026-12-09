@@ -187,6 +187,18 @@ export class EngineeringAgent {
       };
     }
     const query = userPrompt.toLowerCase();
+    const mutationIntent = /\\b(create|change|update|set|increase|decrease|modify|delete|remove|archive|restore|regenerate|generate|approve|reject|assign|switch|replace)\\b/i.test(userPrompt);
+    if (this.context.userRole === 'viewer' && mutationIntent) {
+      return {
+        message: { role: 'assistant', content: 'This action is not permitted for the viewer role. Ask a project owner or engineer with the required permission to perform the change.' },
+        toolsUsed: [],
+        toolExecutionLogs: [],
+        operationState: 'Failed',
+        provider: 'offline',
+        providerStatus: 'Permission Denied',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
     const activeProj = this.getActiveProject();
     // Current parameters are facts already stored or explicitly supplied in context.
     // The workflow must ask for missing values rather than seed a sample design.
