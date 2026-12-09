@@ -5,6 +5,7 @@ import { processOfflineChat } from '../services/providers/offlineProvider.js';
 import { EngineeringAgent } from '../services/engineeringAgent.ts';
 import { getToolMetadata, toolMetadataRegistry, executeEngineeringTool } from '../tools/engineeringTools.js';
 import { ensureTestOwnerSession } from './testAuthHelper.ts';
+import { createProject } from '../services/projectService.js';
 
 describe('Prompt 05 Engineering AI Agent & Tool Execution Workflows', () => {
   before(() => {
@@ -180,9 +181,21 @@ describe('Prompt 05 Engineering AI Agent & Tool Execution Workflows', () => {
   // --------------------------------------------------------------------------
   describe('Scenario C: Geometry modification (Reversible action)', () => {
     it('should propose the change, classify as REVERSIBLE, and request user approval before applying', () => {
+      const owner = ensureTestOwnerSession();
+      const project = createProject({
+        name: 'Geometry Approval Test',
+        parameters: {
+          materialId: 'aisi-4140', diameter: 45, torque: 500, length: 320, force: 2500,
+          rpm: 1450, safetyFactor: 2, temperature: 20,
+          bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises',
+          deflectionLimitRatio: 1000,
+        },
+      });
       const result = processOfflineChat([
         { role: 'user', content: 'Increase the shaft diameter to 50 mm.' }
-      ], { diameter: 45, torque: 500, length: 320, force: 2500, rpm: 1450 });
+      ], { id: project.id, ...project.parameters }, {
+        provider: 'offline', projectId: project.id, userId: owner.user.id, userRole: 'owner',
+      });
 
       assert.strictEqual(result.operationState, 'Waiting for Approval');
       assert.ok(result.proposedChange, 'Proposed change object must be present');
@@ -204,9 +217,21 @@ describe('Prompt 05 Engineering AI Agent & Tool Execution Workflows', () => {
   // --------------------------------------------------------------------------
   describe('Scenario D: Material change (Reversible action)', () => {
     it('should retrieve catalog material properties, show property deltas, and request approval', () => {
+      const owner = ensureTestOwnerSession();
+      const project = createProject({
+        name: 'Material Approval Test',
+        parameters: {
+          materialId: 'aisi-4140', diameter: 45, torque: 500, length: 320, force: 2500,
+          rpm: 1450, safetyFactor: 2, temperature: 20,
+          bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises',
+          deflectionLimitRatio: 1000,
+        },
+      });
       const result = processOfflineChat([
         { role: 'user', content: 'Change material to 6061-T6 aluminum.' }
-      ], { materialId: 'aisi-4140', diameter: 45, torque: 500 });
+      ], { id: project.id, ...project.parameters }, {
+        provider: 'offline', projectId: project.id, userId: owner.user.id, userRole: 'owner',
+      });
 
       assert.strictEqual(result.operationState, 'Waiting for Approval');
       assert.ok(result.proposedChange, 'Proposed change object must be present');
@@ -227,9 +252,21 @@ describe('Prompt 05 Engineering AI Agent & Tool Execution Workflows', () => {
   // --------------------------------------------------------------------------
   describe('Scenario E: Engineering report generation', () => {
     it('should execute report generation tool using saved project data and distinguish assumptions from results', () => {
+      const owner = ensureTestOwnerSession();
+      const project = createProject({
+        name: 'Engineering Report Test',
+        parameters: {
+          materialId: 'aisi-4140', diameter: 45, torque: 500, length: 320, force: 2500,
+          rpm: 1450, safetyFactor: 2, temperature: 20,
+          bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises',
+          deflectionLimitRatio: 1000,
+        },
+      });
       const result = processOfflineChat([
         { role: 'user', content: 'Generate engineering report.' }
-      ]);
+      ], { id: project.id, ...project.parameters }, {
+        provider: 'offline', projectId: project.id, userId: owner.user.id, userRole: 'owner',
+      });
 
       assert.strictEqual(result.operationState, 'Completed');
       assert.ok(result.toolsUsed.includes('generate_engineering_report'));
