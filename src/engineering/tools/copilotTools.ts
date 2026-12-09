@@ -44,6 +44,7 @@ export interface RequiredDiameterToolInput {
 }
 
 export interface BendingStressToolInput {
+  loadCase?: ShaftBendingLoadCase;
   force?: number;
   forceUnit?: ForceUnit;
   length?: number;
@@ -63,6 +64,7 @@ export interface PowerToolInput {
 }
 
 export interface DeflectionToolInput {
+  loadModel?: ShaftBendingLoadCase;
   force: number;
   forceUnit?: ForceUnit;
   length: number;
@@ -139,6 +141,7 @@ export function calculateBendingStress(
   input: BendingStressToolInput
 ): EngineeringCalculationResult<BendingResultData> {
   return calculateShaftBending({
+    loadCase: input.loadCase,
     bendingMoment: input.bendingMoment !== undefined
       ? { value: input.bendingMoment, unit: input.bendingMomentUnit || 'N·m' }
       : undefined,
@@ -174,6 +177,7 @@ export function calculateDeflection(
   input: DeflectionToolInput
 ): EngineeringCalculationResult<DeflectionResultData> {
   return calculateShaftDeflection({
+    loadModel: input.loadModel,
     force: { value: input.force, unit: input.forceUnit || 'N' },
     length: { value: input.length, unit: input.lengthUnit || 'mm' },
     diameter: { value: input.diameter, unit: input.diameterUnit || 'mm' },
