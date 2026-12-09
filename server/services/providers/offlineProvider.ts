@@ -305,21 +305,29 @@ export function processOfflineChat(
 
   // Explicit parameters presence checks. Generic words such as "steel" do not identify a grade.
   const hasExplicitMaterial = !!activeMat;
+  const hasValidMaterialProperties = !!activeMat &&
+    Number.isFinite(activeMat.yieldStrength) && activeMat.yieldStrength > 0 &&
+    Number.isFinite(activeMat.tensileStrength) && activeMat.tensileStrength > 0 &&
+    Number.isFinite(activeMat.elasticModulus) && activeMat.elasticModulus > 0;
+  const hasExplicitTorque = typeof params.torque === 'number' && Number.isFinite(params.torque) && params.torque >= 0;
+  const hasExplicitRpm = typeof params.rpm === 'number' && Number.isFinite(params.rpm) && params.rpm > 0;
   const hasExplicitSpan = typeof params.length === 'number' && Number.isFinite(params.length) && params.length > 0;
   const hasExplicitForce = typeof params.force === 'number' && Number.isFinite(params.force) && params.force >= 0;
+  const hasExplicitAppliedLoad = (hasExplicitTorque && params.torque > 0) || (hasExplicitForce && params.force > 0);
   const hasExplicitFoS = typeof requestedFoS === 'number' && Number.isFinite(requestedFoS) && requestedFoS > 0;
   const hasExplicitTemperature = typeof params.temperature === 'number' && Number.isFinite(params.temperature) && params.temperature > -273.15;
   const hasExplicitLoadCase = params.bendingLoadCase === 'simply_supported_midspan_point';
   const hasExplicitCriterion = params.criterion === 'Von Mises' || params.criterion === 'Tresca';
   const hasExplicitDeflectionLimit = typeof params.deflectionLimitRatio === 'number' && Number.isFinite(params.deflectionLimitRatio) && params.deflectionLimitRatio > 0;
   const fullAnalysisMissing = [
-    ['catalog material', !!activeMat],
+    ['catalog material', hasExplicitMaterial],
+    ['valid material mechanical properties', !hasExplicitMaterial || hasValidMaterialProperties],
     ['positive shaft diameter', typeof params.diameter === 'number' && Number.isFinite(params.diameter) && params.diameter > 0],
     ['positive shaft span', typeof params.length === 'number' && Number.isFinite(params.length) && params.length > 0],
-    ['nonnegative transmitted torque', typeof params.torque === 'number' && Number.isFinite(params.torque) && params.torque >= 0],
+    ['nonnegative transmitted torque', hasExplicitTorque],
     ['nonnegative transverse force', typeof params.force === 'number' && Number.isFinite(params.force) && params.force >= 0],
-    ['at least one nonzero applied load', (typeof params.torque === 'number' && params.torque > 0) || (typeof params.force === 'number' && params.force > 0)],
-    ['positive rotational speed', typeof params.rpm === 'number' && Number.isFinite(params.rpm) && params.rpm > 0],
+    ['at least one nonzero applied load', hasExplicitAppliedLoad],
+    ['positive rotational speed', hasExplicitRpm],
     ['positive target factor of safety', hasExplicitFoS],
     ['operating temperature', hasExplicitTemperature],
     ['supported beam/load case', hasExplicitLoadCase],
@@ -334,9 +342,13 @@ export function processOfflineChat(
     !query.includes('verify') &&
     !query.includes('recalculate');
 
-  if (isBasicShaftRequest && (!hasExplicitMaterial || !hasExplicitSpan || !hasExplicitForce || !hasExplicitFoS || !hasExplicitTemperature || !hasExplicitLoadCase || !hasExplicitCriterion || !hasExplicitDeflectionLimit)) {
+  if (isBasicShaftRequest && (!hasExplicitMaterial || !hasValidMaterialProperties || !hasExplicitTorque || !hasExplicitRpm || !hasExplicitAppliedLoad || !hasExplicitSpan || !hasExplicitForce || !hasExplicitFoS || !hasExplicitTemperature || !hasExplicitLoadCase || !hasExplicitCriterion || !hasExplicitDeflectionLimit)) {
     const missing: string[] = [];
-    if (!hasExplicitMaterial) missing.push('Shaft Material (Allowable yield strength Sy not specified)');
+    if (!hasExplicitMaterial) missing.push('Shaft Material (select a catalog grade)');
+    else if (!hasValidMaterialProperties) missing.push('Valid catalog yield strength Sy, tensile strength Su, and elastic modulus E');
+    if (!hasExplicitTorque) missing.push('Transmitted torque (N·m)');
+    if (!hasExplicitRpm) missing.push('Rotational speed (RPM)');
+    if (!hasExplicitAppliedLoad) missing.push('At least one nonzero applied load (torque or transverse force)');
     if (!hasExplicitSpan) missing.push('Shaft Span Length (Distance between bearing supports in mm)');
     if (!hasExplicitForce) missing.push('Transverse Radial Load (Bending force from gears/pulleys in N)');
     if (!hasExplicitFoS) missing.push('Design Factor of Safety (Target safety margin)');
