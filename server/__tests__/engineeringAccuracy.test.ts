@@ -122,6 +122,18 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     assert.strictEqual(clamped.status, 'INPUT_OUT_OF_PREVIEW_RANGE');
   });
 
+  it('does not claim mesh generation or mesh validation from a tessellation specification', () => {
+    const result = JSON.parse(executeEngineeringTool('regenerate_model', JSON.stringify({
+      diameterMm: 45, lengthMm: 320,
+    })));
+    assert.strictEqual(result.success, true);
+    assert.strictEqual(result.status, 'PREVIEW_SPEC_GENERATED');
+    assert.strictEqual(result.meshStatus, 'NOT_GENERATED');
+    assert.strictEqual(result.meshValidationStatus, 'NOT_PERFORMED');
+    assert.strictEqual(result.persistenceStatus, 'NOT_SAVED_NO_PROJECT');
+    assert.ok(result.notEvaluatedChecks.includes('Mesh topology and watertightness'));
+  });
+
   it('does not allow caller-supplied results to bypass deterministic structural shaft validation', () => {
     const project = createProject({
       name: 'Caller Supplied Structural Result Must Block',
