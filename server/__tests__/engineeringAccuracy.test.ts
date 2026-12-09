@@ -182,11 +182,12 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
       criterion: 'Von Mises',
     }));
     const result = JSON.parse(raw);
-    assert.ok(Number.isFinite(result.requiredDiameterMm), result.error || 'Solver must return a finite required diameter');
+    assert.ok(Number.isFinite(result.combinedStressDiameterMm), result.error || 'Solver must return a finite combined-stress diameter');
     assert.ok(
-      Math.abs(result.requiredDiameterMm - expectedDiameterMm) <= 0.11,
-      `Server result ${result.requiredDiameterMm} mm differs from independent reference ${expectedDiameterMm.toFixed(4)} mm`
+      Math.abs(result.combinedStressDiameterMm - expectedDiameterMm) <= 1e-6,
+      `Server combined-stress result ${result.combinedStressDiameterMm} mm differs from independent reference ${expectedDiameterMm.toFixed(4)} mm`
     );
+    assert.ok(result.requiredDiameterMm >= result.combinedStressDiameterMm, 'Governing diameter must not be smaller than the combined-stress requirement');
   });
 
   it('resolves non-4140 project materials (Aluminum 6061-T6, Sy=276 MPa) dynamically in offline agent & provider', () => {
