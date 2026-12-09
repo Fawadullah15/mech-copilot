@@ -383,7 +383,8 @@ describe('Composite Shaft Analysis & Copilot Tools', () => {
       elasticModulusGPa: 205,
       targetSafetyFactor: 2.0,
       operatingTempC: 60,
-      criterion: 'Von Mises'
+      criterion: 'Von Mises',
+      deflectionLimitRatio: 1000
     });
 
     const vm50 = state50.combinedStress.result.equivalentStressMPa;
