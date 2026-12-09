@@ -601,3 +601,41 @@ Commits:
 - `f76af84f36791c280411c39466e160b737fbf952`, `ed9864e4ee32927d64a86f5417dc0fbec459e0ff`, `4532716c3c0682c03b32314ffd4d5553351a24a2` - declare load cases in verification tests and add strict-input/reference cases.
 
 **Next task:** Complete the end-to-end load-case contract across API schemas, copilot tools, frontend intake, bending and deflection calculations, then execute the CI test/build and fix every regression before proceeding to material provenance.
+
+
+### Phase 1, Part 2 continuation: Explicit beam model integration
+
+Additional changes after the initial solver hardening entry:
+- Added `bendingLoadCase` to project design inputs and passed it through the composite shaft solver and Copilot full-shaft tool wrapper.
+- Bending stress now refuses to calculate force/span inputs unless the supported simply-supported midspan point-load case is explicitly selected. A direct peak bending moment remains a separate input path.
+- Deflection now refuses to calculate unless the same supported beam model is explicit.
+- The project analysis path returns a needs-input failure message when a transverse force exists but no support/load arrangement has been selected; stress distribution is withheld in that state.
+- The engineering intake modal now asks the user to select the supported arrangement. It does not automatically run analysis immediately after applying changed inputs.
+- The calculations page marks bending, combined stress and deflection as invalid when the load case is absent.
+- Added tests for missing beam-model selection and explicit model propagation through the Copilot helper.
+
+Additional files changed:
+- `src/types/index.ts`
+- `src/data/analysisResults.ts`
+- `src/components/ProblemInputModal.tsx`
+- `src/pages/CalculationsPage.tsx`
+- `src/engineering/calculations/bending.ts`
+- `src/engineering/calculations/deflection.ts`
+- `src/engineering/tools/copilotTools.ts`
+
+Test evidence update:
+- A GitHub Actions run on commit `587556631d2b203322c598152aed53b46d302c38` completed with 200 passed and 1 failed. The failure was the Copilot bending helper test not passing its newly required load-case field.
+- The test and Copilot helper were corrected in commit `925245e835732a815c5c6511084f70916d0f80fb`.
+- The full test suite for that latest code was still running when this documentation update was prepared. No production build result is available yet. Do not mark Phase 1 complete.
+- Earlier test run `48217507672` also failed before the latest integration fixes. Its failure was superseded by the subsequent changes.
+
+Remaining blockers:
+- Server tool schemas and agent orchestration still contain silent defaults for material, force, RPM, factor of safety, elastic modulus and deflection ratio. The primary server tool paths must be audited and corrected before the copilot can be trusted to preserve missing-input requirements.
+- The server analysis service, save/report paths, and all agent-generated full-shaft calls must carry the explicit beam model and avoid invented loads.
+- Material property source/revision traceability is not yet attached to the calculation input snapshot.
+- Login/setup/session/logout/expiry behavior has not yet completed runtime regression testing.
+- Latest CI test and build status must be observed after the latest code and documentation commits.
+
+**Current task state:** Partial implementation only. The supported simply-supported midspan point-load model is the only accepted force/span model. Other support arrangements and load distributions are not implemented. The shaft workflow is not yet suitable for manufacturing release or design approval.
+
+**Next task:** Remove defaults and propagate explicit support/load/material/FoS/deflection inputs through `server/tools/engineeringTools.ts`, `server/services/analysisService.ts`, agent orchestration, and report generation. Then run and fix the complete engineering, server and frontend suites and the production build.
