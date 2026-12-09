@@ -586,8 +586,8 @@ describe('Strict shaft sizing intake and explicit load-case contract', () => {
         torqueNm: 500,
         bendingMomentNm: 960,
         yieldStrengthMPa: 655,
-      
-      criterion: 'Von Mises'
+        targetSafetyFactor: undefined as unknown as number,
+        criterion: 'Von Mises'
     }),
       /target factor of safety of at least 1.0/
     );
