@@ -66,15 +66,18 @@ export function runDesignVerification(
   const hasTorque = typeof params.torque === 'number' && Number.isFinite(params.torque) && params.torque >= 0;
   const hasSpeed = typeof params.rpm === 'number' && Number.isFinite(params.rpm) && params.rpm > 0;
   const hasForce = typeof params.force === 'number' && Number.isFinite(params.force) && params.force >= 0;
-  const hasFoS = typeof params.safetyFactor === 'number' && Number.isFinite(params.safetyFactor) && params.safetyFactor > 0;
+  const hasFoS = typeof params.safetyFactor === 'number' && Number.isFinite(params.safetyFactor) && params.safetyFactor >= 1;
+  const hasTemperature = typeof params.temperature === 'number' && Number.isFinite(params.temperature) && params.temperature > -273.15;
+  const hasCriterion = params.criterion === 'Von Mises' || params.criterion === 'Tresca';
+  const hasDeflectionLimit = typeof params.deflectionLimitRatio === 'number' && Number.isFinite(params.deflectionLimitRatio) && params.deflectionLimitRatio > 0;
   const hasLoadCase = params.bendingLoadCase === 'simply_supported_midspan_point';
   const hasAppliedLoad = (hasTorque && params.torque > 0) || (hasForce && params.force > 0);
 
   let inputStatus: 'Passed' | 'Warning' | 'Failed' | 'Not checked' = 'Not checked';
   let inputMsg = 'Input completeness has not been evaluated.';
-  if (!hasTorque || !hasSpeed || !hasForce || !hasFoS || !hasAppliedLoad || (params.force > 0 && !hasLoadCase)) {
+  if (!hasTorque || !hasSpeed || !hasForce || !hasFoS || !hasAppliedLoad || !hasLoadCase || !hasTemperature || !hasCriterion || !hasDeflectionLimit) {
     inputStatus = 'Failed';
-    inputMsg = 'Missing or invalid essential inputs: provide finite nonnegative torque and transverse force, at least one nonzero applied load, positive RPM, a positive target safety factor, and an explicit supported load case when transverse force is nonzero.';
+    inputMsg = 'Missing or invalid essential inputs: provide finite nonnegative torque and transverse force, at least one nonzero applied load, positive RPM, a target safety factor of at least 1.0, a valid operating temperature, an explicit yield criterion, a positive deflection limit ratio, and the supported load case.';
   } else {
     inputStatus = 'Passed';
     inputMsg = 'Required kinematic and boundary parameters are present and within basic numeric bounds.';
