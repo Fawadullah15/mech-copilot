@@ -176,12 +176,15 @@ export class EngineeringAgent {
     if (invalidProperties.length > 0) {
       throw new Error(`ENGINEERING_INPUT_REQUIRED: The selected catalog material has missing or invalid ${invalidProperties.join(', ')} data. No material values have been substituted.`);
     }
+    const operatingTempC = params.temperature;
     if (
+      typeof operatingTempC === 'number' &&
+      Number.isFinite(operatingTempC) &&
       typeof mat.maxOperatingTempC === 'number' &&
       Number.isFinite(mat.maxOperatingTempC) &&
-      params.temperature > mat.maxOperatingTempC
+      operatingTempC > mat.maxOperatingTempC
     ) {
-      throw new Error(`ENGINEERING_INPUT_REQUIRED: Operating temperature (${params.temperature}°C) exceeds the selected material catalog limit (${mat.maxOperatingTempC}°C).`);
+      throw new Error(`ENGINEERING_INPUT_REQUIRED: Operating temperature (${operatingTempC}°C) exceeds the selected material catalog limit (${mat.maxOperatingTempC}°C).`);
     }
     return mat;
   }
