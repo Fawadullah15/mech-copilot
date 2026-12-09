@@ -1080,7 +1080,7 @@ export class EngineeringAgent {
             `#### Revision & Document Traceability Lifecycle:\n` +
             `- **Previous Documents Invalidated:** Stale drawing and PDF report records marked as \`OUTDATED\` in SQLite.\n` +
             `- **Parametric CAD Geometry:** Regenerated for ⌀${newD} mm with updated journal transitions.\n` +
-            `- **Recalculated Stresses:** Von Mises stress = **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**, FoS = **${analysisRes.safetyFactor?.toFixed(2)}x** (Status: **PASS**).\n` +
+            `- **Recalculated Stresses:** Von Mises stress = **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**, FoS = **${analysisRes.safetyFactor?.toFixed(2)}x** (Solver status: **${String(analysisRes.overallStatus || 'not reported').toUpperCase()}**).\n` +
             `- **Associative 2D Drawing:** Regenerated on ISO 5457 A3 sheet with ${dwgRes.totalDimensions || 12} updated dimensions.\n` +
             `- **Certified PDF Report:** Re-compiled with 10 sections and downloaded at \`${repRes.pdfDownloadUrl}\`.\n` +
             `- **Milestone Checkpoint:** Saved as \`${saveRes.version?.id || 'REV-2.0'}\` with immutable parameter diff.`,
@@ -1281,8 +1281,8 @@ export class EngineeringAgent {
             `#### Report Structure & Contents:\n` +
             `1. **Cover Page:** Formal ISO 5457 title block, part identification, and revision metadata.\n` +
             `2. **Executive Summary:** Design objective, operating conditions, material summary, and outcome.\n` +
-            `3. **Design Requirements:** Torque, speed, applied radial loads, and safety factor ($n = 2.0\\text{x}$).\n` +
-            `4. **Material Specification:** Certified AISI 4140 mechanical properties ($S_y = 655\\text{ MPa}$, $E = 205\\text{ GPa}$).\n` +
+            `3. **Design Requirements:** Torque, speed, applied radial loads, and the target safety factor recorded in the project inputs (replace default claim)\\text{x}$).\n` +
+            `4. **Material Specification:** the selected catalog material and its recorded mechanical properties ($S_y = 655\\text{ MPa}$, $E = 205\\text{ GPa}$).\n` +
             `5. **Parametric Geometry:** Full stepped shaft envelope, shoulder transitions, and keyway dimensions.\n` +
             `6. **Engineering Calculations:** Formulas and substitutions for torsional shear, bending, von Mises stress, and deflection.\n` +
             `7. **Design Verification:** 11-point standards compliance matrix (Status: **${repRes.overallStatus}**).\n` +
@@ -1924,8 +1924,8 @@ export class EngineeringAgent {
             `- **Bending Normal Stress ($\\sigma_b$):** **${analysisRes.bendingStressMPa?.toFixed(1)} MPa** ($\\sigma_b = 32M/\\pi d^3$)\n` +
             `- **Von Mises Equivalent Stress ($\\sigma_{\\text{vm}}$):** **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**\n` +
             `- **Yield Strength ($S_y$):** ${Sy} MPa\n` +
-            `- **Factor of Safety ($n$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Target: 2.0x, Status: **${valRes.overallStatus}**)\n` +
-            `- **Max Centerline Deflection:** **${analysisRes.maxDeflectionMm?.toFixed(3)} mm** (Allowable: ${(L / 1000).toFixed(3)} mm)\n\n` +
+            `- **Factor of Safety ($n$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Target: ${currentParams.safetyFactor}x, Status: **${valRes.overallStatus}**)\n` +
+            `- **Max Centerline Deflection:** **${analysisRes.maxDeflectionMm?.toFixed(3)} mm** (Allowable: ${(L / currentParams.deflectionLimitRatio).toFixed(3)} mm (L/${currentParams.deflectionLimitRatio}))\n\n` +
             `> **Design Assessment:** ${valRes.remediationAdvice}`,
         },
         toolsUsed,
@@ -1982,7 +1982,7 @@ export class EngineeringAgent {
             `- **Diameter Change:** ⌀${prevD} mm → **⌀${newD} mm** (+${newD - prevD} mm)\n` +
             `- **Torsional Shear Stress ($\\tau$):** ${prevTau.toFixed(1)} MPa → **${newTau.toFixed(1)} MPa** (${tauDeltaPct}% reduction)\n` +
             `- **Von Mises Equivalent Stress:** **${newAnalysis.equivalentStressMPa?.toFixed(1)} MPa**\n` +
-            `- **Factor of Safety ($n$):** **${newAnalysis.safetyFactor?.toFixed(2)}x** (Compliant: PASS)\n` +
+            `- **Factor of Safety ($n$):** **${newAnalysis.safetyFactor?.toFixed(2)}x** (Solver status: ${String(newAnalysis.overallStatus || 'not reported').toUpperCase()})\n` +
             `- **Centerline Deflection:** **${newAnalysis.maxDeflectionMm?.toFixed(3)} mm** (Stiffness increased)\n\n` +
             `*CAD model regenerated and database project record updated.*`,
         },
@@ -2034,9 +2034,9 @@ export class EngineeringAgent {
             `Resolved reference to active shaft project \`${projId}\`. Updated bearing span length from **${prevL} mm** to **${newL} mm**.\n\n` +
             `#### Engineering Impact:\n` +
             `- **Span Length ($L$):** ${prevL} mm → **${newL} mm** (${newL > prevL ? '+' : ''}${newL - prevL} mm)\n` +
-            `- **Bending Moment ($M = FL/4$):** Recalculated to **${((F * newL) / 4000).toFixed(1)} N·m**\n` +
+            `- **Bending Moment ($M = FL/4$):** Recalculated to **${analysisRes.bendingMomentNm?.toFixed(1) ?? 'not reported'} N·m**\n` +
             `- **Bending Normal Stress ($\\sigma_b$):** **${analysisRes.bendingStressMPa?.toFixed(1)} MPa**\n` +
-            `- **Max Centerline Deflection ($\\delta_{\\max}$):** **${analysisRes.maxDeflectionMm?.toFixed(3)} mm** (Limit: ${(newL / 1000).toFixed(3)} mm)\n` +
+            `- **Max Centerline Deflection ($\\delta_{\\max}$):** **${analysisRes.maxDeflectionMm?.toFixed(3)} mm** (Limit: ${(newL / currentParams.deflectionLimitRatio).toFixed(3)} mm, L/${currentParams.deflectionLimitRatio})\n` +
             `- **Factor of Safety ($n$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Status: **PASS**)\n\n` +
             `*Parametric CAD model regenerated and SQLite record updated.*`,
         },
@@ -2121,9 +2121,9 @@ export class EngineeringAgent {
             `Deterministic solid mechanics analysis for **⌀${d} mm × ${L} mm** shaft under **${T} N·m** torque and **${F} N** radial force:\n\n` +
             `- **Transmitted Mechanical Power:** **${((T * 2 * Math.PI * rpm) / 60000).toFixed(2)} kW** (${rpm} RPM)\n` +
             `- **Torsional Shear Stress ($\\tau = 16T/\\pi d^3$):** **${analysisRes.torsionalShearMPa?.toFixed(1)} MPa**\n` +
-            `- **Bending Normal Stress ($\\sigma_b = 32M/\\pi d^3$):** **${analysisRes.bendingStressMPa?.toFixed(1)} MPa** ($M = ${(F * L / 4000).toFixed(1)}\\text{ N·m}$)\n` +
+            `- **Bending Normal Stress ($\\sigma_b = 32M/\\pi d^3$):** **${analysisRes.bendingStressMPa?.toFixed(1)} MPa** ($M = ${analysisRes.bendingMomentNm?.toFixed(1) ?? 'not reported'}\\text{ N·m}$)\n` +
             `- **Von Mises Equivalent Stress ($\\sigma_{\\text{vm}}$):** **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**\n` +
-            `- **Factor of Safety ($n = S_y / \\sigma_{\\text{vm}}$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Target: 2.0x, Status: **PASS**)\n` +
+            `- **Factor of Safety ($n = S_y / \\sigma_{\\text{vm}}$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Target: ${currentParams.safetyFactor}x, Solver status: **${String(analysisRes.overallStatus || 'not reported').toUpperCase()}**)\n` +
             `- **Centerline Deflection ($\\delta_{\\max}$):** **${analysisRes.maxDeflectionMm?.toFixed(3)} mm** (Allowable: ${(L / 1000).toFixed(3)} mm)\n\n` +
             `*Values reflect current active CAD geometry in project \`${projId}\`.*`,
         },
