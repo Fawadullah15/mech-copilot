@@ -171,11 +171,11 @@ export class ReportService {
       date: dateStr,
       preparedBy: 'Mechanical Copilot Autonomous Engineering Agent',
       executiveSummary: {
-        objective: `Design and verify high-integrity transmission shaft delivering ${designParams.torque} N*m at ${designParams.rpm} RPM under transverse load.`,
+        objective: `Evaluate static shaft stress and deflection for the recorded envelope and operating inputs. This report is not a complete component design or manufacturing approval.`,
         operatingConditions: `Continuous operation at ${designParams.rpm} RPM with ${designParams.torque} N*m torque and ${designParams.force} N transverse radial load.`,
         materialSummary: `${mat.name} (${(mat as any).standard || mat.designation || 'Catalog standard not recorded'}) with Sy = ${mat.yieldStrength} MPa, Su = ${mat.tensileStrength} MPa`,
         mainDimensions: `Recorded envelope: length = ${designParams.length} mm, main diameter = ${designParams.diameter} mm. Journal, shoulder, keyway and gear dimensions are not specified in the approved project inputs.`,
-        outcome: `Von Mises stress of ${analysis.combinedStress.result.equivalentStressMPa.toFixed(1)} MPa yields FoS of ${analysis.safetyFactor.result.factorOfSafety.toFixed(2)}x (Target: ${designParams.safetyFactor.toFixed(1)}x). Status: ${analysis.overallStatus.toUpperCase()}.`,
+        outcome: `${designParams.criterion} equivalent stress of ${analysis.combinedStress.result.equivalentStressMPa.toFixed(1)} MPa gives a calculated FoS of ${analysis.safetyFactor.result.factorOfSafety.toFixed(2)}x against the stated target of ${designParams.safetyFactor.toFixed(1)}x. Solver status: ${analysis.overallStatus.toUpperCase()}.`,
         warnings: [
           ...(analysis.overallStatus === 'fail' ? ['Static stress or deflection checks did not meet the stated design criteria.'] : []),
           'Fatigue life was not evaluated by this static shaft analysis.',
