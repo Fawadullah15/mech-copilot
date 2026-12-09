@@ -243,6 +243,7 @@ export function calculateFullShaftAnalysis(
   const bending = calculateShaftBending({
     force: { value: inputs.radialForceN, unit: 'N' },
     length: { value: inputs.lengthMm, unit: 'mm' },
+    loadCase: inputs.bendingLoadCase,
     diameter: { value: inputs.diameterMm, unit: 'mm' },
     allowableYieldStrength: { value: inputs.yieldStrengthMPa, unit: 'MPa' }
   });
@@ -262,6 +263,7 @@ export function calculateFullShaftAnalysis(
     length: { value: inputs.lengthMm, unit: 'mm' },
     diameter: { value: inputs.diameterMm, unit: 'mm' },
     elasticModulus: { value: inputs.elasticModulusGPa, unit: 'GPa' },
+    loadModel: inputs.bendingLoadCase,
     deflectionLimitRatio: inputs.deflectionLimitRatio
   });
 
