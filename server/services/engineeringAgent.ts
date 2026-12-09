@@ -1656,11 +1656,17 @@ export class EngineeringAgent {
         deflectionLimitRatio,
       });
 
-      // 7. Validate results
-      callTool('validate_design_results', {
+      if (analysisRes.success !== true || typeof analysisRes.analysisRunId !== 'string') {
+        throw new Error('The new shaft analysis was not saved as a deterministic run. The workflow cannot claim validation or release.');
+      }
+      // 7. Validate the immutable saved solver run
+      const validationResult = callTool('validate_design_results', {
         projectId: createdProjId,
         analysisRunId: analysisRes.analysisRunId,
       });
+      if (validationResult.success !== true || validationResult.staticChecksStatus !== 'PASS') {
+        throw new Error(validationResult.message || 'The saved shaft run did not pass the required static checks. No drawing or report release will be generated.');
+      }
 
       // 8. Generate Orthographic Drawing
       const dwgRes = callTool('generate_orthographic_drawing', {
@@ -1885,11 +1891,17 @@ export class EngineeringAgent {
         tensileStrengthMPa: mat4140.tensileStrength,
       });
 
-      // 4. Validate results
-      callTool('validate_design_results', {
+      if (analysis4140.success !== true || typeof analysis4140.analysisRunId !== 'string') {
+        throw new Error('The material comparison analysis was not saved. No comparison validation is claimed.');
+      }
+      // 4. Validate the immutable saved solver run
+      const materialValidation = callTool('validate_design_results', {
         projectId: projId,
         analysisRunId: analysis4140.analysisRunId,
       });
+      if (materialValidation.success !== true) {
+        throw new Error(materialValidation.message || 'The material comparison analysis could not be validated.');
+      }
 
       // 5. Save revision
       callTool('save_project', {
@@ -2082,9 +2094,16 @@ export class EngineeringAgent {
         elasticModulusGPa: activeMat.elasticModulus,
       });
 
+      if (analysisRes.success !== true || typeof analysisRes.analysisRunId !== 'string') {
+        throw new Error('The shaft analysis was not persisted as a deterministic run. No final validation is available.');
+      }
       const valRes = callTool('validate_design_results', {
+        projectId: projId,
         analysisRunId: analysisRes.analysisRunId,
       });
+      if (valRes.success !== true) {
+        throw new Error(valRes.message || 'The saved shaft analysis could not be validated.');
+      }
 
       return {
         message: {
