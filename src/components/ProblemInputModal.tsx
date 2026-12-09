@@ -153,7 +153,7 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
             </label>
             <select
               value={bendingLoadCase}
-              onChange={(e) => { setBendingLoadCase(e.target.value); setInputError(null); }}
+              onChange={(e) => { setBendingLoadCase(e.target.value as 'simply_supported_midspan_point' | ''); setInputError(null); }}
               className="w-full px-3 py-2 rounded-lg text-xs bg-[#F8FAFC] dark:bg-[#162236] border border-[#CBD5E1] dark:border-[#334155] text-[#172033] dark:text-white"
             >
               <option value="">Select the actual arrangement</option>
