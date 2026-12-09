@@ -40,11 +40,11 @@ export interface EngineeringReportData {
   geometry: {
     totalLengthMm: number;
     mainDiameterMm: number;
-    journalDiameterMm: number;
-    journalLengthMm: number;
-    shoulderRadiusMm: number;
+    journalDiameterMm: number | null;
+    journalLengthMm: number | null;
+    shoulderRadiusMm: number | null;
     keywayDimensions?: string;
-    sectionCount: number;
+    sectionCount: number | null;
   };
   calculations: {
     powerKW: number;
@@ -58,7 +58,7 @@ export interface EngineeringReportData {
     failureCriterion: string;
   };
   verification: {
-    overallStatus: 'Passed' | 'Warning' | 'Failed';
+    overallStatus: 'Passed' | 'Warning' | 'Failed' | 'Not checked';
     passedCount: number;
     warningCount: number;
     failedCount: number;
@@ -274,10 +274,10 @@ class PDFWriter {
 
     lines.push(`BT /F1 9.5 Tf 50 465 Td (Total Shaft Length (L):) Tj /F2 9.5 Tf 260 465 Td (${report.geometry.totalLengthMm.toFixed(1)} mm) Tj ET`);
     lines.push(`BT /F1 9.5 Tf 50 448 Td (Main Mid-Span Diameter (d):) Tj /F2 9.5 Tf 260 448 Td (${report.geometry.mainDiameterMm.toFixed(1)} mm) Tj ET`);
-    lines.push(`BT /F1 9.5 Tf 50 431 Td (Bearing Journal Diameter (dj):) Tj /F2 9.5 Tf 260 431 Td (${report.geometry.journalDiameterMm.toFixed(1)} mm) Tj ET`);
-    lines.push(`BT /F1 9.5 Tf 50 414 Td (Bearing Journal Length (Lj):) Tj /F2 9.5 Tf 260 414 Td (${report.geometry.journalLengthMm.toFixed(1)} mm) Tj ET`);
-    lines.push(`BT /F1 9.5 Tf 50 397 Td (Transition Shoulder Radius (r):) Tj /F2 9.5 Tf 260 397 Td (${(report.geometry.shoulderRadiusMm || 2.0).toFixed(2)} mm) Tj ET`);
-    lines.push(`BT /F1 9.5 Tf 50 380 Td (Keyway Specification:) Tj /F2 9.5 Tf 260 380 Td (${this.escape(report.geometry.keywayDimensions || 'DIN 6885-1 Form A Parallel Keyway')}) Tj ET`);
+    lines.push(`BT /F1 9.5 Tf 50 431 Td (Bearing Journal Diameter (dj):) Tj /F2 9.5 Tf 260 431 Td (${report.geometry.journalDiameterMm === null ? 'Not specified' : `${report.geometry.journalDiameterMm.toFixed(1)} mm`}) Tj ET`);
+    lines.push(`BT /F1 9.5 Tf 50 414 Td (Bearing Journal Length (Lj):) Tj /F2 9.5 Tf 260 414 Td (${report.geometry.journalLengthMm === null ? 'Not specified' : `${report.geometry.journalLengthMm.toFixed(1)} mm`}) Tj ET`);
+    lines.push(`BT /F1 9.5 Tf 50 397 Td (Transition Shoulder Radius (r):) Tj /F2 9.5 Tf 260 397 Td (${report.geometry.shoulderRadiusMm === null ? 'Not specified' : `${report.geometry.shoulderRadiusMm.toFixed(2)} mm`}) Tj ET`);
+    lines.push(`BT /F1 9.5 Tf 50 380 Td (Keyway Specification:) Tj /F2 9.5 Tf 260 380 Td (${this.escape(report.geometry.keywayDimensions || 'Not specified in project inputs')}) Tj ET`);
 
     this.addFooter(lines, 2, 5, report);
     return lines.join('\n');
@@ -349,13 +349,13 @@ class PDFWriter {
     lines.push(`0.14 0.38 0.92 RG 1 w 40 ${y - 22} 515.28 0 re S`);
 
     y -= 45;
-    lines.push(`BT /F1 9.5 Tf 50 ${y} Td (Drawing Sheet Standard:) Tj /F2 9.5 Tf 240 ${y} Td (${this.escape(report.drawing.sheetSize)} Landscape \\(ISO 5457\\)) Tj ET`);
+    lines.push(`BT /F1 9.5 Tf 50 ${y} Td (Drawing Layout Status:) Tj /F2 9.5 Tf 240 ${y} Td (${this.escape(report.drawing.sheetSize)}) Tj ET`);
     y -= 18;
     lines.push(`BT /F1 9.5 Tf 50 ${y} Td (Projection Method:) Tj /F2 9.5 Tf 240 ${y} Td (${this.escape(report.drawing.projection)}) Tj ET`);
     y -= 18;
     lines.push(`BT /F1 9.5 Tf 50 ${y} Td (Drawing Views Rendered:) Tj /F2 9.5 Tf 240 ${y} Td (${this.escape(report.drawing.views.join(', '))}) Tj ET`);
     y -= 18;
-    lines.push(`BT /F1 9.5 Tf 50 ${y} Td (Parametric Associative Dimensions:) Tj /F2 9.5 Tf 240 ${y} Td (${report.drawing.dimensionCount} Verified Dimensions) Tj ET`);
+    lines.push(`BT /F1 9.5 Tf 50 ${y} Td (Generated Preview Dimensions:) Tj /F2 9.5 Tf 240 ${y} Td (${report.drawing.dimensionCount} preview dimensions, not verified for manufacture) Tj ET`);
 
     this.addFooter(lines, 4, 5, report);
     return lines.join('\n');
