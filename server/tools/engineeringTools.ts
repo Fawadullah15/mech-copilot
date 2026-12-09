@@ -215,7 +215,7 @@ export const calculateTorsionalStressSchema = z.object({
 });
 
 export const calculateBendingStressSchema = z.object({
-  radialForceN: z.number().nonnegative().describe('Transverse radial load in N'),
+  radialForceN: z.number().positive().describe('Positive transverse radial load in N'),
   lengthMm: z.number().positive().describe('Bearing support span in mm; currently also used as modeled shaft length'),
   diameterMm: z.number().positive().describe('Shaft diameter in mm'),
   loadCase: z.enum(['simply_supported_midspan_point']).describe('Required explicit beam model: simply supported span with one point load at midspan'),
@@ -251,7 +251,7 @@ export const calculateRequiredDiameterSchema = z.object({
 });
 
 export const calculateDeflectionSchema = z.object({
-  radialForceN: z.number().nonnegative().describe('Transverse radial load in N'),
+  radialForceN: z.number().positive().describe('Positive transverse radial load in N'),
   lengthMm: z.number().positive().describe('Shaft span length in mm'),
   diameterMm: z.number().positive().describe('Shaft diameter in mm'),
   elasticModulusGPa: z.number().positive().describe('Verified material elastic modulus in GPa'),
@@ -268,6 +268,7 @@ export const validateDesignSchema = z.object({
   rpm: z.number().positive().optional().describe('RPM'),
   materialId: z.string().optional().describe('Material identifier'),
   safetyFactor: z.number().positive().optional().describe('Target safety factor'),
+  temperature: z.number().gt(-273.15).optional().describe('Operating temperature in °C'),
   bendingLoadCase: z.enum(['simply_supported_midspan_point']).optional().describe('Explicit support and transverse load model'),
   criterion: z.enum(['Von Mises', 'Tresca']).optional().describe('Yield criterion'),
   deflectionLimitRatio: z.number().positive().optional().describe('Explicit deflection limit ratio'),
@@ -600,10 +601,10 @@ export const runCompleteShaftAnalysisSchema = z.object({
 
 export const validateDesignResultsSchema = z.object({
   projectId: z.string().optional().describe('Target project identifier'),
-  equivalentStressMPa: z.number().optional().describe('Von Mises or Tresca equivalent stress in MPa'),
-  yieldStrengthMPa: z.number().optional().describe('Material yield strength in MPa'),
-  maxDeflectionMm: z.number().optional().describe('Maximum shaft deflection in mm'),
-  lengthMm: z.number().optional().describe('Shaft span length in mm'),
+  equivalentStressMPa: z.number().positive().optional().describe('Positive Von Mises or Tresca equivalent stress in MPa'),
+  yieldStrengthMPa: z.number().positive().optional().describe('Positive material yield strength in MPa'),
+  maxDeflectionMm: z.number().nonnegative().optional().describe('Maximum shaft deflection in mm'),
+  lengthMm: z.number().positive().optional().describe('Shaft span length in mm'),
   safetyFactor: z.number().positive().optional().describe('Achieved factor of safety'),
   targetSafetyFactor: z.number().positive().optional().describe('Explicit required factor of safety'),
   deflectionLimitRatio: z.number().positive().optional().describe('Explicit allowable deflection ratio L/R'),
@@ -2982,7 +2983,16 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           : null;
         const yieldStrength = parsed.yieldStrengthMPa ?? projMat?.yieldStrength;
         const elasticModulusGPa = parsed.elasticModulusGPa ?? projMat?.elasticModulus;
+        const usingProjectMaterial = parsed.yieldStrengthMPa === undefined;
+        const materialIsTraceable = !!projMat && projMat.verificationStatus === 'verified' &&
+          !!(projMat.sourceCitation?.trim() || projMat.source?.sourceName?.trim());
 
+        if (usingProjectMaterial && !materialIsTraceable) {
+          return JSON.stringify({
+            success: false,
+            error: 'The selected project material must be verified and have a traceable source citation before its properties can be used for shaft sizing.',
+          }, null, 2);
+        }
         if (typeof yieldStrength !== 'number' || !Number.isFinite(yieldStrength) || yieldStrength <= 0) {
           return JSON.stringify({
             success: false,
@@ -3017,7 +3027,18 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           safetyFactor: targetFoS,
           criterion: parsed.criterion,
           sizingMethod: `Bounded Bisection Sizing under Combined Loading (${parsed.criterion})`,
-          overallStatus: 'PASS',
+          calculationStatus: 'CALCULATED',
+          overallStatus: 'REVIEW_REQUIRED',
+          materialPropertyBasis: usingProjectMaterial ? 'verified project material record' : 'caller-supplied yield strength; provenance not independently verified',
+          notEvaluatedChecks: [
+            ...sizingResult.notEvaluatedChecks,
+            'Fatigue life and cumulative damage.',
+            'Stress concentrations at shoulders, keyways, grooves and fillets.',
+            'Critical speed, resonance and rotor dynamic response.',
+            'Bearing reactions, gear mesh forces, shaft self-weight and transient load combinations.',
+            'Manufacturing tolerances, surface finish, heat treatment and inspection acceptance.',
+          ],
+          assumptions: sizingResult.assumptions,
           action: {
             type: 'proposed_dimension_change',
             parameter: 'diameter',
@@ -3223,14 +3244,11 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'validate_design') {
       const parsed = validateDesignSchema.parse(args);
-      let targetProj = parsed.projectId ? getProjectById(parsed.projectId) : null;
-      if (!targetProj) {
-        const all = listScopedProjects();
-        if (all.length > 0) targetProj = all[all.length - 1];
-      }
+      const targetProjectId = parsed.projectId || context?.projectId;
+      const targetProj = targetProjectId ? getProjectById(targetProjectId) : null;
 
       if (!targetProj) {
-        return JSON.stringify({ success: false, tool: name, error: 'Select a project or provide a complete shaft design input set before validation.' }, null, 2);
+        return JSON.stringify({ success: false, tool: name, error: 'An explicit projectId or active project context is required. The most recent project is never selected implicitly.' }, null, 2);
       }
 
       const saved = targetProj.parameters || {};
@@ -3242,7 +3260,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         rpm: parsed.rpm ?? saved.rpm,
         safetyFactor: parsed.safetyFactor ?? saved.safetyFactor,
         materialId: parsed.materialId ?? saved.materialId,
-        temperature: saved.temperature,
+        temperature: parsed.temperature ?? saved.temperature,
         bendingLoadCase: parsed.bendingLoadCase ?? saved.bendingLoadCase,
         criterion: parsed.criterion ?? saved.criterion,
         deflectionLimitRatio: parsed.deflectionLimitRatio ?? saved.deflectionLimitRatio,
@@ -3267,13 +3285,21 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       if (params.criterion !== 'Von Mises' && params.criterion !== 'Tresca') missing.push('explicit yield criterion');
 
       const mat = typeof params.materialId === 'string'
-        ? materials.find((m) => m.id === params.materialId)
-        : undefined;
-      if (!mat) missing.push('a selected material present in the engineering catalog');
-      if (mat && (!Number.isFinite(mat.yieldStrength) || mat.yieldStrength <= 0 ||
-          !Number.isFinite(mat.tensileStrength) || mat.tensileStrength <= 0 ||
-          !Number.isFinite(mat.elasticModulus) || mat.elasticModulus <= 0)) {
-        missing.push('valid yield strength, tensile strength and elastic modulus for the selected material');
+        ? resolveEngineeringMaterial(params.materialId)
+        : null;
+      if (!mat) {
+        missing.push('a selected material present in the engineering materials catalog');
+      } else {
+        if (mat.verificationStatus !== 'verified') missing.push('material record marked verified');
+        if (!(mat.sourceCitation?.trim() || mat.source?.sourceName?.trim())) missing.push('traceable material property source citation');
+        if (!Number.isFinite(mat.yieldStrength) || mat.yieldStrength <= 0 ||
+            !Number.isFinite(mat.tensileStrength) || mat.tensileStrength <= 0 ||
+            !Number.isFinite(mat.elasticModulus) || mat.elasticModulus <= 0) {
+          missing.push('valid yield strength, tensile strength and elastic modulus for the selected material');
+        }
+        if (typeof mat.maxOperatingTempC === 'number' && Number.isFinite(params.temperature) && params.temperature > mat.maxOperatingTempC) {
+          missing.push(`operating temperature at or below the material catalog limit (${mat.maxOperatingTempC}°C)`);
+        }
       }
       if (missing.length > 0) {
         return JSON.stringify({ success: false, tool: name, error: `Design verification blocked. Missing or invalid: ${missing.join('; ')}. No default engineering values were applied.` }, null, 2);
@@ -3303,7 +3329,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         torqueCapacity: analysisRes.torsion.result.polarSectionModulusMm3,
         shearStress: analysisRes.torsion.result.shearStressMPa,
         bendingStress: analysisRes.bending.result.bendingStressMPa,
-        status: analysisRes.overallStatus === 'pass' ? 'pass' : 'fail',
+        status: analysisRes.overallStatus,
         statusMessage: analysisRes.overallStatus,
       });
 
@@ -5407,7 +5433,19 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const validSigma = sigmaEquiv as number;
       const validMaxDefl = maxDeflection as number;
       const validL = L as number;
-      const achievedFoS = parsed.safetyFactor ?? (validSigma > 0 ? validSy / validSigma : Infinity);
+      const calculatedFoS = validSy / validSigma;
+      if (parsed.safetyFactor !== undefined &&
+          Math.abs(parsed.safetyFactor - calculatedFoS) > Math.max(0.02, calculatedFoS * 0.01)) {
+        return JSON.stringify({
+          success: false,
+          tool: name,
+          permission: meta.permission,
+          overallStatus: 'UNAVAILABLE',
+          missingInputs: ['factorOfSafety consistent with yieldStrengthMPa / equivalentStressMPa'],
+          message: 'The supplied factor of safety conflicts with the value independently derived from the supplied material strength and equivalent stress.',
+        }, null, 2);
+      }
+      const achievedFoS = calculatedFoS;
       const allowableDeflection = validL / (deflectionLimitRatio as number);
 
       const stressPass = validSigma <= validSy / targetFoS;
