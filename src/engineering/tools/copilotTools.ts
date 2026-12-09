@@ -10,7 +10,8 @@ import {
   DeflectionResultData,
   PowerResultData,
   SafetyFactorResultData,
-  CompositeShaftAnalysisResult
+  CompositeShaftAnalysisResult,
+  ShaftBendingLoadCase
 } from '../types/engineering';
 import {
   calculateShaftTorsion,
@@ -82,6 +83,7 @@ export interface FactorOfSafetyToolInput {
 export interface FullShaftAnalysisToolInput {
   torqueNm: number;
   radialForceN: number;
+  bendingLoadCase?: ShaftBendingLoadCase;
   diameterMm: number;
   lengthMm: number;
   rpm: number;
@@ -202,6 +204,7 @@ export function runFullShaftAnalysis(
   return calculateFullShaftAnalysis({
     torqueNm: input.torqueNm,
     radialForceN: input.radialForceN,
+    bendingLoadCase: input.bendingLoadCase,
     diameterMm: input.diameterMm,
     lengthMm: input.lengthMm,
     rpm: input.rpm,
