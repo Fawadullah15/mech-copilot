@@ -173,7 +173,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
       strengthMPa: 655,
       appliedStressMPa: 131,
       targetSafetyFactor: Number.NaN
-    }), /explicit finite positive target factor/i);
+    }), /explicit finite target factor of safety of at least 1.0/i);
   });
 
   test('Benchmark G: Deterministic explanation generator dynamically reflects active parameters', () => {
@@ -589,7 +589,7 @@ describe('Strict shaft sizing intake and explicit load-case contract', () => {
       
       criterion: 'Von Mises'
     }),
-      /positive target factor of safety/
+      /target factor of safety of at least 1.0/
     );
     assert.throws(
       () => solveMinimumShaftDiameterCombined({
