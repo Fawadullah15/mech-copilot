@@ -187,17 +187,10 @@ export function createProject(project: any, database: DatabaseSync = getDb()) {
   const currentVersion = project.currentVersion || 'v1.0';
   const lastModified = project.lastModified || now;
   const created = project.created || now;
-  const params = project.parameters || {
-    materialId: 'aisi-4140',
-    diameter: 45,
-    length: 320,
-    torque: 500,
-    force: 2500,
-    rpm: 1450,
-    safetyFactor: 2.0,
-    temperature: 20,
-    criterion: 'Von Mises',
-  };
+  // New projects may be incomplete drafts. Never seed a sample shaft or material.
+  const params = project.parameters && typeof project.parameters === 'object'
+    ? project.parameters
+    : {};
   const tags = project.tags || [];
 
   let storageCreated = false;
@@ -239,7 +232,7 @@ export function createProject(project: any, database: DatabaseSync = getDb()) {
           INSERT OR IGNORE INTO design_versions (
             id, projectId, version, label, notes, createdAt, author, schemaVersion,
             parameters, materialId, materialName, factorOfSafety, status, calculationSummary, calculationEngineVersion
-          ) VALUES (?, ?, ?, 'Initial Design', 'Baseline configuration created on project initialization', ?, ?, 1, ?, ?, ?, ?, 'pass', 'Initial project checkpoint', '2.4.0');
+          ) VALUES (?, ?, ?, 'Initial Design', 'Project input snapshot; no engineering analysis has been approved', ?, ?, 1, ?, ?, ?, ?, 'warning', 'Not analyzed: input completeness and calculation status have not been verified', '2.4.0');
         `)
         .run(
           `ver-init-${id}`,
@@ -248,9 +241,9 @@ export function createProject(project: any, database: DatabaseSync = getDb()) {
           created,
           ownerId,
           JSON.stringify(params),
-          params.materialId || 'aisi-4140',
-          params.materialId || 'AISI 4140 Steel',
-          Number(params.safetyFactor) || 2.0
+          params.materialId || '',
+          params.materialId || 'Not selected',
+          typeof params.safetyFactor === 'number' && Number.isFinite(params.safetyFactor) ? params.safetyFactor : 0
         );
 
       recordAuditEvent(
