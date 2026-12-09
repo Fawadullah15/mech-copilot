@@ -639,3 +639,60 @@ Remaining blockers:
 **Current task state:** Partial implementation only. The supported simply-supported midspan point-load model is the only accepted force/span model. Other support arrangements and load distributions are not implemented. The shaft workflow is not yet suitable for manufacturing release or design approval.
 
 **Next task:** Remove defaults and propagate explicit support/load/material/FoS/deflection inputs through `server/tools/engineeringTools.ts`, `server/services/analysisService.ts`, agent orchestration, and report generation. Then run and fix the complete engineering, server and frontend suites and the production build.
+
+### Phase 1, Part 3: Server calculation and report integrity hardening (2026-12-09)
+
+This section records the continuation after the earlier Part 2 entry. The older notes above are historical snapshots and are superseded where this section records later implementation.
+
+**Server-side input contract**
+- resolveShaftAnalysisInputs is the shared gate for full shaft analysis, report generation and saved analysis. It requires recorded diameter, bearing span, torque, transverse force, RPM, target FoS, operating temperature, deflection ratio, explicit supported beam model, yield criterion, and a selected catalog material.
+- Material use is blocked unless the catalog record is marked verified, has a source citation/source name, and contains finite positive yield strength, tensile strength and elastic modulus. The catalog maximum operating temperature is also enforced when present.
+- Zero applied torque and zero transverse force are rejected. No default loads, material strength, modulus, target FoS or deflection limit are substituted.
+- Server calculation Zod schemas now reject non-finite numeric inputs for the shaft calculation paths.
+- Server tool execution now rejects non-finite calculated outputs after arithmetic, including power, torsion, bending, combined stress, FoS and deflection. Full shaft, validation and complete-analysis tool paths also check key solver outputs before returning them.
+- The two server deflection tool paths require explicit beam model, material modulus and deflection limit. Bending and combined-stress tools carry the selected load model in their result metadata.
+
+**Calculation and agent corrections**
+- calculateShaftBending now rejects simultaneous direct bending moment and force/span definitions, and rejects an incomplete force/span pair. It does not silently choose one definition.
+- Server bending, combined-stress and deflection tool outputs now include the selected beam model and the relevant inputs/moment for traceability.
+- Agent CAD summaries no longer invent a journal diameter, bounding-box dimensions, mass density, or mesh vertex count when inspection data is absent. Journal fits, shoulders, keyways and tolerances are explicitly described as unspecified unless project inputs and checks support them.
+- Unknown-material responses now list catalog records marked verified rather than printing a separate hard-coded table of example material properties.
+
+**Report and verification corrections**
+- Engineering reports block when the CAD preview clamps the recorded main diameter or length.
+- Generated journal, shoulder and keyway defaults are no longer presented as approved manufacturing dimensions. The report records these details as unspecified.
+- PDF output no longer inserts a default 2 mm shoulder radius or a default DIN 6885-1 keyway. Drawing layout and dimensions are labeled as preview output, not verified manufacturing drawings.
+- Report objective and outcome language now describes the static analysis scope and uses the selected yield criterion name.
+- Report verification preserves the distinction between Von Mises stress and the selected equivalent stress. Tresca results are no longer relabeled as Von Mises when verification is run.
+- An overall verification result remains Not checked when required drawing/tolerance evidence is absent; it is not converted to Passed.
+
+**Tests added or extended**
+- Bending helper tests for conflicting direct moment and force/span inputs and incomplete force/span.
+- Server tool tests for non-finite input schemas and arithmetic overflow from extreme but finite inputs.
+- Report tests for preview-only geometry fields and for correct Tresca equivalent-stress verification.
+- Existing tests continue to cover missing shaft inputs, unsupported load case, material provenance gates, no-zero-load analysis, and no caller-supplied result bypass.
+
+**Files changed in this continuation**
+- src/engineering/calculations/bending.ts
+- src/engineering/__tests__/engineering.test.ts
+- server/tools/engineeringTools.ts
+- server/__tests__/engineeringAccuracy.test.ts
+- server/services/engineeringAgent.ts
+- server/services/reportService.ts
+- server/services/pdfService.ts
+- src/engineering/drawing/drawingVerification.ts
+- docs/QUANTUM_MECHAI_MVP_MASTER_PLAN.md
+
+**CI evidence at documentation time**
+- GitHub Actions run 48328797457 on commit 70661e20b9f4c90787c669a3b1df561a230c8ad6: the Production build job completed successfully. The Full test suite job was cancelled when subsequent commits were pushed; it is not a passing test result.
+- New commits trigger CI on the latest branch head. No test-suite success or production-build success is claimed for the latest code until the latest run completes and its job steps are inspected.
+
+**Still not complete**
+- The latest full test suite and production build must complete successfully on the final branch head. Fix all regressions and rerun until success is observed.
+- Authentication behavior (first-run setup, login, session restoration, logout and expiry) remains source-inspected; dedicated runtime regression coverage is still required.
+- Only the simply-supported midspan point-load beam case is implemented. Overhung, distributed, multiple, gear-mesh, belt, axial, self-weight and transient loads are not covered.
+- Material source citation is enforced, but source revision/date and heat-treatment condition traceability still need a stronger catalog data contract and immutable snapshot review.
+- Fatigue, notch sensitivity, critical speed/rotordynamics, bearing life/reactions, thermal property corrections, manufacturing tolerances and inspection acceptance remain outside the current static shaft solver.
+- A successful static solver result or report is not manufacturing approval. Independent mechanical engineering review remains mandatory.
+
+**Current state:** The server-side static shaft path has stricter input and output gates, and the report no longer treats several visual CAD defaults as manufacturing specifications. Phase 1 remains open until the latest CI run passes and the remaining review gates are addressed.
