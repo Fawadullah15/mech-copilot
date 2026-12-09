@@ -439,7 +439,7 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
       const agent = new EngineeringAgent({ userId: ownerUserId, userRole: 'owner' });
       const result = agent.executeWorkflow('Use Vibranium steel for this shaft');
       assert.equal(result.operationState, 'Failed');
-      assert.ok(result.message.content.includes('Not Found in Certified Engineering Database'));
+      assert.ok(result.message.content.includes('Not Found in Engineering Materials Catalog'));
       assert.ok(result.message.content.includes('AISI 4140'));
     });
 
