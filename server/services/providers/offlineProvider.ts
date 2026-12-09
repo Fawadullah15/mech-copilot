@@ -341,6 +341,35 @@ export function processOfflineChat(
     ['deflection limit ratio', hasExplicitDeflectionLimit],
   ].filter(([_, valid]) => !valid).map(([label]) => label as string);
 
+  // Weight reduction is a constrained optimization request, not a simple geometry edit.
+  // Do not propose a lighter shaft until the baseline and acceptance constraints are recorded.
+  const isWeightOptimizationRequest =
+    /\\b(reduce|minimi[sz]e|lighten|lower)\\b/i.test(query) &&
+    /\\b(weight|mass)\\b/i.test(query);
+  if (isWeightOptimizationRequest) {
+    const optimizationMissing = [
+      ...fullAnalysisMissing,
+      'explicit optimization objective (minimum mass or target mass)',
+      'maximum allowable deflection and stiffness requirement',
+      'fatigue duty cycle and required service life',
+      'geometric envelope and interface constraints',
+      'manufacturing process and material availability constraints',
+    ];
+    return {
+      message: {
+        role: 'assistant',
+        content: `### Engineering information required for weight optimization\\n\\nNo geometry change or lighter material has been proposed. The baseline shaft and optimization constraints must be recorded first.\\n\\nMissing or unverified inputs: ${optimizationMissing.join('; ')}.\\n\\nPlease provide these constraints before an optimization study is run.`,
+      },
+      toolsUsed: [],
+      toolExecutionLogs: [],
+      operationState: 'Waiting for Information',
+      requirements: { identified: {}, missing: optimizationMissing },
+      provider: 'offline',
+      providerStatus: 'Awaiting Optimization Constraints',
+      model: 'Deterministic Physics Kernel v2.4',
+    };
+  }
+
   // --- SCENARIO A: Basic Shaft Request with Missing Parameters ---
   const isBasicShaftRequest =
     (query.includes('design a shaft') || query.includes('design shaft') || query.includes('shaft for')) &&
@@ -399,7 +428,7 @@ export function processOfflineChat(
   }
 
   // --- SCENARIO B: User Supplies Missing Information ---
-  const isSupplyingMissingInfo = hasExplicitMaterial && hasValidMaterialProperties && hasTraceableMaterial && hasExplicitTorque
+  const isSupplyingMissingInfo = hasExplicitMaterial && hasValidMaterialProperties && hasTraceableMaterial && hasExplicitTorque &&
     hasExplicitRpm && hasExplicitAppliedLoad && hasExplicitSpan && hasExplicitForce && hasExplicitFoS &&
     hasExplicitTemperature && hasExplicitLoadCase && hasExplicitCriterion && hasExplicitDeflectionLimit;
 
