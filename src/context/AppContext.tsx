@@ -167,22 +167,11 @@ interface AppContextType {
   setCanvasMode: (mode: '3d' | '2d' | 'split') => void;
 }
 
-const GUEST_WORKSTATION_USER: AuthUserProfile = {
-  id: 'user-guest-engineer',
-  name: 'Engineer',
-  email: 'engineer@local.workstation',
-  role: 'engineer',
-  workspaceIds: ['ws-default'],
-  jobTitle: 'Mechanical Engineer',
-  status: 'active',
-  avatarInitials: 'EN',
-};
-
 const AppContext = createContext<AppContextType | null>(null);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const [authUser, setAuthUser] = useState<AuthUserProfile | null>(GUEST_WORKSTATION_USER);
-  const [authLoading, setAuthLoading] = useState(false);
+  const [authUser, setAuthUser] = useState<AuthUserProfile | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
   const [setupRequired, setSetupRequired] = useState(false);
   const [deletedProjects, setDeletedProjects] = useState<DeletedProjectRecord[]>([]);
   const [activePage, setActivePage] = useState<PageId>('dashboard');
@@ -229,11 +218,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               setAuthUser(current);
             }
           } catch {
-            if (!cancelled) setAuthUser(GUEST_WORKSTATION_USER);
+            // A missing or expired session must remain unauthenticated.
+            if (!cancelled) setAuthUser(null);
           }
         }
       } catch {
-        if (!cancelled) setAuthUser(GUEST_WORKSTATION_USER);
+        // Do not create a local guest identity when the auth service is unavailable.
+        if (!cancelled) setAuthUser(null);
       } finally {
         if (!cancelled) setAuthLoading(false);
       }
@@ -241,7 +232,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     bootstrapAuth();
 
     const handleExpired = () => {
-      setAuthUser(GUEST_WORKSTATION_USER);
+      setAuthUser(null);
       setAllProjects([]);
       setActiveProjectState(null);
       setProjectMemory({});
