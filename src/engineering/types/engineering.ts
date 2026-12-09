@@ -144,6 +144,7 @@ export interface DeflectionResultData {
 export interface CompositeShaftAnalysisInputs {
   torqueNm: number;
   radialForceN: number;
+  bendingLoadCase?: ShaftBendingLoadCase;
   diameterMm: number;
   lengthMm: number;
   rpm: number;
