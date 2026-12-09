@@ -1387,7 +1387,7 @@ export class EngineeringAgent {
       const projRes = callTool('create_project', {
         name: 'Autonomous High-Torque Transmission Shaft',
         description: `Autonomous end-to-end design: ${torque} N·m @ ${rpm} RPM with ${radialLoad} N radial load over ${span} mm span.`,
-        materialId: 'aisi-4140',
+        materialId,
         torque,
         rpm,
         length: span,
@@ -1422,8 +1422,8 @@ export class EngineeringAgent {
       callTool('set_applied_loads', { projectId: createdProjId, radialForceN: radialLoad });
 
       // 3. Select material
-      const matRes = callTool('select_material', { projectId: createdProjId, materialId: 'aisi-4140' });
-      const catalog4140 = resolveEngineeringMaterial('aisi-4140');
+      const matRes = callTool('select_material', { projectId: createdProjId, materialId });
+      const catalog4140 = resolveEngineeringMaterial(materialId!);
       const mat = matRes.assignedMaterial || {
         yieldStrengthMPa: catalog4140.yieldStrength,
         tensileStrengthMPa: catalog4140.tensileStrength,
