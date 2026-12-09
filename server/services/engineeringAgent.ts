@@ -1885,22 +1885,32 @@ export class EngineeringAgent {
     // 2. "What material did we select?"
     if (query.includes('what material') || query.includes('which material') || query.includes('selected material')) {
       const activeP = this.getActiveProject();
-      const matId = activeP?.parameters?.materialId || currentParams.materialId || 'aisi-4140';
-      const mat = materials.find((m) => m.id === matId) || materials[0];
+      const matId = activeP?.parameters?.materialId ?? currentParams.materialId;
+      const mat = typeof matId === 'string' ? materials.find((m) => m.id === matId) : undefined;
+      if (!mat) {
+        return {
+          message: { role: 'assistant', content: 'No material is assigned to the active project. Select a material from the engineering materials catalog before relying on material properties.' },
+          toolsUsed: [],
+          toolExecutionLogs: [],
+          operationState: 'Waiting for Information',
+          provider: 'offline',
+          providerStatus: 'Material Selection Required',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
 
       return {
         message: {
           role: 'assistant',
-          content: `### 🔩 Active Material Specification\n\n` +
-            `The active shaft project (**${activeP?.name || 'Transmission Shaft'}**) is configured with **${mat.name}**.\n\n` +
-            `#### Certified Mechanical Properties:\n` +
-            `- **Standard Designation:** ${mat.designation || 'UNS G41400'} (${mat.specification || 'ASTM A29 / ISO 683-1'})\n` +
+          content: `### Active Material Specification\n\n` +
+            `The active shaft project (**${activeP?.name || 'Unnamed Project'}**) is configured with **${mat.name}**.\n\n` +
+            `#### Catalog Mechanical Properties:\n` +
+            `- **Standard Designation:** ${mat.designation || 'Not recorded'} (${mat.specification || 'Not recorded'})\n` +
             `- **Yield Strength ($S_y$):** **${mat.yieldStrength} MPa**\n` +
             `- **Ultimate Tensile Strength ($S_{ut}$):** **${mat.tensileStrength} MPa**\n` +
             `- **Modulus of Elasticity ($E$):** **${mat.elasticModulus} GPa**\n` +
-            `- **Density ($\\rho$):** **${mat.density} kg/m³**\n` +
-            `- **Condition:** ${mat.condition || 'Normalized & Tempered'}\n\n` +
-            `*Authoritative data retrieved from certified material database.*`,
+            `- **Density ($\\rho$):** **${mat.density} kg/m³**\n\n` +
+            `*Values shown are catalog entries. Confirm material grade, condition and source revision for the actual stock.*`,
         },
         toolsUsed: [],
         toolExecutionLogs: [],
