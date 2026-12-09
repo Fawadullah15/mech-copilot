@@ -123,7 +123,8 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
       force: { value: 12000, unit: 'N' },
       length: { value: 320, unit: 'mm' },
       diameter: { value: 45, unit: 'mm' },
-      elasticModulus: { value: 205, unit: 'GPa' }
+      elasticModulus: { value: 205, unit: 'GPa' },
+      deflectionLimitRatio: 1000
     });
 
     assert.ok(Math.abs(res.result.maxDeflectionMm - 0.1985) < 0.001, `Expected ~0.1985 mm, got ${res.result.maxDeflectionMm}`);
@@ -169,6 +170,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
       bendingStressMPa: 100,
       shearStressMPa: 50,
       yieldStrengthMPa: 0,
+      criterion: 'Von Mises',
       targetSafetyFactor: 2.0
     });
     assert.strictEqual(invalidCombined.status, 'fail');
@@ -282,6 +284,8 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
       targetSafetyFactor: 2.0,
       operatingTempC: 60,
       criterion: 'Von Mises'
+    
+      deflectionLimitRatio: 1000,
     });
     // FoS at root should equal 2.00 within 0.005:
     assert.ok(
@@ -303,6 +307,8 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
       targetSafetyFactor: 2.0,
       operatingTempC: 60,
       criterion: 'Von Mises'
+    
+      deflectionLimitRatio: 1000,
     });
     assert.ok(
       belowRoot.combinedStress.result.factorOfSafety < 2.00,
@@ -323,6 +329,8 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
       targetSafetyFactor: 2.0,
       operatingTempC: 60,
       criterion: 'Von Mises'
+    
+      deflectionLimitRatio: 1000,
     });
     assert.ok(
       aboveRoot.combinedStress.result.factorOfSafety > 2.00,
@@ -346,6 +354,8 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
       targetSafetyFactor: 2.0,
       operatingTempC: 60,
       criterion: 'Von Mises'
+    
+      deflectionLimitRatio: 1000,
     });
 
     // Bending stress on 24.96 mm shaft: 32 * 960 / (pi * 0.02496^3) = 627.9 MPa!
@@ -508,6 +518,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
       operatingTempC: 60,
       criterion: 'Von Mises',
       deflectionLimitRatio: 1000
+    
     });
 
     // Check overall pass status
@@ -538,7 +549,9 @@ describe('Strict shaft sizing intake and explicit load-case contract', () => {
         lengthMm: 320,
         yieldStrengthMPa: undefined as unknown as number,
         targetSafetyFactor: 2.0
-      }),
+      
+      criterion: 'Von Mises'
+    }),
       /verified material yield strength/
     );
   });
@@ -551,7 +564,9 @@ describe('Strict shaft sizing intake and explicit load-case contract', () => {
         lengthMm: 320,
         yieldStrengthMPa: 655,
         targetSafetyFactor: 2.0
-      }),
+      
+      criterion: 'Von Mises'
+    }),
       /Specify the supported load case explicitly/
     );
   });
@@ -562,7 +577,9 @@ describe('Strict shaft sizing intake and explicit load-case contract', () => {
         torqueNm: 500,
         bendingMomentNm: 960,
         yieldStrengthMPa: 655
-      }),
+      
+      criterion: 'Von Mises'
+    }),
       /positive target factor of safety/
     );
     assert.throws(
@@ -571,7 +588,9 @@ describe('Strict shaft sizing intake and explicit load-case contract', () => {
         bendingMomentNm: 960,
         yieldStrengthMPa: 655,
         targetSafetyFactor: 2
-      }),
+      
+      criterion: 'Von Mises'
+    }),
       /finite, non-negative/
     );
   });
@@ -617,7 +636,8 @@ describe('Beam model input safeguards', () => {
       force: 12000,
       length: 320,
       diameter: 45,
-      elasticModulus: 205
+      elasticModulus: 205,
+      loadModel: undefined as unknown as 'simply_supported_midspan_point',
     });
     assert.strictEqual(result.status, 'fail');
     assert.ok(result.warnings.some((warning) => warning.includes('Select the supported')));
@@ -636,7 +656,11 @@ describe('Beam model input safeguards', () => {
         elasticModulusGPa: 205,
         targetSafetyFactor: 2,
         operatingTempC: 60
-      }),
+      
+      criterion: 'Von Mises',
+      deflectionLimitRatio: 1000,
+      bendingLoadCase: undefined as unknown as 'simply_supported_midspan_point',
+    }),
       /Specify the supported load case explicitly/
     );
   });
