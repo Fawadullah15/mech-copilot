@@ -65,7 +65,10 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
             ...(parsed.length !== undefined ? { length: parsed.length } : {}),
             ...(parsed.force !== undefined ? { force: parsed.force } : {}),
             ...(matchedMaterial ? { materialId: matchedMaterial.id } : {}),
-            bendingLoadCase,
+            ...(parsed.temperature !== undefined ? { temperature: parsed.temperature } : {}),
+            ...(parsed.criterion ? { criterion: parsed.criterion } : {}),
+            ...(parsed.deflectionLimitRatio !== undefined ? { deflectionLimitRatio: parsed.deflectionLimitRatio } : {}),
+            bendingLoadCase: selectedBendingLoadCase,
           },
         });
       } else if (Object.keys(patch).length > 0) {
