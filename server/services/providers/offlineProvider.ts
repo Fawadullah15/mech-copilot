@@ -18,14 +18,17 @@ import {
   type ToolExecutionContext,
 } from '../toolExecutionService.js';
 
-function buildToolLogs(toolsUsed: string[]): ToolExecutionLogEntry[] {
+function buildToolLogs(
+  toolsUsed: string[],
+  status: 'success' | 'failed' = 'success'
+): ToolExecutionLogEntry[] {
   return toolsUsed.map((toolName) => {
     const meta = getToolMetadata(toolName);
     return {
       tool: toolName,
       category: meta.category,
       permission: meta.permission,
-      status: 'success',
+      status,
       timestamp: new Date().toISOString(),
       durationMs: 4,
     };
@@ -923,7 +926,7 @@ export function processOfflineChat(
       return {
         message: { role: 'assistant', content: `Report generation was blocked: ${repOutcome.error || repOutcome.parsedResult?.error || 'required engineering inputs are incomplete'}` },
         toolsUsed: ['generate_engineering_report'],
-        toolExecutionLogs: buildToolLogs(['generate_engineering_report']),
+        toolExecutionLogs: buildToolLogs(['generate_engineering_report'], 'failed'),
         operationState: 'Failed',
         provider: 'offline',
         providerStatus: 'Report Generation Blocked',
@@ -1042,7 +1045,7 @@ export function processOfflineChat(
       return {
         message: { role: 'assistant', content: parsed.error || 'The sizing solver did not return a valid diameter. No fallback diameter was substituted.' },
         toolsUsed: ['calculate_required_shaft_diameter'],
-        toolExecutionLogs: buildToolLogs(['calculate_required_shaft_diameter']),
+        toolExecutionLogs: buildToolLogs(['calculate_required_shaft_diameter'], 'failed'),
         operationState: 'Failed', provider: 'offline', providerStatus: 'Sizing Result Unavailable', model: 'Deterministic Physics Kernel v2.4',
       };
     }
@@ -1100,7 +1103,7 @@ export function processOfflineChat(
     if (parsed.success === false || typeof parsed.safetyFactor !== 'number' || !Number.isFinite(parsed.safetyFactor)) {
       return {
         message: { role: 'assistant', content: `Factor of safety calculation failed: ${parsed.error || 'the deterministic solver returned no valid FoS'}.` },
-        toolsUsed: ['run_full_shaft_analysis'], toolExecutionLogs: buildToolLogs(['run_full_shaft_analysis']),
+        toolsUsed: ['run_full_shaft_analysis'], toolExecutionLogs: buildToolLogs(['run_full_shaft_analysis'], 'failed'),
         operationState: 'Failed', provider: 'offline', providerStatus: 'Calculation Failed', model: 'Deterministic Physics Kernel v2.4',
       };
     }
@@ -1158,7 +1161,41 @@ export function processOfflineChat(
         criterion: params.criterion,
         deflectionLimitRatio: params.deflectionLimitRatio,
       }));
-      if (paramOutcome.awaitingApproval && paramOutcome.proposedChange) pendingParamProposal = paramOutcome.proposedChange;
+      if (paramOutcome.awaitingApproval && paramOutcome.proposedChange) {
+        return {
+          message: {
+            role: 'assistant',
+            content: `### Human approval required\\n\\n${paramOutcome.proposedChange.description}\\n\\nThe existing project values remain unchanged until approval. No dependent analysis was run.`,
+          },
+          toolsUsed: ['update_project_parameters'],
+          toolExecutionLogs: [{
+            tool: 'update_project_parameters',
+            category: 'Project',
+            permission: 'REVERSIBLE',
+            status: 'awaiting_approval',
+            approvalRequestId: paramOutcome.approvalRequestId,
+            timestamp: new Date().toISOString(),
+          }],
+          operationState: 'Waiting for Approval',
+          proposedChange: paramOutcome.proposedChange,
+          action: paramOutcome.proposedChange,
+          provider: 'offline',
+          providerStatus: 'Waiting for Approval',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+      if (paramOutcome.blocked || paramOutcome.error || !paramOutcome.executed ||
+          paramOutcome.parsedResult?.success === false || paramOutcome.parsedResult?.error) {
+        return {
+          message: { role: 'assistant', content: `Project parameter update failed: ${paramOutcome.error || paramOutcome.parsedResult?.error || 'tool did not complete successfully'}. No analysis was run.` },
+          toolsUsed: ['update_project_parameters'],
+          toolExecutionLogs: buildToolLogs(['update_project_parameters'], 'failed'),
+          operationState: 'Failed',
+          provider: 'offline',
+          providerStatus: 'Parameter Update Failed',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
     }
 
     const analysisArgs = {
@@ -1181,7 +1218,7 @@ export function processOfflineChat(
     if (parsed.success === false || typeof parsed.safetyFactor !== 'number' || !Number.isFinite(parsed.safetyFactor)) {
       return {
         message: { role: 'assistant', content: `The deterministic shaft analysis failed: ${parsed.error || 'no valid verification result was returned'}.` },
-        toolsUsed: ['run_full_shaft_analysis'], toolExecutionLogs: buildToolLogs(['run_full_shaft_analysis']),
+        toolsUsed: ['run_full_shaft_analysis'], toolExecutionLogs: buildToolLogs(['run_full_shaft_analysis'], 'failed'),
         operationState: 'Failed', provider: 'offline', providerStatus: 'Calculation Failed', model: 'Deterministic Physics Kernel v2.4',
       };
     }
@@ -1198,25 +1235,18 @@ export function processOfflineChat(
       `- **Static solver status:** **${statusIcon}**\\n\\n` +
       `Fatigue life, local stress concentrations, bearing life, and manufacturing release are not included in this static result.`;
 
-    const toolsUsedList = pendingParamProposal ? ['update_project_parameters', 'run_full_shaft_analysis'] : ['run_full_shaft_analysis'];
+    const toolsUsedList = ['run_full_shaft_analysis'];
     const toolLogs: ToolExecutionLogEntry[] = [
-      ...(pendingParamProposal ? [{
-        tool: 'update_project_parameters', category: 'Project' as const, permission: 'REVERSIBLE' as const,
-        status: 'awaiting_approval' as const, approvalRequestId: pendingParamProposal.approvalRequestId,
-        timestamp: new Date().toISOString(),
-      }] : []),
       ...buildToolLogs(['run_full_shaft_analysis']),
     ];
     return {
       message: { role: 'assistant', content },
       toolsUsed: toolsUsedList,
       toolExecutionLogs: toolLogs,
-      operationState: pendingParamProposal ? 'Waiting for Approval' : 'Completed',
-      proposedChange: pendingParamProposal,
-      engineeringResult: { tool: 'run_full_shaft_analysis', inputs: analysisArgs, outputs: parsed, action: pendingParamProposal },
-      action: pendingParamProposal,
+      operationState: 'Completed',
+      engineeringResult: { tool: 'run_full_shaft_analysis', inputs: analysisArgs, outputs: parsed },
       provider: 'offline',
-      providerStatus: pendingParamProposal ? 'Waiting for Approval' : 'Engineering Calculation Completed',
+      providerStatus: 'Engineering Calculation Completed',
       model: 'Deterministic Physics Kernel v2.4',
     };
   }
