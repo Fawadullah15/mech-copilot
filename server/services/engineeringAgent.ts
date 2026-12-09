@@ -1983,14 +1983,14 @@ export class EngineeringAgent {
           role: 'assistant',
           content: `### 📐 Parametric CAD Preview Generated\n\n` +
             `The shaft preview was generated from the recorded envelope dimensions. This is a visual preview only, not an engineering drawing or manufacturing release:\n\n` +
-            `#### Model Envelope & Mesh Telemetry:\n` +
+            `#### Preview Envelope & Available Data:\n` +
             `- **Outer Shaft Diameter ($d$):** **⌀${d} mm**\n` +
             `- **Total Span Length ($L$):** **${L} mm**\n` +
             `- **Journal Diameter:** Not specified as a verified project dimension\n` +
             `- **Input Envelope Bounds:** ${hasValidBoundingBox ? `${boundingBox.widthMm} × ${boundingBox.heightMm} × ${boundingBox.lengthMm} mm (derived from inputs, not inspected mesh)` : 'Not reported'}\n` +
             `- **Cylindrical Envelope Volume:** **${typeof geomRes.cylindricalEnvelopeVolumeMm3 === 'number' && Number.isFinite(geomRes.cylindricalEnvelopeVolumeMm3) ? `${geomRes.cylindricalEnvelopeVolumeMm3.toLocaleString()} mm³ cylindrical envelope` : 'Not reported'}**\n` +
             `- **Estimated Mass:** **${typeof geomRes.cylindricalEnvelopeMassUpperBoundKg === 'number' && Number.isFinite(geomRes.cylindricalEnvelopeMassUpperBoundKg) && geometryMaterial && Number.isFinite(geometryMaterial.density) && geometryMaterial.density > 0 ? `${geomRes.cylindricalEnvelopeMassUpperBoundKg} kg envelope upper-bound estimate (${geometryMaterial.name}, density ${geometryMaterial.density} kg/m³), not actual part mass` : 'Not evaluated, selected catalog material density is unavailable'}**\n` +
-            `- **Mesh Status:** ${regenRes.meshStatus || 'Not independently reported'} (${typeof regenRes.vertexCount === 'number' && Number.isFinite(regenRes.vertexCount) && regenRes.vertexCount > 0 ? `${regenRes.vertexCount} vertices` : 'vertex count not reported'})\n\n` +
+            `- **Mesh Status:** ${regenRes.meshStatus || 'NOT_GENERATED'}; mesh generation and validation were not performed\n\n` +
             `*CAD preview generated. Journal fits, shoulders, keyways, tolerances and drawing compliance remain unevaluated unless explicitly specified and checked.*`,
         },
         toolsUsed,
