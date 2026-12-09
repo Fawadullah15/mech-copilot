@@ -1142,7 +1142,6 @@ export function processOfflineChat(
       };
     }
 
-    let pendingParamProposal: ProposedEngineeringChange | undefined;
     const isParamChange = /change|set|update|increase|decrease|switch/i.test(query) && (
       query.includes('torque') || query.includes('diameter') || query.includes('force') ||
       query.includes('load') || query.includes('rpm') || query.includes('speed')
