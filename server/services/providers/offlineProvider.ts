@@ -319,7 +319,7 @@ export function processOfflineChat(
   const hasExplicitSpan = typeof params.length === 'number' && Number.isFinite(params.length) && params.length > 0;
   const hasExplicitForce = typeof params.force === 'number' && Number.isFinite(params.force) && params.force >= 0;
   const hasExplicitAppliedLoad = (hasExplicitTorque && params.torque > 0) || (hasExplicitForce && params.force > 0);
-  const hasExplicitFoS = typeof requestedFoS === 'number' && Number.isFinite(requestedFoS) && requestedFoS > 0;
+  const hasExplicitFoS = typeof requestedFoS === 'number' && Number.isFinite(requestedFoS) && requestedFoS >= 1;
   const hasExplicitTemperature = typeof params.temperature === 'number' && Number.isFinite(params.temperature) && params.temperature > -273.15;
   const hasExplicitLoadCase = params.bendingLoadCase === 'simply_supported_midspan_point';
   const hasExplicitCriterion = params.criterion === 'Von Mises' || params.criterion === 'Tresca';
@@ -334,7 +334,7 @@ export function processOfflineChat(
     ['nonnegative transverse force', typeof params.force === 'number' && Number.isFinite(params.force) && params.force >= 0],
     ['at least one nonzero applied load', hasExplicitAppliedLoad],
     ['positive rotational speed', hasExplicitRpm],
-    ['positive target factor of safety', hasExplicitFoS],
+    ['target factor of safety of at least 1.0', hasExplicitFoS],
     ['operating temperature', hasExplicitTemperature],
     ['supported beam/load case', hasExplicitLoadCase],
     ['yield criterion', hasExplicitCriterion],
