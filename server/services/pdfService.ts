@@ -36,6 +36,13 @@ export interface EngineeringReportData {
     elasticModulusGPa: number;
     poissonsRatio?: number;
     densityKgM3?: number;
+    condition?: string | null;
+    verificationStatus?: string;
+    sourceCitation?: string;
+    sourceReferenceUrl?: string | null;
+    sourcePublicationDate?: string | null;
+    sourceRetrievalDate?: string | null;
+    sourceConditions?: string | null;
   };
   geometry: {
     totalLengthMm: number;
@@ -267,6 +274,8 @@ class PDFWriter {
     lines.push(`BT /F1 9.5 Tf 50 566 Td (Tensile Yield Strength (Sy):) Tj /F2 9.5 Tf 260 566 Td (${report.material.yieldStrengthMPa.toFixed(1)} MPa) Tj ET`);
     lines.push(`BT /F1 9.5 Tf 50 549 Td (Ultimate Tensile Strength (Su):) Tj /F2 9.5 Tf 260 549 Td (${report.material.tensileStrengthMPa.toFixed(1)} MPa) Tj ET`);
     lines.push(`BT /F1 9.5 Tf 50 532 Td (Modulus of Elasticity (E):) Tj /F2 9.5 Tf 260 532 Td (${report.material.elasticModulusGPa.toFixed(1)} GPa) Tj ET`);
+
+    lines.push(`BT /F1 8.5 Tf 50 515 Td (Catalog Status / Property Source:) Tj /F2 8.5 Tf 220 515 Td (${this.escape(report.material.verificationStatus || 'Not recorded')} | ${this.escape(report.material.sourceCitation || 'Source citation not recorded')}) Tj ET`);
 
     // Section 4: Parametric Geometry
     lines.push('BT /F2 13 Tf 40 490 Td (4. RECORDED ENVELOPE AND PREVIEW FEATURES) Tj ET');
