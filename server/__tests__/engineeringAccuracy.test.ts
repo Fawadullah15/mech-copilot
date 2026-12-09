@@ -133,6 +133,22 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     }
   });
 
+  it('blocks overflowed results from extreme but finite engineering inputs', () => {
+    const cases = [
+      ['calculate_power', '{"torqueNm":1e308,"rpm":1e308}'],
+      ['calculate_torsional_stress', '{"torqueNm":500,"diameterMm":1e-100}'],
+      ['calculate_bending_stress', '{"radialForceN":1e308,"lengthMm":1e308,"diameterMm":45,"loadCase":"simply_supported_midspan_point"}'],
+      ['calculate_combined_stress', '{"torqueNm":1e308,"radialForceN":0,"lengthMm":320,"diameterMm":1e-100,"bendingLoadCase":"simply_supported_midspan_point","criterion":"Von Mises"}'],
+      ['calculate_deflection', '{"radialForceN":2500,"lengthMm":320,"diameterMm":45,"elasticModulusGPa":1e308,"deflectionLimitRatio":1000,"loadCase":"simply_supported_midspan_point"}'],
+      ['calculate_shaft_deflection', '{"radialForceN":2500,"lengthMm":320,"diameterMm":45,"elasticModulusGPa":1e308,"deflectionLimitRatio":1000,"loadModel":"simply_supported_midspan_point"}'],
+    ] as const;
+    for (const [toolName, rawArgs] of cases) {
+      const result = JSON.parse(executeEngineeringTool(toolName, rawArgs));
+      assert.strictEqual(result.success, false, `${toolName} must not return an overflowed numeric result`);
+      assert.match(result.error || '', /non-finite result/i);
+    }
+  });
+
   it('blocks failure-criteria evaluation when no applied stress source is supplied', () => {
     const raw = executeEngineeringTool('calculate_failure_criteria', JSON.stringify({
       yieldStrengthMPa: 655,
