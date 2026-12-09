@@ -166,7 +166,7 @@ export class EngineeringAgent {
     }
     const mat = resolveEngineeringMaterial(matId);
     if (!mat) {
-      throw new Error(`Material '${matId}' was not found in the certified materials catalog. Select a valid catalog entry; no substitute material is applied.`);
+      throw new Error(`Material '${matId}' was not found in the engineering materials catalog. Select a valid catalog entry; no substitute material is applied.`);
     }
     return mat;
   }
@@ -459,9 +459,9 @@ export class EngineeringAgent {
       return {
         message: {
           role: 'assistant',
-          content: `### ❌ Material Not Found in Certified Engineering Database\n\n` +
-            `The requested material could not be resolved in the certified mechanical property registry.\n\n` +
-            `#### 📚 Available Certified Materials:\n` +
+          content: `### ❌ Material Not Found in Engineering Materials Catalog\n\n` +
+            `The requested material could not be resolved in the engineering materials catalog.\n\n` +
+            `#### 📚 Available Catalog Materials:\n` +
             `- **AISI 4140 Alloy Steel** ($S_y = 655\\text{ MPa}, S_{ut} = 1020\\text{ MPa}, E = 205\\text{ GPa}$)\n` +
             `- **AISI 1045 Carbon Steel** ($S_y = 530\\text{ MPa}, S_{ut} = 625\\text{ MPa}, E = 205\\text{ GPa}$)\n` +
             `- **Aluminum 6061-T6** ($S_y = 276\\text{ MPa}, S_{ut} = 310\\text{ MPa}, E = 68.9\\text{ GPa}$)\n` +
@@ -964,7 +964,7 @@ export class EngineeringAgent {
       return {
         message: {
           role: 'assistant',
-          content: `### 📄 Certified Reports for ${targetProj.name} (${res.count})\n\n${lines.join('\n') || 'No persisted reports saved for this project yet.'}`,
+          content: `### 📄 Generated Reports for ${targetProj.name} (${res.count})\n\n${lines.join('\n') || 'No persisted reports saved for this project yet.'}`,
         },
         toolsUsed,
         toolExecutionLogs: toolLogs,
@@ -1081,7 +1081,7 @@ export class EngineeringAgent {
       const saveRes = callTool('save_project', {
         projectId: projId,
         label: `Revision v2.0 - Diameter Updated to ${newD} mm`,
-        notes: `Shaft diameter revised from ${prevD} mm to ${newD} mm. Recalculated FoS: ${analysisRes.safetyFactor?.toFixed(2)}x. Regenerated drawing and certified PDF report.`,
+        notes: `Shaft diameter revised from ${prevD} mm to ${newD} mm. Recalculated FoS: ${analysisRes.safetyFactor?.toFixed(2)}x. Regenerated drawing and generated PDF report.`,
       });
 
       return {
@@ -1094,7 +1094,7 @@ export class EngineeringAgent {
             `- **Parametric CAD Geometry:** Regenerated for ⌀${newD} mm with updated journal transitions.\n` +
             `- **Recalculated Stresses:** Von Mises stress = **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**, FoS = **${analysisRes.safetyFactor?.toFixed(2)}x** (Solver status: **${String(analysisRes.status || 'not reported').toUpperCase()}**).\n` +
             `- **Associative 2D Drawing:** Regenerated on ISO 5457 A3 sheet with ${dwgRes.totalDimensions || 12} updated dimensions.\n` +
-            `- **Certified PDF Report:** Re-compiled with 10 sections and downloaded at \`${repRes.pdfDownloadUrl}\`.\n` +
+            `- **PDF Report:** Re-compiled with 10 sections and downloaded at \`${repRes.pdfDownloadUrl}\`.\n` +
             `- **Milestone Checkpoint:** Saved as \`${saveRes.version?.id || 'REV-2.0'}\` with immutable parameter diff.`,
         },
         toolsUsed,
@@ -1247,7 +1247,7 @@ export class EngineeringAgent {
         message: {
           role: 'assistant',
           content: `### 🖨️ Engineering Report Print Pipeline Triggered\n\n` +
-            `Retrieved project **${repRes.projectName || 'Transmission Shaft'}** and compiled the certified document for printing:\n\n` +
+            `Retrieved project **${repRes.projectName || 'Transmission Shaft'}** and compiled the generated report for printing:\n\n` +
             `#### Print Execution Audit & Truthful Status:\n` +
             `- **Report Generated:** ✅ 10 verified engineering sections compiled.\n` +
             `- **PDF Document Exported:** ✅ Formatted PDF 1.4 generated (${repRes.pdfDownloadUrl}).\n` +
@@ -1547,7 +1547,7 @@ export class EngineeringAgent {
       const saveRes = callTool('save_project', {
         projectId: createdProjId,
         label: 'Autonomous Baseline Release v1.0',
-        notes: `Validated sizing: ⌀${reqDia} mm achieves FoS ${analysisRes.safetyFactor?.toFixed(2)}x (Target ${fos.toFixed(1)}x). Orthographic drawing and certified PDF report attached.`,
+        notes: `Validated sizing: ⌀${reqDia} mm achieves FoS ${analysisRes.safetyFactor?.toFixed(2)}x (Target ${fos.toFixed(1)}x). Orthographic drawing and generated PDF report attached.`,
       });
 
       // Update workflow record as completed
@@ -1573,7 +1573,7 @@ export class EngineeringAgent {
         `5. **CAD Geometry:** Parametric 3D/2D model generated ($V = ${Math.round(Math.PI * Math.pow(reqDia / 2, 2) * span)}\\text{ mm}^3$).\n` +
         `6. **Analytical Verification:** Von Mises Stress $\\sigma_{\\text{vm}} = \\mathbf{${analysisRes.equivalentStressMPa?.toFixed(1)}\\text{ MPa}}$, Factor of Safety $n = \\mathbf{${analysisRes.safetyFactor?.toFixed(2)}x}$ (Target: ${fos.toFixed(1)}x, Solver status: **${String(analysisRes.status || 'not reported').toUpperCase()}**).\n` +
         `7. **Engineering Drawing:** Rendered ISO 5457 A3 orthographic views (Front, Top, Section A-A, Isometric) with associative dimensions.\n` +
-        `8. **Engineering Report & PDF:** Compiled 10-section certified audit report; PDF generated at \`${repRes.pdfDownloadUrl}\`.\n` +
+        `8. **Engineering Report & PDF:** Compiled 10-section engineering audit report; PDF generated at \`${repRes.pdfDownloadUrl}\`.\n` +
         `9. **Project Milestone Saved:** Checkpoint \`${saveRes.version?.id || 'v1.0'}\` saved to version audit history.\n\n` +
         `*Live workspace updated with synthesized 3D CAD model, orthographic drawing layout, and downloadable PDF report.*`;
 
@@ -1777,7 +1777,7 @@ export class EngineeringAgent {
         message: {
           role: 'assistant',
           content: `### 🔬 Comparative Material Analysis\n\n` +
-            `Retrieved mechanical properties from the certified material database to compare **AISI 1045** against **AISI 4140** for this rotary power transmission shaft:\n\n` +
+            `Retrieved mechanical properties from the materials catalog to compare **AISI 1045** against **AISI 4140** for this rotary power transmission shaft:\n\n` +
             `| Mechanical Property | AISI 1045 Carbon Steel | AISI 4140 Alloy Steel | Delta / Engineering Significance |\n` +
             `| :--- | :--- | :--- | :--- |\n` +
             `| **Catalog category** | ${mat1045.category} | ${mat4140.category} | As recorded in the material catalog |\n` +
@@ -1847,8 +1847,8 @@ export class EngineeringAgent {
         message: {
           role: 'assistant',
           content: `### 🔩 Material Selected: AISI 4140 Alloy Steel\n\n` +
-            `Found and assigned certified material **AISI 4140 Alloy Steel** to the active shaft design project.\n\n` +
-            `#### 📊 Certified Mechanical Properties:\n` +
+            `Found and assigned catalog material **AISI 4140 Alloy Steel** to the active shaft design project.\n\n` +
+            `#### 📊 Catalog Mechanical Properties:\n` +
             `- **Tensile Yield Strength ($S_y$):** **${mat.yieldStrengthMPa} MPa**\n` +
             `- **Ultimate Tensile Strength ($S_{ut}$):** **${mat.tensileStrengthMPa} MPa**\n` +
             `- **Young's Modulus of Elasticity ($E$):** **${mat.elasticModulusGPa} GPa**\n` +
