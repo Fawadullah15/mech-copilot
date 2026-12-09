@@ -410,24 +410,23 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     const res = JSON.parse(resRaw);
     assert.strictEqual(res.success, false);
     assert.strictEqual(res.overallStatus, 'UNAVAILABLE');
-    assert.ok(res.missingInputs.includes('equivalentStressMPa'));
-    assert.ok(res.missingInputs.includes('maxDeflectionMm'));
+    assert.ok(res.missingInputs.includes('analysisRunId from the deterministic shaft solver'));
   });
 
   it('keeps final result validation in review when solver warns or material temperature differs from baseline', () => {
     const project = createProject({
       name: 'Temperature Basis Validation',
       parameters: {
-        materialId: 'aisi-4140', length: 320, safetyFactor: 2,
-        temperature: 60, deflectionLimitRatio: 1000,
+        materialId: 'aisi-4140', diameter: 45, length: 320, torque: 500, force: 2500,
+        rpm: 1450, safetyFactor: 2, temperature: 60,
+        bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises',
+        deflectionLimitRatio: 1000,
       },
     });
+    const savedRun = analysisService.executeAndSaveAnalysis({ projectId: project.id });
     const result = JSON.parse(executeEngineeringTool('validate_design_results', JSON.stringify({
       projectId: project.id,
-      equivalentStressMPa: 50,
-      maxDeflectionMm: 0.1,
-      lengthMm: 320,
-      analysisStatus: 'warning',
+      analysisRunId: savedRun.id,
     })));
     assert.strictEqual(result.success, true);
     assert.strictEqual(result.overallStatus, 'REVIEW_REQUIRED');
@@ -439,16 +438,16 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     const project = createProject({
       name: 'Baseline Static Validation',
       parameters: {
-        materialId: 'aisi-4140', length: 320, safetyFactor: 2,
-        temperature: 20, deflectionLimitRatio: 1000,
+        materialId: 'aisi-4140', diameter: 45, length: 320, torque: 500, force: 2500,
+        rpm: 1450, safetyFactor: 2, temperature: 20,
+        bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises',
+        deflectionLimitRatio: 1000,
       },
     });
+    const savedRun = analysisService.executeAndSaveAnalysis({ projectId: project.id });
     const result = JSON.parse(executeEngineeringTool('validate_design_results', JSON.stringify({
       projectId: project.id,
-      equivalentStressMPa: 50,
-      maxDeflectionMm: 0.1,
-      lengthMm: 320,
-      analysisStatus: 'pass',
+      analysisRunId: savedRun.id,
     })));
     assert.strictEqual(result.success, true);
     assert.strictEqual(result.overallStatus, 'REVIEW_REQUIRED');
@@ -491,21 +490,57 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     assert.ok(result.notEvaluatedChecks.some((item: string) => /fatigue/i.test(item)));
   });
 
-  it('rejects a caller-supplied FoS that conflicts with Sy divided by equivalent stress', () => {
+  it('ignores caller-supplied stress, FoS and deflection values and validates the immutable solver snapshot', () => {
     const project = createProject({
-      name: 'Inconsistent FoS Result Validation',
+      name: 'Caller Supplied Result Must Be Ignored',
       parameters: {
-        materialId: 'aisi-4140', length: 320, safetyFactor: 2, deflectionLimitRatio: 1000,
+        materialId: 'aisi-4140', diameter: 45, length: 320, torque: 500, force: 2500,
+        rpm: 1450, safetyFactor: 2, temperature: 20,
+        bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises',
+        deflectionLimitRatio: 1000,
       },
     });
+    const savedRun = analysisService.executeAndSaveAnalysis({ projectId: project.id });
+    const expectedFoS = savedRun.resultsSnapshot.combinedStress.result.factorOfSafety;
     const result = JSON.parse(executeEngineeringTool('validate_design_results', JSON.stringify({
-      projectId: project.id, equivalentStressMPa: 200, yieldStrengthMPa: 655,
-      maxDeflectionMm: 0.1, lengthMm: 320, safetyFactor: 99,
-      targetSafetyFactor: 2, deflectionLimitRatio: 1000,
+      projectId: project.id,
+      analysisRunId: savedRun.id,
+      equivalentStressMPa: 1,
+      yieldStrengthMPa: 1e9,
+      maxDeflectionMm: 0,
+      lengthMm: 1,
+      safetyFactor: 99,
+      targetSafetyFactor: 1,
+      deflectionLimitRatio: 1e9,
+      analysisStatus: 'pass',
+    })));
+    assert.strictEqual(result.success, true);
+    assert.strictEqual(result.analysisRunId, savedRun.id);
+    assert.ok(Math.abs(result.checks.safetyFactorCompliance.achievedFoS - expectedFoS) < 0.01);
+    assert.notStrictEqual(result.checks.safetyFactorCompliance.achievedFoS, 99);
+  });
+
+  it('rejects a saved analysis run after its project inputs have changed', () => {
+    const project = createProject({
+      name: 'Stale Analysis Run Must Be Rejected',
+      parameters: {
+        materialId: 'aisi-4140', diameter: 45, length: 320, torque: 500, force: 2500,
+        rpm: 1450, safetyFactor: 2, temperature: 20,
+        bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises',
+        deflectionLimitRatio: 1000,
+      },
+    });
+    const savedRun = analysisService.executeAndSaveAnalysis({ projectId: project.id });
+    const updated = executeEngineeringTool('set_shaft_length', JSON.stringify({
+      projectId: project.id, lengthMm: 321,
+    }));
+    assert.strictEqual(JSON.parse(updated).success, true);
+    const result = JSON.parse(executeEngineeringTool('validate_design_results', JSON.stringify({
+      projectId: project.id, analysisRunId: savedRun.id,
     })));
     assert.strictEqual(result.success, false);
     assert.strictEqual(result.overallStatus, 'UNAVAILABLE');
-    assert.ok(result.missingInputs.some((item: string) => /factor of safety consistent/i.test(item)));
+    assert.ok(result.missingInputs.some((item: string) => /current analysis run/i.test(item)));
   });
 
   it('matches an independent combined-stress reference for server-side required shaft diameter', () => {
