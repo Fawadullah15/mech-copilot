@@ -2124,10 +2124,10 @@ export class EngineeringAgent {
             `#### Calculated Stresses & Margins:\n` +
             `- **Torsional Shear Stress ($\\tau$):** **${analysisRes.torsionalShearMPa?.toFixed(1)} MPa** ($\\tau = 16T/\\pi d^3$)\n` +
             `- **Bending Normal Stress ($\\sigma_b$):** **${analysisRes.bendingStressMPa?.toFixed(1)} MPa** ($\\sigma_b = 32M/\\pi d^3$)\n` +
-            `- **Selected-Criterion Equivalent Stress (${currentParams.criterion}):** **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**\n` +
+            `- **Selected-Criterion Equivalent Stress (${analysisParams.criterion}):** **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**\n` +
             `- **Yield Strength ($S_y$):** ${Sy} MPa\n` +
-            `- **Factor of Safety ($n$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Target: ${currentParams.safetyFactor}x, Status: **${valRes.overallStatus}**)\n` +
-            `- **Max Centerline Deflection:** **${analysisRes.maxDeflectionMm?.toFixed(3)} mm** (Allowable: ${(L / currentParams.deflectionLimitRatio).toFixed(3)} mm, L/${currentParams.deflectionLimitRatio})\\n\\n` +
+            `- **Factor of Safety ($n$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Target: ${analysisParams.safetyFactor}x, Status: **${valRes.overallStatus}**)\n` +
+            `- **Max Centerline Deflection:** **${analysisRes.maxDeflectionMm?.toFixed(3)} mm** (Allowable: ${analysisRes.allowableDeflectionMm?.toFixed(3) ?? 'not reported'} mm)\\n\\n` +
             `> **Design Assessment:** ${valRes.remediationAdvice}`,
         },
         toolsUsed,
