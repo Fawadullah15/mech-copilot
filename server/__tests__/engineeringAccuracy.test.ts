@@ -62,6 +62,48 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     assert.ok(requiredDiameter.properties.allowableShearStressMPa);
   });
 
+  it('binds full shaft analysis to saved project inputs and rejects model-supplied overrides', () => {
+    const parameters = {
+      materialId: 'aisi-4140',
+      diameter: 50,
+      length: 320,
+      torque: 500,
+      force: 2500,
+      rpm: 1450,
+      safetyFactor: 2,
+      temperature: 20,
+      bendingLoadCase: 'simply_supported_midspan_point',
+      criterion: 'Von Mises',
+      deflectionLimitRatio: 1000,
+    };
+    const project = createProject({ name: 'Saved Input Solver Gate', parameters });
+    const args = {
+      torqueNm: 500, radialForceN: 2500, diameterMm: 50, lengthMm: 320,
+      rpm: 1450, yieldStrengthMPa: 655, tensileStrengthMPa: 1020,
+      elasticModulusGPa: 205, targetSafetyFactor: 2, operatingTempC: 20,
+      bendingLoadCase: 'simply_supported_midspan_point',
+      criterion: 'Von Mises', deflectionLimitRatio: 1000,
+    };
+
+    const result = JSON.parse(executeEngineeringTool(
+      'run_full_shaft_analysis', JSON.stringify(args), { projectId: project.id }
+    ));
+    assert.strictEqual(result.success, true, result.error);
+    assert.strictEqual(result.projectId, project.id);
+    assert.strictEqual(result.persistenceStatus, 'saved_project_context');
+    assert.strictEqual(result.overallStatus, 'REVIEW_REQUIRED');
+
+    const conflict = JSON.parse(executeEngineeringTool(
+      'run_full_shaft_analysis', JSON.stringify({ ...args, torqueNm: 900 }), { projectId: project.id }
+    ));
+    assert.strictEqual(conflict.success, false);
+    assert.match(conflict.error, /does not match saved project input torque/i);
+
+    const unbound = JSON.parse(executeEngineeringTool('run_full_shaft_analysis', JSON.stringify(args)));
+    assert.strictEqual(unbound.success, false);
+    assert.match(unbound.error, /saved project or an explicit one-run parameter context/i);
+  });
+
   it('does not allow caller-supplied results to bypass deterministic structural shaft validation', () => {
     const project = createProject({
       name: 'Caller Supplied Structural Result Must Block',
