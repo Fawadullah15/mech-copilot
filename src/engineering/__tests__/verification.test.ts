@@ -599,3 +599,45 @@ describe('Strict shaft sizing intake and explicit load-case contract', () => {
     assert.ok(result.assumptions.some((assumption) => assumption.includes('Peak bending moment is supplied directly')));
   });
 });
+
+
+describe('Beam model input safeguards', () => {
+  test('bending refuses force and span when support/load arrangement is absent', () => {
+    const result = calculateShaftBending({
+      force: 12000,
+      length: 320,
+      diameter: 45
+    });
+    assert.strictEqual(result.status, 'fail');
+    assert.ok(result.warnings.some((warning) => warning.includes('Select the supported')));
+  });
+
+  test('deflection refuses to calculate without an explicit beam model', () => {
+    const result = calculateShaftDeflection({
+      force: 12000,
+      length: 320,
+      diameter: 45,
+      elasticModulus: 205
+    });
+    assert.strictEqual(result.status, 'fail');
+    assert.ok(result.warnings.some((warning) => warning.includes('Select the supported')));
+  });
+
+  test('full shaft analysis refuses to size a force/span case without a declared load case', () => {
+    assert.throws(
+      () => calculateFullShaftAnalysis({
+        torqueNm: 500,
+        radialForceN: 12000,
+        diameterMm: 45,
+        lengthMm: 320,
+        rpm: 1450,
+        yieldStrengthMPa: 655,
+        tensileStrengthMPa: 1020,
+        elasticModulusGPa: 205,
+        targetSafetyFactor: 2,
+        operatingTempC: 60
+      }),
+      /Specify the supported load case explicitly/
+    );
+  });
+});
