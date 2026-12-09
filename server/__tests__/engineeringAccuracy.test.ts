@@ -245,6 +245,49 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     assert.match(res.error, /yieldStrengthMPa/i);
   });
 
+  it('requires an explicit project selection instead of silently validating the most recent project', () => {
+    createProject({
+      name: 'Do Not Implicitly Select This Project',
+      parameters: {
+        materialId: 'aisi-4140', diameter: 45, length: 320, torque: 500, force: 2500,
+        rpm: 1450, safetyFactor: 2, temperature: 20,
+        bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises', deflectionLimitRatio: 1000,
+      },
+    });
+    const result = JSON.parse(executeEngineeringTool('validate_design', JSON.stringify({})));
+    assert.strictEqual(result.success, false);
+    assert.match(result.error, /explicit projectId or active project context/i);
+  });
+
+  it('does not mark minimum-diameter sizing as a design approval or a final PASS', () => {
+    const result = JSON.parse(executeEngineeringTool('calculate_required_shaft_diameter', JSON.stringify({
+      torqueNm: 500, radialForceN: 2500, lengthMm: 320,
+      bendingLoadCase: 'simply_supported_midspan_point',
+      yieldStrengthMPa: 655, safetyFactor: 2, criterion: 'Von Mises',
+    })));
+    assert.strictEqual(result.calculationStatus, 'CALCULATED');
+    assert.strictEqual(result.overallStatus, 'REVIEW_REQUIRED');
+    assert.ok(Array.isArray(result.notEvaluatedChecks));
+    assert.ok(result.notEvaluatedChecks.some((item: string) => /fatigue/i.test(item)));
+  });
+
+  it('rejects a caller-supplied FoS that conflicts with Sy divided by equivalent stress', () => {
+    const project = createProject({
+      name: 'Inconsistent FoS Result Validation',
+      parameters: {
+        materialId: 'aisi-4140', length: 320, safetyFactor: 2, deflectionLimitRatio: 1000,
+      },
+    });
+    const result = JSON.parse(executeEngineeringTool('validate_design_results', JSON.stringify({
+      projectId: project.id, equivalentStressMPa: 200, yieldStrengthMPa: 655,
+      maxDeflectionMm: 0.1, lengthMm: 320, safetyFactor: 99,
+      targetSafetyFactor: 2, deflectionLimitRatio: 1000,
+    })));
+    assert.strictEqual(result.success, false);
+    assert.strictEqual(result.overallStatus, 'UNAVAILABLE');
+    assert.ok(result.missingInputs.some((item: string) => /factor of safety consistent/i.test(item)));
+  });
+
   it('matches an independent combined-stress reference for server-side required shaft diameter', () => {
     const torqueNm = 500;
     const radialForceN = 2500;
