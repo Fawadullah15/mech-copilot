@@ -5176,7 +5176,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         radialForceN: parsed.radialForceN,
         lengthMm: parsed.lengthMm,
         diameterMm: parsed.diameterMm,
-        elasticModulusGPa: parsed.elasticModulusGPa || 205,
+        elasticModulusGPa: parsed.elasticModulusGPa,
         maxDeflectionMm: Math.round(deltaMax_mm * 1000) / 1000,
         allowableDeflectionMm: Math.round(allowableDeflection_mm * 1000) / 1000,
         slopeAtSupportsRad: Math.round(slopeRad * 100000) / 100000,
