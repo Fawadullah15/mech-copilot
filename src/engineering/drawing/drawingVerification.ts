@@ -143,7 +143,7 @@ export function runDesignVerification(
 
   if (analysis) {
     if (typeof analysis.vonMisesStress === 'number' && Number.isFinite(analysis.vonMisesStress) && analysis.vonMisesStress >= 0) {
-      calcStatus = analysis.status === 'fail' ? 'Failed' : analysis.status === 'warning' ? 'Warning' : 'Passed';
+      calcStatus = analysis.status === 'fail' ? 'Failed' : analysis.status === 'pass' ? 'Passed' : 'Warning';
       evaluatedStressStr = `σ_eq = ${analysis.vonMisesStress.toFixed(1)} MPa`;
       calcMsg = analysis.status === 'warning'
         ? `Solver completed with a warning. Equivalent stress = ${analysis.vonMisesStress.toFixed(1)} MPa. Review the analysis caveats before relying on this value.`
@@ -186,9 +186,9 @@ export function runDesignVerification(
       fosMsg = fosVal < 1
         ? `CRITICAL FAILURE: Calculated FoS (${fosVal.toFixed(2)}) is below 1.0 and the specified target (${targetFos.toFixed(2)}). The analysis solver also reports failure.`
         : `The analysis reports failure; the displayed FoS (${fosVal.toFixed(2)}) must not be treated as an accepted result.`;
-    } else if (analysis?.status === 'warning') {
+    } else if (analysis?.status !== 'pass') {
       fosStatus = 'Warning';
-      fosMsg = `Displayed FoS = ${fosVal.toFixed(2)} against target ${targetFos.toFixed(2)}, but the analysis has unresolved warnings. This is not a verified pass.`;
+      fosMsg = `Displayed FoS = ${fosVal.toFixed(2)} against target ${targetFos.toFixed(2)}, but the analysis status is not a verified pass. This result requires review.`;
     } else if (fosVal >= targetFos) {
       fosStatus = 'Passed';
       fosMsg = `Calculated FoS (${fosVal.toFixed(2)}) meets the explicitly specified target (${targetFos.toFixed(2)}).`;
