@@ -195,17 +195,21 @@ describe('Combined Stress: Von Mises vs Tresca Criteria', () => {
     assert.ok(vm.result.factorOfSafety >= tresca.result.factorOfSafety);
   });
 
-  it('rejects zero or negative yield strength with fail status', () => {
-    const invalidSy = calculateCombinedStress({
+  it('rejects zero or negative yield strength instead of returning fabricated zero stresses', () => {
+    assert.throws(() => calculateCombinedStress({
       bendingStressMPa: 100,
       shearStressMPa: 40,
       yieldStrengthMPa: 0,
       criterion: 'Von Mises',
       targetSafetyFactor: 2.0
-    });
-    assert.strictEqual(invalidSy.status, 'fail');
-    assert.strictEqual(invalidSy.displayValue, 'Invalid Input');
-    assert.ok(invalidSy.warnings.some((w) => w.includes('positive numeric values')));
+    }), /verified positive yield strength/i);
+    assert.throws(() => calculateCombinedStress({
+      bendingStressMPa: 0,
+      shearStressMPa: 0,
+      yieldStrengthMPa: 250,
+      criterion: 'Von Mises',
+      targetSafetyFactor: 2.0
+    }), /at least one non-zero applied stress/i);
   });
 });
 
