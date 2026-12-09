@@ -63,8 +63,8 @@ export function solveMinimumShaftDiameterCombined(
   if (!finite(inputs.yieldStrengthMPa) || inputs.yieldStrengthMPa <= 0) {
     issues.push('A verified material yield strength greater than zero MPa is required.');
   }
-  if (!finite(inputs.targetSafetyFactor) || inputs.targetSafetyFactor <= 0) {
-    issues.push('A positive target factor of safety is required; no default is applied.');
+  if (!finite(inputs.targetSafetyFactor) || inputs.targetSafetyFactor < 1) {
+    issues.push('An explicit target factor of safety of at least 1.0 is required; no default is applied.');
   }
 
   let M_Nm: number | undefined;
