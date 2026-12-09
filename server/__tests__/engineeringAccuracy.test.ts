@@ -109,7 +109,7 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     const ver = JSON.parse(verRaw);
     assert.strictEqual(ver.success, true);
     assert.strictEqual(ver.overallStatus, 'Not checked', 'Drawing and tolerance checks remain unevaluated without evidence');
-    const deflectionCheck = ver.checks.find((check: any) => check.name === 'Operational Deflection & Vibration Limit');
+    const deflectionCheck = ver.checks.find((check: any) => check.name === 'Deflection Limit Compliance');
     assert.strictEqual(deflectionCheck?.status, 'Passed', 'The explicit deflection check must pass for the supplied shaft');
     assert.ok(ver.checks.some((check: any) => check.name === 'Drawing Sheet Standard Compliance' && check.status === 'Not checked'));
     assert.ok(ver.checks.some((check: any) => check.name === 'ISO Fits & Surface Finish Specification' && check.status === 'Not checked'));
