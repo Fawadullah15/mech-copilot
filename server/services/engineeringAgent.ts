@@ -187,7 +187,7 @@ export class EngineeringAgent {
       };
     }
     const query = userPrompt.toLowerCase();
-    const mutationIntent = /\\b(create|change|update|set|increase|decrease|modify|delete|remove|archive|restore|regenerate|generate|approve|reject|assign|switch|replace)\\b/i.test(userPrompt);
+    const mutationIntent = /\b(create|change|update|set|increase|decrease|modify|delete|remove|archive|restore|regenerate|generate|approve|reject|assign|switch|replace)\b/i.test(userPrompt);
     if (this.context.userRole === 'viewer' && mutationIntent) {
       return {
         message: { role: 'assistant', content: 'This action is not permitted for the viewer role. Ask a project owner or engineer with the required permission to perform the change.' },
