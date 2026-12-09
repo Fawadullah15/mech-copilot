@@ -43,6 +43,7 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
       if (parsed.safetyFactor !== undefined) patch.safetyFactor = parsed.safetyFactor;
       if (parsed.diameter !== undefined) patch.diameter = parsed.diameter;
       if (parsed.length !== undefined) patch.length = parsed.length;
+      if (parsed.force !== undefined) patch.force = parsed.force;
       const matchedMaterial = parsed.material
         ? allMaterials.find((material) =>
             material.name.toLowerCase().includes(parsed.material!.toLowerCase()) ||
@@ -62,6 +63,7 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
             ...(parsed.safetyFactor !== undefined ? { safetyFactor: parsed.safetyFactor } : {}),
             ...(parsed.diameter !== undefined ? { diameter: parsed.diameter } : {}),
             ...(parsed.length !== undefined ? { length: parsed.length } : {}),
+            ...(parsed.force !== undefined ? { force: parsed.force } : {}),
             ...(matchedMaterial ? { materialId: matchedMaterial.id } : {}),
             bendingLoadCase,
           },
