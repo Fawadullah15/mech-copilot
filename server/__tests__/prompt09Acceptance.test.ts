@@ -515,7 +515,21 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
       const L = 320;
       const Sy = 655;
 
+      const benchmarkProject = createProject({
+        name: 'Prompt 09 Saved Benchmark Shaft',
+        parameters: {
+          materialId: 'aisi-4140',
+          diameter: d,
+          length: L,
+          torque: T,
+          force: F,
+          rpm: 1450,
+          safetyFactor: 2,
+          ...COMPLETE_SHAFT_INPUTS,
+        },
+      });
       const rawResult = executeEngineeringTool('run_complete_shaft_analysis', JSON.stringify({
+        projectId: benchmarkProject.id,
         diameterMm: d,
         lengthMm: L,
         torqueNm: T,
