@@ -233,6 +233,7 @@ export const calculateCombinedStressSchema = z.object({
 export const calculateFactorOfSafetySchema = z.object({
   equivalentStressMPa: z.number().positive().describe('Equivalent stress in MPa (von Mises or Tresca)'),
   yieldStrengthMPa: z.number().positive().describe('Material tensile yield strength Sy in MPa'),
+  targetSafetyFactor: z.number().positive().describe('Explicit target factor of safety'),
   targetSafetyFactor: z.number().positive().describe('Explicit required design safety factor'),
 });
 
@@ -5238,7 +5239,8 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         trescaFoS: Math.round(fosTr * 100) / 100,
         governingCriterion: 'Tresca (Maximum Shear Stress Theory - Conservative)',
         governingFoS: Math.round(Math.min(fosVm, fosTr) * 100) / 100,
-        status: Math.min(fosVm, fosTr) >= 2.0 ? 'PASS' : 'FAIL',
+        targetSafetyFactor: parsed.targetSafetyFactor,
+        status: Math.min(fosVm, fosTr) >= parsed.targetSafetyFactor ? 'PASS' : 'FAIL',
       }, null, 2);
     }
 
