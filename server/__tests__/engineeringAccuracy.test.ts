@@ -165,9 +165,9 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     const targetSafetyFactor = 2;
     const bendingMomentNm = radialForceN * (lengthMm / 1000) / 4;
     const expectedDiameterMm = Math.cbrt(
-      (16 * targetSafetyFactor / (Math.PI * yieldStrengthMPa)) *
+      (16 * 1000 * targetSafetyFactor / (Math.PI * yieldStrengthMPa)) *
       Math.sqrt(4 * bendingMomentNm ** 2 + 3 * torqueNm ** 2)
-    ) * 1000;
+    );
 
     const raw = executeEngineeringTool('calculate_required_shaft_diameter', JSON.stringify({
       torqueNm,
