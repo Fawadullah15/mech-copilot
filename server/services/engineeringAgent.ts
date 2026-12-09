@@ -1710,12 +1710,41 @@ export class EngineeringAgent {
       const mat1045 = mat1045Res.material || materials.find((m) => m.id === 'aisi-1045')!;
       const mat4140 = mat4140Res.material || materials.find((m) => m.id === 'aisi-4140')!;
 
-      // 2. Select AISI 4140 based on deterministic engineering comparison
-      callTool('select_material', { projectId: projId, materialId: 'aisi-4140' });
+      const yieldDeltaPct = ((mat4140.yieldStrength - mat1045.yieldStrength) / mat1045.yieldStrength) * 100;
+      const tensileDeltaPct = ((mat4140.tensileStrength - mat1045.tensileStrength) / mat1045.tensileStrength) * 100;
+      if (
+        !Number.isFinite(mat1045.yieldStrength) || mat1045.yieldStrength <= 0 ||
+        !Number.isFinite(mat1045.tensileStrength) || mat1045.tensileStrength <= 0 ||
+        !Number.isFinite(mat1045.elasticModulus) || mat1045.elasticModulus <= 0 ||
+        !Number.isFinite(mat4140.yieldStrength) || mat4140.yieldStrength <= 0 ||
+        !Number.isFinite(mat4140.tensileStrength) || mat4140.tensileStrength <= 0 ||
+        !Number.isFinite(mat4140.elasticModulus) || mat4140.elasticModulus <= 0
+      ) {
+        throw new Error('Material comparison blocked: both catalog entries must contain valid Sy, Su and E values.');
+      }
 
-      // 3. Recalculate results for AISI 4140
+      // Material assignment is approval-gated. Do not analyse or save a change before approval.
+      callTool('select_material', { projectId: projId, materialId: 'aisi-4140' });
+      if (toolLogs[toolLogs.length - 1]?.status === 'awaiting_approval') {
+        return {
+          message: {
+            role: 'assistant',
+            content: `AISI 4140 has higher catalog yield and tensile strength than AISI 1045 in the current records. The material change has been submitted for approval. No assignment, recalculation or revision is claimed until approval is completed. Fatigue life and manufacturing suitability remain unevaluated.`,
+          },
+          toolsUsed,
+          toolExecutionLogs: toolLogs,
+          actions,
+          operationState: 'Waiting for Information',
+          provider: 'offline',
+          providerStatus: 'Material Selection Awaiting Approval',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+
+      // 3. Recalculate results using the explicitly selected catalog material
       const analysis4140 = callTool('run_complete_shaft_analysis', {
         projectId: projId,
+        materialId: 'aisi-4140',
         diameterMm: d,
         lengthMm: L,
         torqueNm: T,
@@ -1733,31 +1762,33 @@ export class EngineeringAgent {
         maxDeflectionMm: analysis4140.maxDeflectionMm,
         lengthMm: L,
         safetyFactor: analysis4140.safetyFactor,
+        targetSafetyFactor: comparisonParams.safetyFactor,
+        deflectionLimitRatio: comparisonParams.deflectionLimitRatio,
       });
 
       // 5. Save revision
       callTool('save_project', {
         projectId: projId,
         label: 'Material Selection: AISI 4140 Alloy Steel Assigned',
-        notes: `Compared AISI 1045 (Sy=530 MPa, Su=625 MPa) vs AISI 4140 (Sy=655 MPa, Su=1020 MPa). Selected AISI 4140 for superior fatigue resistance and 23.6% higher yield margin under 500 N*m torque. Recalculated FoS: ${analysis4140.safetyFactor?.toFixed(2)}x.`,
+        notes: `Compared ${mat1045.name} (Sy=${mat1045.yieldStrength} MPa, Su=${mat1045.tensileStrength} MPa) with ${mat4140.name} (Sy=${mat4140.yieldStrength} MPa, Su=${mat4140.tensileStrength} MPa). AISI 4140 was selected for higher catalog static strength. Fatigue life, heat-treatment condition and manufacturing suitability were not evaluated. Recalculated FoS: ${analysis4140.safetyFactor?.toFixed(2)}x (${analysis4140.status}).`,
       });
 
       return {
         message: {
           role: 'assistant',
-          content: `### 🔬 Comparative Material Analysis & Certified Selection\n\n` +
+          content: `### 🔬 Comparative Material Analysis\n\n` +
             `Retrieved mechanical properties from the certified material database to compare **AISI 1045** against **AISI 4140** for this rotary power transmission shaft:\n\n` +
             `| Mechanical Property | AISI 1045 Carbon Steel | AISI 4140 Alloy Steel | Delta / Engineering Significance |\n` +
             `| :--- | :--- | :--- | :--- |\n` +
-            `| **Classification** | Medium Carbon Steel | Cr-Mo Alloy Steel | Alloyed with Cr & Mo for hardenability |\n` +
-            `| **Tensile Yield Strength ($S_y$)** | **530 MPa** | **655 MPa** | **+23.6% higher yield resistance** |\n` +
-            `| **Ultimate Tensile Strength ($S_{ut}$)** | **625 MPa** | **1020 MPa** | **+63.2% higher ultimate strength** |\n` +
-            `| **Elastic Modulus ($E$)** | **205 GPa** | **205 GPa** | Identical flexural stiffness & deflection |\n` +
-            `| **Fatigue Endurance ($S_e' \\approx 0.5 S_{ut}$)** | **~312 MPa** | **~510 MPa** | **+63.5% higher rotating bending fatigue limit** |\n` +
-            `| **Machinability / Cost** | High (64%) / Low | Medium (65%) / Medium | AISI 4140 offers superior strength-to-weight |\n\n` +
-            `#### 💡 Engineering Recommendation & Basis:\n` +
-            `- **Why AISI 4140 is More Suitable:** Under continuous transmission of **${T} N·m** at **${rpm} RPM** with transverse bending, the critical failure mode is cyclic fatigue initiation at transition shoulders and DIN 6885-1 keyways ($K_t \\approx 2.4$). AISI 4140's superior endurance limit ($S_e' \\approx 510\\text{ MPa}$) provides long-life fatigue integrity and allows a more compact shaft envelope.\n` +
-            `- **Applied Action:** Assigned **AISI 4140** to project \`${projId}\`.\n` +
+            `| **Catalog category** | ${mat1045.category} | ${mat4140.category} | As recorded in the material catalog |\n` +
+            `| **Tensile Yield Strength ($S_y$)** | **${mat1045.yieldStrength} MPa** | **${mat4140.yieldStrength} MPa** | **${yieldDeltaPct.toFixed(1)}% difference** |\n` +
+            `| **Ultimate Tensile Strength ($S_{ut}$)** | **${mat1045.tensileStrength} MPa** | **${mat4140.tensileStrength} MPa** | **${tensileDeltaPct.toFixed(1)}% difference** |\n` +
+            `| **Elastic Modulus ($E$)** | **${mat1045.elasticModulus} GPa** | **${mat4140.elasticModulus} GPa** | Catalog values |\n` +
+            `\n` +
+            `#### Comparison Scope & Decision Basis:\n` +
+            `- This comparison uses catalog static strength and stiffness values only; it does not establish fatigue life or overall manufacturing suitability.\n` +
+            `- Heat treatment, notch sensitivity, cyclic loading, corrosion, machinability, cost and supplier certification require separate review.\n` +
+            `- **Applied Action:** AISI 4140 was assigned to project \`${projId}\` after the approval gate completed.\n` +
             `- **Recalculated Stresses:** Equivalent stress $\\sigma_{\\text{vm}} = \\mathbf{${analysis4140.equivalentStressMPa?.toFixed(1)}\\text{ MPa}}$, achieving Factor of Safety $n = \\mathbf{${analysis4140.safetyFactor?.toFixed(2)}x}$ (Solver status: **${String(analysis4140.status || 'not reported').toUpperCase()}**).\n` +
             `- **Audit Checkpoint:** Project milestone saved in SQLite.`,
         },
