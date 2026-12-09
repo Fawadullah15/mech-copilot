@@ -4165,9 +4165,13 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         }
       }
       const params = {
-        diameter: proj?.parameters.diameter || 45,
-        length: proj?.parameters.length || 320,
+        diameter: proj?.parameters.diameter,
+        length: proj?.parameters.length,
       };
+      if (!proj || typeof params.diameter !== 'number' || !Number.isFinite(params.diameter) || params.diameter <= 0 ||
+          typeof params.length !== 'number' || !Number.isFinite(params.length) || params.length <= 0) {
+        return JSON.stringify({ success: false, tool: name, status: 'INPUT_INCOMPLETE', error: 'Recorded positive shaft diameter and length are required for drawing validation.' });
+      }
       const geom = computeShaftGeometryModel(params as any);
       const layout = computeDrawingLayout(params as any, 'A3', 'landscape', 'first-angle');
       const dimensions = generateDrawingDimensions(layout, params as any);
@@ -4964,8 +4968,12 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     if (name === 'get_model_geometry') {
       const parsed = getModelGeometrySchema.parse(args);
       const p = resolveTargetProject(parsed.projectId);
-      const d = parsed.diameterMm || p?.parameters?.diameter || 45;
-      const L = parsed.lengthMm || p?.parameters?.length || 320;
+      const d = parsed.diameterMm ?? p?.parameters?.diameter;
+      const L = parsed.lengthMm ?? p?.parameters?.length;
+      if (typeof d !== 'number' || !Number.isFinite(d) || d <= 0 ||
+          typeof L !== 'number' || !Number.isFinite(L) || L <= 0) {
+        return JSON.stringify({ success: false, tool: name, status: 'INPUT_INCOMPLETE', error: 'Positive shaft diameter and length are required to retrieve model geometry.' });
+      }
       const geom = computeShaftGeometryModel({ diameter: d, length: L } as any);
       const vol = Math.round(Math.PI * Math.pow(d / 2, 2) * L);
       const mass = Math.round((vol * 1e-9 * 7850) * 1000) / 1000;
@@ -4994,8 +5002,12 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     if (name === 'regenerate_model') {
       const parsed = regenerateModelSchema.parse(args);
       const p = resolveTargetProject(parsed.projectId);
-      const d = parsed.diameterMm || p?.parameters?.diameter || 45;
-      const L = parsed.lengthMm || p?.parameters?.length || 320;
+      const d = parsed.diameterMm ?? p?.parameters?.diameter;
+      const L = parsed.lengthMm ?? p?.parameters?.length;
+      if (typeof d !== 'number' || !Number.isFinite(d) || d <= 0 ||
+          typeof L !== 'number' || !Number.isFinite(L) || L <= 0) {
+        return JSON.stringify({ success: false, tool: name, status: 'INPUT_INCOMPLETE', error: 'Positive shaft diameter and length are required before model regeneration.' });
+      }
       const geom = computeShaftGeometryModel({ diameter: d, length: L } as any);
       const meshValid = d > 0 && L > 0 && geom.mainDia > 0 && geom.journalDia > 0;
       const nowIso = new Date().toISOString();
@@ -5052,8 +5064,12 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     if (name === 'get_model_dimensions') {
       const parsed = getModelDimensionsSchema.parse(args);
       const p = resolveTargetProject(parsed.projectId);
-      const d = parsed.diameterMm || p?.parameters?.diameter || 45;
-      const L = parsed.lengthMm || p?.parameters?.length || 320;
+      const d = parsed.diameterMm ?? p?.parameters?.diameter;
+      const L = parsed.lengthMm ?? p?.parameters?.length;
+      if (typeof d !== 'number' || !Number.isFinite(d) || d <= 0 ||
+          typeof L !== 'number' || !Number.isFinite(L) || L <= 0) {
+        return JSON.stringify({ success: false, tool: name, status: 'INPUT_INCOMPLETE', error: 'Positive shaft diameter and length are required to retrieve model dimensions.' });
+      }
 
       return JSON.stringify({
         success: true,
