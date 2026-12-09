@@ -196,7 +196,8 @@ describe('Verification does not substitute visual geometry defaults or unverifie
   };
 
   it('fails geometry completeness when shaft dimensions are absent instead of using the 45 x 320 visual defaults', () => {
-    const report = runDesignVerification({ ...completeParams, diameter: undefined, length: undefined }, verifiedMaterial, validAnalysis);
+    const missingGeometry = { ...completeParams, diameter: undefined, length: undefined } as unknown as DesignParameters;
+    const report = runDesignVerification(missingGeometry, verifiedMaterial, validAnalysis);
     assert.strictEqual(report.checks.find((item) => item.category === 'GEOMETRY')!.status, 'Failed');
     assert.match(report.checks.find((item) => item.category === 'GEOMETRY')!.message, /explicit finite positive/i);
   });
