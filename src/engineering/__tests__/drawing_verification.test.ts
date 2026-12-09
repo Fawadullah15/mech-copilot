@@ -27,6 +27,8 @@ describe('9-Point Engineering Design Verification Matrix Tests', () => {
     rpm: 1450,
     safetyFactor: 2.0,
     temperature: 20,
+    bendingLoadCase: 'simply_supported_midspan_point',
+    deflectionLimitRatio: 1000,
   };
 
   const passingAnalysis: AnalysisResult = {
@@ -43,12 +45,13 @@ describe('9-Point Engineering Design Verification Matrix Tests', () => {
     statusMessage: 'OK',
   };
 
-  it('evaluates all 9 verification categories and passes a compliant design', () => {
+  it('evaluates supported static checks and leaves drawing and tolerance checks unevaluated without evidence', () => {
     const report = runDesignVerification(validParams, validMaterial, passingAnalysis);
 
     assert.strictEqual(report.totalChecks, 9);
     assert.strictEqual(report.failedCount, 0);
-    assert.strictEqual(report.overallStatus, 'Passed');
+    assert.strictEqual(report.notCheckedCount, 2);
+    assert.strictEqual(report.overallStatus, 'Not checked');
 
     const categories = report.checks.map((c) => c.category);
     assert.ok(categories.includes('GEOMETRY'));
@@ -67,6 +70,9 @@ describe('9-Point Engineering Design Verification Matrix Tests', () => {
 
     const fosCheck = report.checks.find((c) => c.category === 'SAFETY_FACTOR')!;
     assert.strictEqual(fosCheck.status, 'Passed');
+    assert.strictEqual(report.checks.find((c) => c.category === 'DRAWING')!.status, 'Not checked');
+    assert.strictEqual(report.checks.find((c) => c.category === 'TOLERANCES')!.status, 'Not checked');
+    assert.strictEqual(report.checks.find((c) => c.category === 'WARNINGS')!.status, 'Passed');
   });
 
   it('flags warning when slenderness ratio L/D > 40', () => {
@@ -118,5 +124,51 @@ describe('9-Point Engineering Design Verification Matrix Tests', () => {
     const matCheck = report.checks.find((c) => c.category === 'MATERIAL')!;
     assert.strictEqual(matCheck.status, 'Failed');
     assert.strictEqual(report.overallStatus, 'Failed');
+  });
+});
+
+
+describe('Verification must not invent safety or deflection limits', () => {
+  const material: Material = {
+    id: 'test-steel', name: 'Test Steel', category: 'Alloy Steel', yieldStrength: 500,
+    tensileStrength: 700, density: 7800, elasticModulus: 200, poissonsRatio: 0.3,
+    thermalExpansion: 12, costCategory: 'Medium', description: 'Test material',
+  };
+  const analysis: AnalysisResult = {
+    shearStress: 20, bendingStress: 30, vonMisesStress: 60, equivalentStress: 60,
+    yieldStrength: 500, factorOfSafety: 8.33, maxDeflection: 0.1, torqueCapacity: 1000,
+    fatigueLife: 1e6, status: 'pass', statusMessage: 'test result',
+  };
+  const complete: DesignParameters = {
+    materialId: material.id, diameter: 40, length: 400, torque: 200, force: 1000,
+    rpm: 1000, safetyFactor: 2, temperature: 20,
+    bendingLoadCase: 'simply_supported_midspan_point', deflectionLimitRatio: 1000,
+  };
+
+  it('does not apply a 2.0 target FoS when the project has no explicit target', () => {
+    const report = runDesignVerification({ ...complete, safetyFactor: undefined }, material, analysis);
+    const check = report.checks.find((item) => item.category === 'SAFETY_FACTOR')!;
+    assert.strictEqual(check.status, 'Not checked');
+    assert.match(check.requiredValue, /explicit positive target/i);
+  });
+
+  it('does not apply an L/1000 deflection limit when the project has no explicit limit', () => {
+    const report = runDesignVerification({ ...complete, deflectionLimitRatio: undefined }, material, analysis);
+    const check = report.checks.find((item) => item.category === 'WARNINGS')!;
+    assert.strictEqual(check.status, 'Not checked');
+    assert.match(check.requiredValue, /explicit positive deflection/i);
+  });
+
+  it('does not report drawing or tolerance compliance without evidence', () => {
+    const report = runDesignVerification(complete, material, analysis);
+    assert.strictEqual(report.checks.find((item) => item.category === 'DRAWING')!.status, 'Not checked');
+    assert.strictEqual(report.checks.find((item) => item.category === 'TOLERANCES')!.status, 'Not checked');
+  });
+
+  it('rejects negative and non-finite transverse force in input completeness checks', () => {
+    for (const force of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const report = runDesignVerification({ ...complete, force }, material, analysis);
+      assert.strictEqual(report.checks.find((item) => item.category === 'INPUTS')!.status, 'Failed');
+    }
   });
 });
