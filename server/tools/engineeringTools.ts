@@ -96,7 +96,7 @@ export const updateProjectSchema = z.object({
   status: z.string().optional().describe('Updated lifecycle status (Draft, Active, In Progress, Review, Completed, Archived)'),
   tags: z.array(z.string()).optional().describe('Updated project tags'),
   expectedVersion: z.number().int().positive().optional().describe('Optional optimistic lock version'),
-  materialId: z.string().optional().describe('Certified material identifier'),
+  materialId: z.string().optional().describe('Catalog material identifier'),
   diameter: z.number().positive().optional().describe('Shaft outer diameter in mm'),
   length: z.number().positive().optional().describe('Shaft span length in mm'),
   torque: z.number().nonnegative().optional().describe('Transmitted torque in N·m'),
@@ -285,7 +285,7 @@ export const getMaterialPropertiesSchema = z.object({
 });
 
 export const updateMaterialSelectionSchema = z.object({
-  materialId: z.string().describe('Selected material identifier from certified engineering database'),
+  materialId: z.string().describe('Selected material identifier from catalog engineering database'),
   projectId: z.string().optional().describe('Target project identifier'),
 });
 
@@ -468,7 +468,7 @@ export const setSupportConditionsSchema = z.object({
 
 export const setMaterialSchema = z.object({
   projectId: z.string().optional().describe('Project identifier to update.'),
-  materialId: z.string().min(1).describe('Certified material identifier (e.g. "aisi-4140", "aisi-1045", "6061-t6")'),
+  materialId: z.string().min(1).describe('Catalog material identifier (e.g. "aisi-4140", "aisi-1045", "6061-t6")'),
 });
 
 export const setDesignFactorSchema = z.object({
@@ -492,7 +492,7 @@ export const validateEngineeringInputsSchema = z.object({
 
 // Group C: Materials Tools
 export const getMaterialDetailsSchema = z.object({
-  materialId: z.string().min(1).describe('Certified material identifier or alloy name'),
+  materialId: z.string().min(1).describe('Catalog material identifier or alloy name'),
 });
 
 export const compareMaterialsSchema = z.object({
@@ -500,7 +500,7 @@ export const compareMaterialsSchema = z.object({
 });
 
 export const selectMaterialSchema = z.object({
-  materialId: z.string().min(1).describe('Certified material identifier to assign'),
+  materialId: z.string().min(1).describe('Catalog material identifier to assign'),
   projectId: z.string().optional().describe('Target project identifier'),
 });
 
@@ -1688,7 +1688,7 @@ export const engineeringTools = [
     type: 'function' as const,
     function: {
       name: 'update_material_selection',
-      description: 'Assigns a certified engineering material alloy to the active shaft design project.',
+      description: 'Assigns a catalog engineering material alloy to the active shaft design project.',
       parameters: {
         type: 'object',
         properties: {
@@ -2268,7 +2268,7 @@ export const engineeringTools = [
         type: 'object',
         properties: {
           projectId: { type: 'string', description: 'Target project ID' },
-          materialId: { type: 'string', description: 'Certified material ID (e.g. aisi-4140, aisi-1045, 6061-t6)' },
+          materialId: { type: 'string', description: 'Catalog material ID (e.g. aisi-4140, aisi-1045, 6061-t6)' },
         },
         required: ['materialId'],
       },
@@ -2359,7 +2359,7 @@ export const engineeringTools = [
       parameters: {
         type: 'object',
         properties: {
-          materialId: { type: 'string', description: 'Certified material ID' },
+          materialId: { type: 'string', description: 'Catalog material ID' },
           projectId: { type: 'string', description: 'Project ID' },
         },
         required: ['materialId'],
@@ -3404,7 +3404,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         return JSON.stringify({
           success: false,
           tool: name,
-          error: `Material "${parsed.materialId}" not found in certified engineering database. Available materials: ${materials.map((m) => m.id).join(', ')}`,
+          error: `Material "${parsed.materialId}" not found in catalog engineering database. Available materials: ${materials.map((m) => m.id).join(', ')}`,
         });
       }
 
@@ -4677,7 +4677,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const q = parsed.materialId.toLowerCase().trim();
       const mat = materials.find((m) => m.id.toLowerCase() === q || m.name.toLowerCase().includes(q) || (m.designation && m.designation.toLowerCase().includes(q)));
       if (!mat) {
-        return JSON.stringify({ error: `Material '${parsed.materialId}' not found in certified engineering database.` });
+        return JSON.stringify({ error: `Material '${parsed.materialId}' not found in catalog engineering database.` });
       }
       const p = resolveTargetProject(parsed.projectId);
       if (p) {
