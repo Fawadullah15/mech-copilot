@@ -173,11 +173,14 @@ export interface CompositeShaftAnalysisResult {
   bisectionIterations?: number;
 }
 
+export type ShaftBendingLoadCase = 'simply_supported_midspan_point';
+
 export interface SolveMinimumDiameterInputs {
   torqueNm: number;
   radialForceN?: number;
   lengthMm?: number;
   bendingMomentNm?: number;
+  bendingLoadCase?: ShaftBendingLoadCase;
   yieldStrengthMPa: number;
   targetSafetyFactor?: number;
   criterion?: YieldCriterion;
@@ -198,4 +201,5 @@ export interface CombinedDiameterSolution {
   peakBendingMomentNm: number;
   formula: string;
   assumptions: string[];
+  notEvaluatedChecks: string[];
 }
