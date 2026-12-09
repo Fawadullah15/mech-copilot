@@ -1966,6 +1966,14 @@ export class EngineeringAgent {
       const geomRes = callTool('create_shaft_geometry', { diameterMm: d, lengthMm: L });
       const regenRes = callTool('regenerate_model', { diameterMm: d, lengthMm: L });
       const dimsRes = callTool('get_model_dimensions', { diameterMm: d, lengthMm: L });
+      const geometryMaterial = typeof currentParams.materialId === 'string'
+        ? resolveEngineeringMaterial(currentParams.materialId)
+        : null;
+      const boundingBox = dimsRes.dimensions?.boundingBox;
+      const hasValidBoundingBox = !!boundingBox &&
+        [boundingBox.widthMm, boundingBox.heightMm, boundingBox.lengthMm].every(
+          (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0
+        );
 
       return {
         message: {
@@ -1976,9 +1984,9 @@ export class EngineeringAgent {
             `- **Outer Shaft Diameter ($d$):** **⌀${d} mm**\n` +
             `- **Total Span Length ($L$):** **${L} mm**\n` +
             `- **Journal Diameter:** Not specified as a verified project dimension\n` +
-            `- **Bounding Box:** ${dimsRes.dimensions?.boundingBox ? `${dimsRes.dimensions.boundingBox.widthMm} × ${dimsRes.dimensions.boundingBox.heightMm} × ${dimsRes.dimensions.boundingBox.lengthMm} mm` : 'Not reported by geometry inspection'}\n` +
+            `- **Bounding Box:** ${hasValidBoundingBox ? `${boundingBox.widthMm} × ${boundingBox.heightMm} × ${boundingBox.lengthMm} mm` : 'Not reported by geometry inspection'}\n` +
             `- **Volume:** **${typeof geomRes.volumeMm3 === 'number' && Number.isFinite(geomRes.volumeMm3) ? `${geomRes.volumeMm3.toLocaleString()} mm³` : 'Not reported'}**\n` +
-            `- **Estimated Mass:** **${typeof geomRes.estimatedMassKg === 'number' && Number.isFinite(geomRes.estimatedMassKg) ? `${geomRes.estimatedMassKg} kg, using the selected catalog material density` : 'Not evaluated, selected material density is unavailable'}**\n` +
+            `- **Estimated Mass:** **${typeof geomRes.estimatedMassKg === 'number' && Number.isFinite(geomRes.estimatedMassKg) && geometryMaterial && Number.isFinite(geometryMaterial.density) && geometryMaterial.density > 0 ? `${geomRes.estimatedMassKg} kg (${geometryMaterial.name}, density ${geometryMaterial.density} kg/m³)` : 'Not evaluated, selected catalog material density is unavailable'}**\n` +
             `- **Mesh Status:** ${regenRes.meshStatus || 'Not independently reported'} (${typeof regenRes.vertexCount === 'number' && Number.isFinite(regenRes.vertexCount) && regenRes.vertexCount > 0 ? `${regenRes.vertexCount} vertices` : 'vertex count not reported'})\n\n` +
             `*CAD preview generated. Journal fits, shoulders, keyways, tolerances and drawing compliance remain unevaluated unless explicitly specified and checked.*`,
         },
