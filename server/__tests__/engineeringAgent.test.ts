@@ -3,6 +3,7 @@ import assert from 'node:assert';
 import { initDatabase } from '../db/client.ts';
 import { processOfflineChat } from '../services/providers/offlineProvider.js';
 import { getToolMetadata, toolMetadataRegistry, executeEngineeringTool } from '../tools/engineeringTools.js';
+import { ensureTestOwnerSession } from './testAuthHelper.ts';
 
 describe('Prompt 05 Engineering AI Agent & Tool Execution Workflows', () => {
   before(() => {
@@ -135,11 +136,12 @@ describe('Prompt 05 Engineering AI Agent & Tool Execution Workflows', () => {
   // --------------------------------------------------------------------------
   describe('Scenario B: User supplies missing information', () => {
     it('should update project inputs, execute deterministic calculations, and present validated results', () => {
+      const owner = ensureTestOwnerSession();
       const result = processOfflineChat([
         { role: 'user', content: 'Design a shaft for 500 Nm torque and 1450 RPM.' },
         { role: 'assistant', content: 'Please provide missing material and loads.' },
         { role: 'user', content: 'Design the shaft for 500 Nm torque at 1450 RPM using AISI 4140 steel, radial force 2500 N, bearing span 320 mm, safety factor 2.0, operating temperature 60 C, simply supported with a midspan point load, Von Mises criterion and deflection limit L/1000.' }
-      ]);
+      ], undefined, { provider: 'offline', userId: owner.user.id, userRole: 'engineer' });
 
       assert.strictEqual(result.operationState, 'Completed');
       assert.ok(result.toolsUsed.includes('calculate_required_shaft_diameter'));
