@@ -160,11 +160,11 @@ export const retrieveProjectReportsSchema = z.object({
 export const createShaftSchema = z.object({
   diameterMm: z.number().positive().describe('Shaft diameter in millimeters (10 - 500 mm)'),
   lengthMm: z.number().positive().describe('Shaft length in millimeters (50 - 3000 mm)'),
-  materialId: z.string().optional().default('aisi-4140').describe('Assigned material identifier'),
-  torqueNm: z.number().nonnegative().optional().default(500).describe('Applied torque in N·m'),
-  radialForceN: z.number().nonnegative().optional().default(2500).describe('Transverse radial force in N'),
-  rpm: z.number().nonnegative().optional().default(1450).describe('Rotational speed in RPM'),
-  safetyFactor: z.number().positive().optional().default(2.0).describe('Required factor of safety'),
+  materialId: z.string().optional().describe('Assigned material identifier, if known'),
+  torqueNm: z.number().nonnegative().optional().describe('Applied torque in N·m, if known'),
+  radialForceN: z.number().nonnegative().optional().describe('Transverse radial force in N, if known'),
+  rpm: z.number().nonnegative().optional().describe('Rotational speed in RPM, if known'),
+  safetyFactor: z.number().positive().optional().describe('Required factor of safety, if known'),
 });
 
 export const updateShaftSchema = z.object({
@@ -266,6 +266,9 @@ export const validateDesignSchema = z.object({
   rpm: z.number().nonnegative().optional().describe('RPM'),
   materialId: z.string().optional().describe('Material identifier'),
   safetyFactor: z.number().positive().optional().describe('Target safety factor'),
+  bendingLoadCase: z.enum(['simply_supported_midspan_point']).optional().describe('Explicit support and transverse load model'),
+  criterion: z.enum(['Von Mises', 'Tresca']).optional().describe('Yield criterion'),
+  deflectionLimitRatio: z.number().positive().optional().describe('Explicit deflection limit ratio'),
 });
 
 // --- MATERIAL TOOLS ---
@@ -357,24 +360,25 @@ export const runFullShaftAnalysisSchema = z.object({
   elasticModulusGPa: z.number().describe('Material elastic modulus in GPa'),
   targetSafetyFactor: z.number().describe('Target factor of safety'),
   operatingTempC: z.number().describe('Operating temperature in Celsius'),
-  criterion: z.enum(['Tresca', 'Von Mises']).optional().default('Von Mises'),
-  deflectionLimitRatio: z.number().optional().default(1000),
+  bendingLoadCase: z.enum(['simply_supported_midspan_point']),
+  criterion: z.enum(['Tresca', 'Von Mises']),
+  deflectionLimitRatio: z.number().positive(),
 });
 
 const shaftConfigSchema = z.object({
   name: z.string().default('Configuration'),
   materialId: z.string().optional(),
   torqueNm: z.number(),
-  radialForceN: z.number().default(0),
+  radialForceN: z.number().nonnegative(),
   diameterMm: z.number(),
   lengthMm: z.number(),
-  rpm: z.number().default(1450),
+  rpm: z.number().nonnegative(),
   yieldStrengthMPa: z.number().positive().optional(),
   tensileStrengthMPa: z.number().positive().optional(),
   elasticModulusGPa: z.number().positive().optional(),
   densityKgM3: z.number().positive().optional(),
-  targetSafetyFactor: z.number().default(2.0),
-  criterion: z.enum(['Tresca', 'Von Mises']).optional().default('Von Mises'),
+  targetSafetyFactor: z.number().positive(),
+  criterion: z.enum(['Tresca', 'Von Mises']),
 });
 
 export const compareShaftDesignsSchema = z.object({
@@ -3667,8 +3671,8 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'create_shaft' || name === 'update_shaft' || name === 'update_shaft_dimensions') {
       const parsed: any = args;
-      const d = parsed.diameterMm || 45;
-      const L = parsed.lengthMm || 320;
+      const d = parsed.diameterMm;
+      const L = parsed.lengthMm;
       const geom = computeShaftGeometryModel({ diameter: d, length: L } as any);
 
       return JSON.stringify({
@@ -3695,19 +3699,21 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const parsed = getShaftGeometrySchema.parse(args);
       let d = parsed.diameterMm;
       let L = parsed.lengthMm;
-      if (!d || !L) {
+      if (d === undefined || L === undefined) {
         let p = parsed.projectId ? getProjectById(parsed.projectId) : null;
         if (!p) {
           const all = listScopedProjects();
           if (all.length > 0) p = all[all.length - 1];
         }
         if (p) {
-          d = d || p.parameters.diameter || 45;
-          L = L || p.parameters.length || 320;
+          d = d ?? p.parameters.diameter;
+          L = L ?? p.parameters.length;
         }
       }
-      d = d || 45;
-      L = L || 320;
+      if (typeof d !== 'number' || !Number.isFinite(d) || d <= 0 ||
+          typeof L !== 'number' || !Number.isFinite(L) || L <= 0) {
+        return JSON.stringify({ success: false, tool: name, error: 'Shaft geometry requires explicit positive diameterMm and lengthMm, either as arguments or saved project parameters.' }, null, 2);
+      }
 
       const geom = computeShaftGeometryModel({ diameter: d, length: L } as any);
       return JSON.stringify({
