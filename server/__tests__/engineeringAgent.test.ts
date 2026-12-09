@@ -19,6 +19,15 @@ describe('Prompt 05 Engineering AI Agent & Tool Execution Workflows', () => {
     assert.match(result.message.content, /authenticated user session is required/i);
   });
 
+  it('does not infer the most recent project when active project context is absent', () => {
+    const project = createProject({ name: 'Explicit Project Context Test' });
+    const unselectedAgent = new EngineeringAgent();
+    assert.equal(unselectedAgent.getActiveProject(), null);
+
+    const selectedAgent = new EngineeringAgent({ projectId: project.id });
+    assert.equal(selectedAgent.getActiveProject()?.id, project.id);
+  });
+
   // --------------------------------------------------------------------------
   // 1. Tool Registry & Permission Classification Tests (Prompt 05 Section 3 & 6)
   // --------------------------------------------------------------------------
