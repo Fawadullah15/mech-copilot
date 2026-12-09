@@ -71,22 +71,16 @@ export class AnalysisService {
     }
 
     const baseParams = project.parameters ? JSON.parse(project.parameters) : {};
+    // Merge only recorded project inputs and explicit call inputs. Never manufacture
+    // engineering values inside the persistence service.
     const params = {
-      materialId: 'aisi-4140',
-      diameter: 45,
-      length: 320,
-      torque: 500,
-      force: 2500,
-      rpm: 1450,
-      safetyFactor: 2.0,
-      temperature: 60,
-      criterion: 'Von Mises',
-      deflectionLimitRatio: 1000,
       ...baseParams,
       ...(input.parameters || {}),
     };
 
-    const material = resourceService.getMaterialById(params.materialId) || resourceService.getAllMaterials()[0];
+    const material = params.materialId
+      ? resourceService.getMaterialById(params.materialId)
+      : null;
     const startedAt = new Date().toISOString();
     const runId = `anl-${randomUUID().slice(0, 12)}`;
     const analysisType = input.analysisType || 'shaft_structural';
@@ -106,19 +100,62 @@ export class AnalysisService {
     }> = [];
 
     if (!computed) {
+      const requiredNumericInputs: Array<[string, unknown, 'positive' | 'nonnegative']> = [
+        ['diameter (mm)', params.diameter, 'positive'],
+        ['length (mm)', params.length, 'positive'],
+        ['torque (N·m)', params.torque, 'nonnegative'],
+        ['radial force (N)', params.force, 'nonnegative'],
+        ['rotational speed (RPM)', params.rpm, 'nonnegative'],
+        ['target factor of safety', params.safetyFactor, 'positive'],
+        ['operating temperature (°C)', params.temperature, 'nonnegative'],
+        ['deflection limit ratio', params.deflectionLimitRatio, 'positive'],
+      ];
+      const missingOrInvalid = requiredNumericInputs
+        .filter(([label, value, rule]) =>
+          typeof value !== 'number' || !Number.isFinite(value) ||
+          (rule === 'positive' ? value <= 0 : value < 0)
+        )
+        .map(([label]) => label);
+
+      if (params.bendingLoadCase !== 'simply_supported_midspan_point') {
+        missingOrInvalid.push('explicit supported load case (simply_supported_midspan_point)');
+      }
+      if (params.criterion !== 'Von Mises' && params.criterion !== 'Tresca') {
+        missingOrInvalid.push('yield criterion (Von Mises or Tresca)');
+      }
+      if (!material) {
+        missingOrInvalid.push('a selected material found in the engineering materials catalog');
+      } else {
+        for (const [label, value] of [
+          ['material yield strength (MPa)', material.yieldStrength],
+          ['material tensile strength (MPa)', material.tensileStrength],
+          ['material elastic modulus (GPa)', material.elasticModulus],
+        ] as Array<[string, unknown]>) {
+          if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+            missingOrInvalid.push(label);
+          }
+        }
+      }
+      if (missingOrInvalid.length > 0) {
+        throw new Error(
+          `Structural shaft analysis was not run. Provide or confirm: ${missingOrInvalid.join('; ')}. No default engineering values were applied.`
+        );
+      }
+
       computed = calculateFullShaftAnalysis({
-        torqueNm: Number(params.torque) || 0,
-        radialForceN: Number(params.force) || 0,
-        diameterMm: Number(params.diameter) || 45,
-        lengthMm: Number(params.length) || 320,
-        rpm: Number(params.rpm) || 1450,
-        yieldStrengthMPa: Number(material?.yieldStrength) || 655,
-        tensileStrengthMPa: Number(material?.tensileStrength) || 1020,
-        elasticModulusGPa: Number(material?.elasticModulus) || 205,
-        targetSafetyFactor: Number(params.safetyFactor) || 2.0,
-        operatingTempC: Number(params.temperature) ?? 60,
-        criterion: params.criterion === 'Tresca' ? 'Tresca' : 'Von Mises',
-        deflectionLimitRatio: Number(params.deflectionLimitRatio) || 1000,
+        torqueNm: params.torque,
+        radialForceN: params.force,
+        bendingLoadCase: params.bendingLoadCase,
+        diameterMm: params.diameter,
+        lengthMm: params.length,
+        rpm: params.rpm,
+        yieldStrengthMPa: material!.yieldStrength,
+        tensileStrengthMPa: material!.tensileStrength,
+        elasticModulusGPa: material!.elasticModulus,
+        targetSafetyFactor: params.safetyFactor,
+        operatingTempC: params.temperature,
+        criterion: params.criterion,
+        deflectionLimitRatio: params.deflectionLimitRatio,
       });
 
       const fos = computed.combinedStress?.result?.factorOfSafety ?? computed.safetyFactor?.result?.factorOfSafety ?? 0;
@@ -203,11 +240,11 @@ export class AnalysisService {
     const requestedBy = input.requestedBy || 'user-default-owner';
     const calcMethod = input.calculationMethod || 'Closed-form Euler-Bernoulli + Combined Stress (Von Mises / Tresca)';
     const source = input.source || 'deterministic_engine';
-    const assumptions = input.assumptions || [
+    const assumptions = input.assumptions || (computed && !input.customResults ? [
       'Uniform circular cross-section between supports',
       'Simply supported central transverse radial point load (M_max = F·L / 4)',
       'Steady-state continuous torque transmission',
-    ];
+    ] : []);
 
     const materialSnapshot = material
       ? {
@@ -286,6 +323,8 @@ export class AnalysisService {
         temperature: { cat: 'operating', unit: '°C' },
         criterion: { cat: 'criteria', unit: '' },
         materialId: { cat: 'material', unit: '' },
+        bendingLoadCase: { cat: 'boundary_conditions', unit: '' },
+        deflectionLimitRatio: { cat: 'criteria', unit: 'L/ratio' },
       };
       for (const [k, v] of Object.entries(params)) {
         const meta = paramCats[k] || { cat: 'general', unit: '' };
