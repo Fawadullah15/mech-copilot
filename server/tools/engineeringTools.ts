@@ -3389,21 +3389,47 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'run_full_shaft_analysis') {
       const parsed = runFullShaftAnalysisSchema.parse(args);
-      const analysis = calculateFullShaftAnalysis({
-        torqueNm: parsed.torqueNm,
-        radialForceN: parsed.radialForceN,
-        bendingLoadCase: parsed.bendingLoadCase,
-        diameterMm: parsed.diameterMm,
-        lengthMm: parsed.lengthMm,
-        rpm: parsed.rpm,
-        yieldStrengthMPa: parsed.yieldStrengthMPa,
-        tensileStrengthMPa: parsed.tensileStrengthMPa,
-        elasticModulusGPa: parsed.elasticModulusGPa,
-        targetSafetyFactor: parsed.targetSafetyFactor,
-        operatingTempC: parsed.operatingTempC,
-        criterion: parsed.criterion as YieldCriterion,
-        deflectionLimitRatio: parsed.deflectionLimitRatio,
-      });
+      const targetProjectId = context?.projectId;
+      const project = targetProjectId ? getProjectById(targetProjectId) : null;
+      if (!project) {
+        return JSON.stringify({
+          success: false,
+          error: 'Full shaft analysis requires an explicitly selected, saved project. Save and select the engineering inputs before running the solver.',
+        }, null, 2);
+      }
+
+      const { inputs: recordedInputs } = resolveShaftAnalysisInputs(project.parameters || {});
+      const suppliedToRecorded: Array<[string, unknown, unknown, string]> = [
+        ['torqueNm', parsed.torqueNm, recordedInputs.torqueNm, 'torque'],
+        ['radialForceN', parsed.radialForceN, recordedInputs.radialForceN, 'force'],
+        ['diameterMm', parsed.diameterMm, recordedInputs.diameterMm, 'diameter'],
+        ['lengthMm', parsed.lengthMm, recordedInputs.lengthMm, 'length'],
+        ['rpm', parsed.rpm, recordedInputs.rpm, 'rpm'],
+        ['yieldStrengthMPa', parsed.yieldStrengthMPa, recordedInputs.yieldStrengthMPa, 'selected material yield strength'],
+        ['tensileStrengthMPa', parsed.tensileStrengthMPa, recordedInputs.tensileStrengthMPa, 'selected material tensile strength'],
+        ['elasticModulusGPa', parsed.elasticModulusGPa, recordedInputs.elasticModulusGPa, 'selected material elastic modulus'],
+        ['targetSafetyFactor', parsed.targetSafetyFactor, recordedInputs.targetSafetyFactor, 'safetyFactor'],
+        ['operatingTempC', parsed.operatingTempC, recordedInputs.operatingTempC, 'temperature'],
+        ['bendingLoadCase', parsed.bendingLoadCase, recordedInputs.bendingLoadCase, 'bendingLoadCase'],
+        ['criterion', parsed.criterion, recordedInputs.criterion, 'criterion'],
+        ['deflectionLimitRatio', parsed.deflectionLimitRatio, recordedInputs.deflectionLimitRatio, 'deflectionLimitRatio'],
+      ];
+      const conflicts = suppliedToRecorded.filter(([_, supplied, recorded]) => {
+        if (typeof supplied === 'number' && typeof recorded === 'number') {
+          return Math.abs(supplied - recorded) > Math.max(1e-9, Math.abs(recorded) * 1e-9);
+        }
+        return supplied !== recorded;
+      }).map(([toolKey, _supplied, _recorded, projectKey]) =>
+        `${toolKey} does not match saved project input ${projectKey}`
+      );
+      if (conflicts.length > 0) {
+        return JSON.stringify({
+          success: false,
+          error: `Full shaft analysis blocked. ${conflicts.join('; ')}. Update and save project inputs before recalculation.`,
+        }, null, 2);
+      }
+
+      const analysis = calculateFullShaftAnalysis(recordedInputs);
 
       return JSON.stringify({
         success: true,
@@ -5368,22 +5394,41 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     if (name === 'run_complete_shaft_analysis') {
       const parsed = runCompleteShaftAnalysisSchema.parse(args);
       const p = resolveTargetProject(parsed.projectId);
-      const savedParams = p?.parameters || {};
-      const params = {
-        ...savedParams,
-        diameter: parsed.diameterMm,
-        length: parsed.lengthMm,
-        torque: parsed.torqueNm,
-        force: parsed.radialForceN,
-        rpm: parsed.rpm,
-        materialId: parsed.materialId,
-        safetyFactor: parsed.targetSafetyFactor,
-        temperature: parsed.operatingTempC,
-        bendingLoadCase: parsed.bendingLoadCase,
-        criterion: parsed.criterion,
-        deflectionLimitRatio: parsed.deflectionLimitRatio,
-      };
+      if (!p) {
+        return JSON.stringify({
+          success: false,
+          error: 'Complete shaft analysis requires an explicitly selected, saved project. Create or select a project and save all engineering inputs before analysis.',
+        }, null, 2);
+      }
+      const params = p.parameters || {};
       const { inputs: analysisInputs, material: mat } = resolveShaftAnalysisInputs(params);
+      const suppliedToRecorded: Array<[string, unknown, unknown, string]> = [
+        ['torqueNm', parsed.torqueNm, analysisInputs.torqueNm, 'torque'],
+        ['radialForceN', parsed.radialForceN, analysisInputs.radialForceN, 'force'],
+        ['diameterMm', parsed.diameterMm, analysisInputs.diameterMm, 'diameter'],
+        ['lengthMm', parsed.lengthMm, analysisInputs.lengthMm, 'length'],
+        ['rpm', parsed.rpm, analysisInputs.rpm, 'rpm'],
+        ['materialId', parsed.materialId, mat.id, 'materialId'],
+        ['targetSafetyFactor', parsed.targetSafetyFactor, analysisInputs.targetSafetyFactor, 'safetyFactor'],
+        ['operatingTempC', parsed.operatingTempC, analysisInputs.operatingTempC, 'temperature'],
+        ['bendingLoadCase', parsed.bendingLoadCase, analysisInputs.bendingLoadCase, 'bendingLoadCase'],
+        ['criterion', parsed.criterion, analysisInputs.criterion, 'criterion'],
+        ['deflectionLimitRatio', parsed.deflectionLimitRatio, analysisInputs.deflectionLimitRatio, 'deflectionLimitRatio'],
+      ];
+      const conflicts = suppliedToRecorded.filter(([_, supplied, recorded]) => {
+        if (typeof supplied === 'number' && typeof recorded === 'number') {
+          return Math.abs(supplied - recorded) > Math.max(1e-9, Math.abs(recorded) * 1e-9);
+        }
+        return supplied !== recorded;
+      }).map(([toolKey, _supplied, _recorded, projectKey]) =>
+        `${toolKey} does not match saved project input ${projectKey}`
+      );
+      if (conflicts.length > 0) {
+        return JSON.stringify({
+          success: false,
+          error: `Complete shaft analysis blocked. ${conflicts.join('; ')}. Update and save project inputs before recalculation.`,
+        }, null, 2);
+      }
       const analysis = calculateFullShaftAnalysis(analysisInputs);
 
       let savedRunId: string | null = null;
@@ -5399,7 +5444,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
             analysisType: 'shaft_structural',
             calculationMethod: `Deterministic Solid Mechanics (${parsed.criterion})`,
             source: 'copilot_tool',
-            parameters: params,
+            parameters: p.parameters,
             requestedBy: context?.userId || 'copilot-agent',
           });
           savedRunId = saved.id;
