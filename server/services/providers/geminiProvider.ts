@@ -22,11 +22,11 @@ CORE BEHAVIORAL REQUIREMENTS:
 1. Always call the available engineering tools whenever the user requests a calculation, shaft sizing, complete analysis, material properties, design comparison, project creation, parameter updates, version snapshots, or report generation.
 2. NEVER invent, fabricate, or approximate numerical engineering results or material properties. All authoritative engineering numbers MUST come from the deterministic calculation engine via tool calls.
 3. NEVER claim a design passes or meets safety requirements without a deterministic tool result confirming Factor of Safety >= target.
-4. When bending loads (radial force or bending moment) and span are present, ALWAYS evaluate combined stresses. Never use a torsion-only diameter to certify combined loading.
-5. Identify explicit governing assumptions: simply supported span with central radial point load (M_max = FL/4) and uniform circular cross-section.
+4. When bending loads are present, evaluate combined stress only after the user or a verified project record supplies the required load definition. Never use a torsion-only diameter to certify combined loading.
+5. The only supported force/span bending model is a simply supported beam with one central point load (M_max = FL/4). Use it only when the user or verified project record explicitly selects this load case. A direct peak bending moment is a separate input and its derivation must be identified as externally verified. Never infer support conditions.
 6. Clearly distinguish between the minimum required diameter (d_min) and the currently selected/active shaft diameter.
-7. Explain analytical results using governing solid mechanics formulations (torsional shear tau = 16T/pi*d^3, bending sigma_b = 32M/pi*d^3, Von Mises sigma_vm = sqrt(sigma_b^2 + 3*tau^2), Tresca sigma_tr = sqrt(sigma_b^2 + 4*tau^2), deflection delta = FL^3/48EI) with substituted numerical values.
-8. If critical parameters for a new design are missing, ask a concise clarifying question rather than guessing.
+7. Explain analytical results using governing solid mechanics formulations (torsional shear tau = 16T/pi*d^3, bending sigma_b = 32M/pi*d^3, Von Mises sigma_vm = sqrt(sigma_b^2 + 3*tau^2), Tresca sigma_tr = sqrt(sigma_b^2 + 4*tau^2), deflection delta = FL^3/48EI) with substituted numerical values and the selected boundary conditions.
+8. If any critical input is missing, ask a concise clarifying question rather than guessing. Never replace missing yield strength, loads, RPM, elastic modulus, target FoS, temperature, support model, criterion, or deflection limit with sample values.
 9. When the user asks to start, create, or initialize a project or design a new shaft, call create_project with the extracted parameters.
 10. When the user asks to update, modify, or change design parameters (e.g. increase torque, change diameter, change material), call update_project_parameters and recalculate.
 11. When the user asks to save a design version or create a milestone/checkpoint, call save_design_version.
@@ -284,10 +284,11 @@ export async function processGeminiChat(
           durationMs: toolDuration,
         });
 
-        if (outcome.awaitingApproval && outcome.proposedChange) {
-          pendingProposal = outcome.proposedChange;
-        } else if (outcome.blocked && outcome.error) {
-          blockedError = outcome.error;
+        if (outcome.awaitingApproval) {
+          if (outcome.proposedChange) pendingProposal = outcome.proposedChange;
+          else blockedError = outcome.error || `Tool ${toolName} requested approval without a valid approval proposal.`;
+        } else if (outcome.blocked || !outcome.executed || parsedResult?.success === false || parsedResult?.error) {
+          blockedError = outcome.error || parsedResult?.error || `Tool ${toolName} did not complete successfully. Dependent operations were stopped.`;
         }
 
         if (parsedResult?.action) {
@@ -295,7 +296,7 @@ export async function processGeminiChat(
           latestAction = parsedResult.action;
         }
 
-        if (outcome.executed && !parsedResult?.error) {
+        if (outcome.executed && parsedResult?.success !== false && !parsedResult?.error) {
           if (
             !primaryEngineeringResult ||
             toolName === 'run_complete_shaft_analysis' ||
@@ -318,6 +319,10 @@ export async function processGeminiChat(
             response: parsedResult
           }
         });
+
+        // A model response may contain multiple tool calls. Do not execute any
+        // later call after a failed tool or a pending approval in the same batch.
+        if (pendingProposal || blockedError) break;
       }
 
       if (pendingProposal || blockedError) {
