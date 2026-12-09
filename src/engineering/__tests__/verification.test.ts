@@ -207,6 +207,19 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
     assert.strictEqual(getNearestStandardDiameter(48.1), 50);
   });
 
+  test('rejects conflicting direct bending moment and force/span inputs', () => {
+    assert.throws(() => solveMinimumShaftDiameterCombined({
+      torqueNm: 500,
+      bendingMomentNm: 960,
+      radialForceN: 12000,
+      lengthMm: 320,
+      bendingLoadCase: 'simply_supported_midspan_point',
+      yieldStrengthMPa: 655,
+      targetSafetyFactor: 2,
+      criterion: 'Von Mises',
+    }), /either a verified peak bendingMomentNm or a radialForceN\/span\/load-case definition, not both/i);
+  });
+
   test('Benchmark H: Bounded Bisection Combined Minimum Diameter Sizing (Von Mises vs Tresca)', () => {
     // Inputs: T = 500 N*m, F = 12000 N, L = 320 mm -> M = 960 N*m
     // Sy = 655 MPa, n_target = 2.0
