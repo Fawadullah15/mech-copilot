@@ -622,6 +622,20 @@ export function processOfflineChat(
       };
     }
 
+    const materialLookup = runOfflineTool('get_material_properties', JSON.stringify({ materialId: targetId }));
+    if (materialLookup.blocked || materialLookup.error || !materialLookup.executed ||
+        materialLookup.parsedResult?.success !== true) {
+      return {
+        message: { role: 'assistant', content: `Catalog lookup for ${targetId} failed: ${materialLookup.error || materialLookup.parsedResult?.error || 'no verified material result returned'}. No material change was proposed.` },
+        toolsUsed: ['get_material_properties'],
+        toolExecutionLogs: buildToolLogs(['get_material_properties'], 'failed'),
+        operationState: 'Failed',
+        provider: 'offline',
+        providerStatus: 'Material Lookup Failed',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
+
     const content = `### 🔩 Proposed Reversible Material Substitution\n\n` +
       `You requested to change the shaft material from **${currentMat.name}** to **${targetMat.name}**.\n\n` +
       `#### 📊 Catalog Material Property Comparison:\n` +
@@ -781,7 +795,7 @@ export function processOfflineChat(
       return {
         message: { role: 'assistant', content: `Project \`${parsedProj.projectId}\` was created as a draft, but sizing did not return a valid diameter: ${sizing.error || 'no valid result'}.` },
         toolsUsed: ['create_project', 'calculate_required_shaft_diameter'],
-        toolExecutionLogs: buildToolLogs(['create_project', 'calculate_required_shaft_diameter']),
+        toolExecutionLogs: [...buildToolLogs(['create_project']), ...buildToolLogs(['calculate_required_shaft_diameter'], 'failed')],
         operationState: 'Failed',
         engineeringResult: { tool: 'calculate_required_shaft_diameter', inputs: sizingArgs, outputs: sizing },
         action: parsedProj.action,
@@ -922,7 +936,7 @@ export function processOfflineChat(
         model: 'Deterministic Physics Kernel v2.4',
       };
     }
-    if (repOutcome.error || !repOutcome.parsedResult || repOutcome.parsedResult.success === false) {
+    if (repOutcome.error || !repOutcome.executed || !repOutcome.parsedResult || repOutcome.parsedResult.success === false || repOutcome.parsedResult.error) {
       return {
         message: { role: 'assistant', content: `Report generation was blocked: ${repOutcome.error || repOutcome.parsedResult?.error || 'required engineering inputs are incomplete'}` },
         toolsUsed: ['generate_engineering_report'],
