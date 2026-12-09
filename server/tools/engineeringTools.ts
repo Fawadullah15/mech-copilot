@@ -2069,7 +2069,7 @@ export const engineeringTools = [
     type: 'function' as const,
     function: {
       name: 'validate_drawing_dimensions',
-      description: 'Verifies drawing dimensional closure, keyway span fitting, and ISO 2768 tolerances.',
+      description: 'Checks parametric model dimension-chain closure and keyway span fit. It does not verify ISO 2768 tolerance conformance or an independent CAD artifact.',
       parameters: {
         type: 'object',
         properties: {
@@ -3490,13 +3490,13 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         success: true,
         tool: name,
         permission: meta.permission,
-        selectedMaterial: match,
+        selectedMaterial: verifiedMaterial,
         action: {
           type: 'proposed_material_change',
           permission: 'REVERSIBLE',
           materialId: match.id,
-          materialName: match.name,
-          yieldStrengthMPa: match.yieldStrength,
+          materialName: verifiedMaterial.name,
+          yieldStrengthMPa: verifiedMaterial.yieldStrength,
           rationale: `Selected catalog grade ${match.name} (Sy = ${match.yieldStrength} MPa)`,
         },
         message: `Material set to ${match.name}.`,
