@@ -26,6 +26,7 @@ import { procurementAndMrpService } from '../services/supplyChain/procurementAnd
 import { fulfillmentAndPerformanceService } from '../services/supplyChain/fulfillmentAndPerformanceService.js';
 import { pilotDeploymentService } from '../services/pilotDeploymentService.js';
 import { engineeringResultVerifier } from '../services/engineeringResultVerifier.js';
+import { resolveShaftAnalysisInputs } from '../services/shaftAnalysisInputService.js';
 import { CuttingStabilityEngine } from '../services/simulation/cuttingStabilityEngine.js';
 import { resolveToolAssemblyGeometry } from '../services/simulation/simulationGeometry.js';
 import { getAllBearings, runCompleteBearingAnalysis } from '../../src/engineering/bearings/index.ts';
@@ -518,7 +519,7 @@ export function executeDomainExtensionTool(name: string, args: any, context?: an
         componentType: input.componentType || input.type || 'shaft',
         componentName: compName,
         description: input.description || '',
-        materialId: input.materialId || project.parameters?.materialId || 'aisi-4140',
+        materialId: input.materialId || project.parameters?.materialId || undefined,
         dimensions: input.dimensions || {},
       },
       userId
@@ -965,45 +966,37 @@ export function executeDomainExtensionTool(name: string, args: any, context?: an
   }
 
   if (name === 'check_gdt_and_drawing') {
-    const params = project?.parameters || {
-      diameter: Number(input.diameterMm || 45),
-      length: Number(input.lengthMm || 320),
-      torque: Number(input.torqueNm || 500),
-      force: Number(input.radialForceN || 2500),
-      rpm: Number(input.rpm || 1450),
-      materialId: 'aisi-4140',
-      safetyFactor: 2.0,
-      temperature: 25,
-      criterion: 'Von Mises',
+    const savedParams = project?.parameters || {};
+    const params = {
+      ...savedParams,
+      ...(input.diameterMm !== undefined ? { diameter: input.diameterMm } : {}),
+      ...(input.lengthMm !== undefined ? { length: input.lengthMm } : {}),
+      ...(input.torqueNm !== undefined ? { torque: input.torqueNm } : {}),
+      ...(input.radialForceN !== undefined ? { force: input.radialForceN } : {}),
+      ...(input.rpm !== undefined ? { rpm: input.rpm } : {}),
+      ...(input.materialId !== undefined ? { materialId: input.materialId } : {}),
+      ...(input.safetyFactor !== undefined ? { safetyFactor: input.safetyFactor } : {}),
+      ...(input.temperature !== undefined ? { temperature: input.temperature } : {}),
+      ...(input.bendingLoadCase !== undefined ? { bendingLoadCase: input.bendingLoadCase } : {}),
+      ...(input.criterion !== undefined ? { criterion: input.criterion } : {}),
+      ...(input.deflectionLimitRatio !== undefined ? { deflectionLimitRatio: input.deflectionLimitRatio } : {}),
     };
-    const mat = resolveEngineeringMaterial(params.materialId || 'aisi-4140');
-    if (!mat) {
-      return { error: `Material '${params.materialId || 'aisi-4140'}' not found in catalog.`, status: 'INPUT_INCOMPLETE' };
+    let resolved;
+    try {
+      resolved = resolveShaftAnalysisInputs(params);
+    } catch (error: any) {
+      return { success: false, status: 'INPUT_INCOMPLETE', error: error?.message || 'Required shaft inputs are missing.' };
     }
-    if (!mat) {
-      return { error: `Material '${params.materialId || 'aisi-4140'}' not found in catalog.`, status: 'INPUT_INCOMPLETE' };
-    }
+    const mat = resolved.material;
+    const full = calculateFullShaftAnalysis(resolved.inputs);
     const features = extractCadFeaturesFromDesign(params as any);
     const datums = getDefaultDatums(features);
     const fcfs = getDefaultFeatureControlFrames(features, datums, 'ISO_GPS');
     const gdtValidation = validateAllFeatureControlFrames(fcfs, features, datums);
-    const full = calculateFullShaftAnalysis({
-      torqueNm: Number(params.torque ?? 500),
-      radialForceN: Number(params.force ?? 2500),
-      diameterMm: Number(params.diameter ?? 45),
-      lengthMm: Number(params.length ?? 320),
-      rpm: Number(params.rpm ?? 1450),
-      yieldStrengthMPa: mat.yieldStrength,
-      tensileStrengthMPa: mat.tensileStrength,
-      elasticModulusGPa: mat.elasticModulus,
-      targetSafetyFactor: Number(params.safetyFactor ?? 2.0),
-      operatingTempC: Number(params.temperature ?? 25),
-      criterion: (params.criterion as any) || 'Von Mises',
-    });
     const drawingVerification = runDesignVerification(
       params as any,
       mat,
-      toVerificationAnalysisResult(full, mat.yieldStrength, Number(params.diameter ?? 45), Number(params.safetyFactor ?? 2.0))
+      toVerificationAnalysisResult(full, mat.yieldStrength, resolved.inputs.diameterMm, resolved.inputs.targetSafetyFactor)
     );
     return { success: true, gdtSummary: gdtValidation, drawingVerification };
   }
@@ -1090,24 +1083,15 @@ export function executeDomainExtensionTool(name: string, args: any, context?: an
     if (!mem.requirements.length) missingEvidence.push('Recorded engineering requirements');
     if (!latestCost || !latestCost.is_complete) missingEvidence.push('Complete regional pricing / batch cost estimate');
 
-    const params = project.parameters;
-    const mat = resolveEngineeringMaterial(params.materialId || 'aisi-4140');
-    if (!mat) {
-      return { error: `Material '${params.materialId || 'aisi-4140'}' not found in catalog.`, status: 'INPUT_INCOMPLETE' };
+    const params = project.parameters || {};
+    let resolved;
+    try {
+      resolved = resolveShaftAnalysisInputs(params);
+    } catch (error: any) {
+      return { success: false, status: 'INPUT_INCOMPLETE', error: error?.message || 'Complete shaft inputs are required before report generation.' };
     }
-    const full = calculateFullShaftAnalysis({
-      torqueNm: params.torque || 500,
-      radialForceN: params.force || 2500,
-      diameterMm: params.diameter || 45,
-      lengthMm: params.length || 320,
-      rpm: params.rpm || 1450,
-      yieldStrengthMPa: mat.yieldStrength,
-      tensileStrengthMPa: mat.tensileStrength,
-      elasticModulusGPa: mat.elasticModulus,
-      targetSafetyFactor: params.safetyFactor || 2.0,
-      operatingTempC: params.temperature || 25,
-      criterion: (params.criterion as any) || 'Von Mises',
-    });
+    const mat = resolved.material;
+    const full = calculateFullShaftAnalysis(resolved.inputs);
 
     const savedBundle = reportService.generateAndSaveReportDocuments(project.id, {
       generatedBy: userId,
@@ -1120,7 +1104,7 @@ export function executeDomainExtensionTool(name: string, args: any, context?: an
       projectId: project.id,
       componentId: comps[0]?.id || null,
       domain: 'report',
-      materialId: params.materialId || 'aisi-4140',
+      materialId: params.materialId,
       costEstimateId: latestCost?.id || null,
       status: 'CURRENT',
     });
