@@ -117,6 +117,10 @@ describe('Prompt 05 Engineering AI Agent & Tool Execution Workflows', () => {
       assert.ok(missingStr.includes('Material'), 'Should identify missing material');
       assert.ok(missingStr.includes('Span') || missingStr.includes('Length'), 'Should identify missing span');
       assert.ok(missingStr.includes('Load') || missingStr.includes('Force'), 'Should identify missing transverse load');
+      assert.ok(missingStr.includes('Operating temperature'), 'Should identify missing operating temperature');
+      assert.ok(missingStr.includes('supported midspan'), 'Should identify missing support/load case');
+      assert.ok(missingStr.includes('Yield criterion'), 'Should identify missing yield criterion');
+      assert.ok(missingStr.includes('Deflection acceptance ratio'), 'Should identify missing deflection limit');
 
       // Verify clarification questions in message content
       assert.ok(result.message.content.includes('500 N·m') || result.message.content.includes('500'));
@@ -134,7 +138,7 @@ describe('Prompt 05 Engineering AI Agent & Tool Execution Workflows', () => {
       const result = processOfflineChat([
         { role: 'user', content: 'Design a shaft for 500 Nm torque and 1450 RPM.' },
         { role: 'assistant', content: 'Please provide missing material and loads.' },
-        { role: 'user', content: 'Use AISI 4140 steel, span 320 mm, radial force 2500 N, safety factor 2.0' }
+        { role: 'user', content: 'Design the shaft for 500 Nm torque at 1450 RPM using AISI 4140 steel, radial force 2500 N, bearing span 320 mm, safety factor 2.0, operating temperature 60 C, simply supported with a midspan point load, Von Mises criterion and deflection limit L/1000.' }
       ]);
 
       assert.strictEqual(result.operationState, 'Completed');
