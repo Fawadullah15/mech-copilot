@@ -486,15 +486,22 @@ export function executeGuardedTool(
       };
     };
 
-    if (ctx.projectId && parsedArgs.projectId && parsedArgs.projectId !== ctx.projectId) {
-      return failShaftGuard('Shaft analysis blocked: requested projectId does not match the authenticated active project context.');
+    const trustedProjectId = ctx.projectId || ctx.parameters?.id || ctx.parameters?.projectId;
+    const hasTrustedParameterContext = Object.keys(ctx.parameters || {}).some(
+      (key) => key !== 'id' && key !== 'projectId'
+    );
+    if (!trustedProjectId && !hasTrustedParameterContext) {
+      return failShaftGuard('Shaft analysis blocked: select an active project or provide server-recorded engineering inputs before running the solver.');
+    }
+    if (parsedArgs.projectId && (!trustedProjectId || parsedArgs.projectId !== trustedProjectId)) {
+      return failShaftGuard('Shaft analysis blocked: the model cannot select or switch projects. Use the authenticated active project context.');
     }
 
-    const project = targetProjectId && targetProjectId !== 'default'
-      ? getProjectById(targetProjectId, false, database)
+    const project = trustedProjectId && trustedProjectId !== 'default'
+      ? getProjectById(trustedProjectId, false, database)
       : null;
-    if (targetProjectId && targetProjectId !== 'default' && !project) {
-      return failShaftGuard('Shaft analysis blocked: the selected project could not be loaded.');
+    if (trustedProjectId && trustedProjectId !== 'default' && !project) {
+      return failShaftGuard('Shaft analysis blocked: the authenticated active project could not be loaded.');
     }
 
     // Persisted project inputs are authoritative. If no saved project exists,
@@ -550,7 +557,7 @@ export function executeGuardedTool(
 
       parsedArgs = {
         ...parsedArgs,
-        projectId: targetProjectId,
+        projectId: trustedProjectId,
         diameterMm: resolved.inputs.diameterMm,
         lengthMm: resolved.inputs.lengthMm,
         torqueNm: resolved.inputs.torqueNm,
