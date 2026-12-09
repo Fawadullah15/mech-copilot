@@ -150,6 +150,7 @@ export default function DesignWorkspacePage() {
     length: safeLength,
     diameter: safeDiameter,
     allowableYieldStrength: selectedMaterial.yieldStrength,
+    loadCase: designParams.bendingLoadCase,
   });
 
   const powerCalc = calculatePowerTransmission({
@@ -162,6 +163,7 @@ export default function DesignWorkspacePage() {
     length: safeLength,
     diameter: safeDiameter,
     elasticModulus: selectedMaterial.elasticModulus,
+    loadModel: designParams.bendingLoadCase!,
     deflectionLimitRatio: designParams.deflectionLimitRatio,
   });
 
@@ -203,9 +205,9 @@ export default function DesignWorkspacePage() {
   const equivalentStress = combinedStressCalc.result.equivalentStressMPa;
   const allowableStressMPa = selectedMaterial.yieldStrength / Math.max(designParams.safetyFactor, 0.1);
   const fos = combinedStressCalc.result.factorOfSafety;
-  const allowableDeflectionMm = deflectionCalc.result.allowableDeflectionMm || safeLength / 1000;
+  const allowableDeflectionMm = deflectionCalc.result.allowableDeflectionMm;
   const isUndersized = designParams.diameter < minDiameterSol.requiredDiameterMm;
-  const hasInvalidInputs = designParams.diameter <= 0 || designParams.length <= 0 || designParams.safetyFactor <= 0;
+  const hasInvalidInputs = designParams.diameter <= 0 || designParams.length <= 0 || designParams.safetyFactor < 1 || !designParams.criterion || (designParams.force > 0 && designParams.bendingLoadCase !== 'simply_supported_midspan_point') || typeof designParams.deflectionLimitRatio !== 'number' || designParams.deflectionLimitRatio <= 0;
 
   const isPass = !hasInvalidInputs && combinedStressCalc.status === 'pass' && deflectionCalc.status === 'pass' && !isUndersized;
   const isWarning = !hasInvalidInputs && (combinedStressCalc.status === 'warning' || deflectionCalc.status === 'warning') && !isUndersized;
@@ -226,7 +228,6 @@ export default function DesignWorkspacePage() {
       factorOfSafety: combinedStressCalc.result.factorOfSafety,
       maxDeflection: deflectionCalc.result.maxDeflectionMm,
       torqueCapacity: torsionCalc.result.polarSectionModulusMm3,
-      fatigueLife: 1e6,
       status: isPass ? ('pass' as const) : isWarning ? ('warning' as const) : ('fail' as const),
       statusMessage: isPass ? 'Design compliant' : 'Check stress or deflection limits',
       isPass,
@@ -258,10 +259,9 @@ export default function DesignWorkspacePage() {
   const statusText = hasInvalidInputs ? 'Invalid' : isPass ? 'Passed' : isWarning ? 'Warning' : 'Failed';
 
   const stressUtilizationPct = Math.min(Math.round((equivalentStress / Math.max(allowableStressMPa, 1)) * 100), 100);
-  const deflectionUtilizationPct = Math.min(
-    Math.round((deflectionCalc.result.maxDeflectionMm / Math.max(allowableDeflectionMm, 0.0001)) * 100),
-    100
-  );
+  const deflectionUtilizationPct = allowableDeflectionMm !== undefined
+    ? Math.min(Math.round((deflectionCalc.result.maxDeflectionMm / Math.max(allowableDeflectionMm, 0.0001)) * 100), 100)
+    : 0;
 
   const StatusIcon = ({ size = 14 }: { size?: number }) => {
     if (hasInvalidInputs) return <AlertTriangle size={size} className="text-[#64748B]" />;
