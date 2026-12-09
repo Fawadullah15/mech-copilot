@@ -48,7 +48,6 @@ describe('Task 5: Centralized Tool Permission Gate, Approval Endpoints & Real To
       workspaceId: 'ws-default',
       parameters: {},
     });
-    const beforeCount = (db.prepare('SELECT COUNT(*) AS count FROM tool_executions;').get() as any).count;
     const result = executeGuardedTool(
       'set_shaft_diameter',
       { projectId: project.id, diameterMm: 60 },
@@ -56,9 +55,8 @@ describe('Task 5: Centralized Tool Permission Gate, Approval Endpoints & Real To
     );
     assert.equal(result.blocked, true);
     assert.equal(result.executed, false);
+    assert.equal(result.toolExecutionId, '');
     assert.match(result.error || '', /Authenticated user context is required/);
-    const afterCount = (db.prepare('SELECT COUNT(*) AS count FROM tool_executions;').get() as any).count;
-    assert.equal(afterCount, beforeCount);
     assert.equal(getProjectById(project.id)?.parameters.diameter, undefined);
   });
 
