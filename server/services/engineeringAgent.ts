@@ -1120,7 +1120,7 @@ export class EngineeringAgent {
           provider: 'offline', providerStatus: 'Active Project Required', model: 'Deterministic Physics Kernel v2.4',
         };
       }
-      const projId = activeP?.id;
+      const projId = activeP.id;
       const prevD = activeP?.parameters?.diameter ?? currentParams.diameter;
       const L = activeP?.parameters?.length ?? currentParams.length;
       const T = activeP?.parameters?.torque ?? currentParams.torque;
@@ -2287,7 +2287,8 @@ export class EngineeringAgent {
     // 3. "Show me the previous calculation."
     if (query.includes('previous calculation') || query.includes('latest calculation') || query.includes('show me the calculation') || query.includes('show calculation')) {
       const activeP = this.getActiveProject();
-      const projId = activeP?.id || this.context.projectId || 'proj-prev-calc';
+      if (!activeP) throw new Error('Select an active saved shaft project before retrieving a previous calculation.');
+      const projId = activeP.id;
       const d = activeP?.parameters?.diameter ?? currentParams.diameter;
       const L = activeP?.parameters?.length ?? currentParams.length;
       const T = activeP?.parameters?.torque ?? currentParams.torque;
@@ -2333,7 +2334,8 @@ export class EngineeringAgent {
     // 4. "Increase that diameter."
     if (query === 'increase that diameter.' || query === 'increase that diameter' || query === 'increase the diameter' || query === 'increase diameter') {
       const activeP = this.getActiveProject();
-      const projId = activeP?.id || this.context.projectId || 'proj-inc-dia';
+      if (!activeP) throw new Error('Select an active saved shaft project before increasing its diameter.');
+      const projId = activeP.id;
       const curD = activeP?.parameters?.diameter ?? currentParams.diameter;
       const newD = curD + 5;
       const L = activeP?.parameters?.length ?? currentParams.length;
@@ -2379,7 +2381,8 @@ export class EngineeringAgent {
     // 5. "Generate the drawing again."
     if (query.includes('generate the drawing again') || query.includes('regenerate drawing') || query.includes('redraw')) {
       const activeP = this.getActiveProject();
-      const projId = activeP?.id || this.context.projectId || 'proj-dwg-regen';
+      if (!activeP) throw new Error('Select an active saved project before regenerating its drawing preview.');
+      const projId = activeP.id;
       const dwgRes = callTool('generate_orthographic_drawing', { projectId: projId, sheetSize: 'A3', projection: 'first-angle' });
       const valDwgRes = callTool('validate_drawing_dimensions', { projectId: projId, toleranceClass: 'medium' });
       const exportSvg = callTool('export_drawing', { projectId: projId, format: 'svg' });
@@ -2415,7 +2418,8 @@ export class EngineeringAgent {
     // 6. "Compare this revision with the previous one."
     if (query.includes('compare this revision with the previous one') || query.includes('compare revisions') || query.includes('revision diff')) {
       const activeP = this.getActiveProject();
-      const projId = activeP?.id || this.context.projectId || 'proj-rev-diff';
+      if (!activeP) throw new Error('Select an active saved project before comparing its revision history.');
+      const projId = activeP.id;
       const versions = getVersionsByProjectId(projId);
 
       if (versions.length >= 2) {
