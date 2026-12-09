@@ -451,7 +451,7 @@ export class EngineeringAgent {
       query.includes('forced failure') ||
       (query.includes('force') && query.includes('failure'))
     ) {
-      const activeProjId = this.getActiveProject()?.id || 'proj-recovery-test';
+      const activeProjId = this.getActiveProject()?.id || null;
       const failedStage = query.includes('drawing') ? 'Orthographic Drawing Generation' : 'PDF Report Compilation';
       const simulatedError = `E_PIPELINE_FAULT: Upstream rendering pipeline halted at stage [${failedStage}]. Target canvas context refused non-standard projection parameters.`;
 
@@ -1113,7 +1113,35 @@ export class EngineeringAgent {
     if (revMatch) {
       const newD = parseFloat(revMatch[1]);
       const activeP = this.getActiveProject();
-      const projId = activeP?.id || this.context.projectId || 'proj-rev-test';
+      if (!activeP) {
+        return {
+          message: { role: 'assistant', content: 'Select an active saved project before revising shaft dimensions. I will not create or substitute a project identifier.' },
+          toolsUsed: [], toolExecutionLogs: [], operationState: 'Waiting for Information',
+          provider: 'offline', providerStatus: 'Active Project Required', model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+      if (!activeP) {
+        return {
+          message: { role: 'assistant', content: 'Select an active saved project before printing an engineering report. I will not create or substitute a project identifier.' },
+          toolsUsed: [], toolExecutionLogs: [], operationState: 'Waiting for Information',
+          provider: 'offline', providerStatus: 'Active Project Required', model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+      if (!activeP) {
+        return {
+          message: { role: 'assistant', content: 'Select an active saved project before generating an engineering report. I will not create or substitute a project identifier.' },
+          toolsUsed: [], toolExecutionLogs: [], operationState: 'Waiting for Information',
+          provider: 'offline', providerStatus: 'Active Project Required', model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+      if (!activeP) {
+        return {
+          message: { role: 'assistant', content: 'Select an active saved project before generating a drawing preview. I will not create or substitute a project identifier.' },
+          toolsUsed: [], toolExecutionLogs: [], operationState: 'Waiting for Information',
+          provider: 'offline', providerStatus: 'Active Project Required', model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
+      const projId = activeP?.id;
       const prevD = activeP?.parameters?.diameter ?? currentParams.diameter;
       const L = activeP?.parameters?.length ?? currentParams.length;
       const T = activeP?.parameters?.torque ?? currentParams.torque;
@@ -1319,7 +1347,7 @@ export class EngineeringAgent {
       (query.includes('print') && query.includes('report'))
     ) {
       const activeP = this.getActiveProject();
-      const projId = activeP?.id || this.context.projectId || 'proj-print-test';
+      const projId = activeP?.id;
 
       // 1. Generate / compile report & PDF
       const repRes = callTool('generate_engineering_report', { projectId: projId });
@@ -1364,7 +1392,7 @@ export class EngineeringAgent {
       (query.includes('calculations') || query.includes('drawings') || query.includes('generate'))
     ) {
       const activeP = this.getActiveProject();
-      const projId = activeP?.id || this.context.projectId || 'proj-report-test';
+      const projId = activeP?.id;
 
       const repRes = callTool('generate_engineering_report', { projectId: projId });
       callTool('export_pdf_report', { projectId: projId });
@@ -1411,7 +1439,7 @@ export class EngineeringAgent {
       (query.includes('engineering drawing') && (query.includes('generate') || query.includes('create')))
     ) {
       const activeP = this.getActiveProject();
-      const projId = activeP?.id || this.context.projectId || 'proj-drawing-test';
+      const projId = activeP?.id;
 
       const dwgRes = callTool('generate_orthographic_drawing', { projectId: projId, sheetSize: 'A3', projection: 'first-angle' });
       const valDwgRes = callTool('validate_drawing_dimensions', { projectId: projId, toleranceClass: 'medium' });
