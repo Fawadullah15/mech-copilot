@@ -22,7 +22,7 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
   const [inputProblem, setInputProblem] = useState('');
   const [isEditing, setIsEditing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [bendingLoadCase, setBendingLoadCase] = useState('');
+  const [bendingLoadCase, setBendingLoadCase] = useState<'simply_supported_midspan_point' | ''>('');
   const [inputError, setInputError] = useState<string | null>(null);
 
   if (!isOpen) return null;
@@ -273,7 +273,7 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
                   <input
                     type="number"
                     defaultValue={parsed.torque ?? ''}
-                    onChange={(e) => updateDesignParam('torque', Number(e.target.value))}
+                    onChange={(e) => applyRecommendation({ torque: Number(e.target.value) })}
                     className="w-full bg-white dark:bg-[#101A2B] border border-[#E2E8F0] dark:border-[#334155] rounded-[6px] px-2 py-1 text-xs text-[#172033] dark:text-white font-mono"
                   />
                 </div>
@@ -282,7 +282,7 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
                   <input
                     type="number"
                     defaultValue={parsed.rpm ?? ''}
-                    onChange={(e) => updateDesignParam('rpm', Number(e.target.value))}
+                    onChange={(e) => applyRecommendation({ rpm: Number(e.target.value) })}
                     className="w-full bg-white dark:bg-[#101A2B] border border-[#E2E8F0] dark:border-[#334155] rounded-[6px] px-2 py-1 text-xs text-[#172033] dark:text-white font-mono"
                   />
                 </div>
@@ -293,7 +293,7 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
                     min={1}
                     step={0.1}
                     defaultValue={parsed.safetyFactor ?? ''}
-                    onChange={(e) => updateDesignParam('safetyFactor', Number(e.target.value))}
+                    onChange={(e) => applyRecommendation({ safetyFactor: Number(e.target.value) })}
                     className="w-full bg-white dark:bg-[#101A2B] border border-[#E2E8F0] dark:border-[#334155] rounded-[6px] px-2 py-1 text-xs text-[#172033] dark:text-white font-mono"
                   />
                 </div>
