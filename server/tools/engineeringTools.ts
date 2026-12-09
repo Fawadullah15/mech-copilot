@@ -239,11 +239,11 @@ export const calculateFactorOfSafetySchema = z.object({
 export const calculateRequiredDiameterSchema = z.object({
   torqueNm: z.number().nonnegative().describe('Applied torque in N·m'),
   radialForceN: z.number().nonnegative().optional().describe('Radial bending force in N (optional, for combined sizing)'),
-  lengthMm: z.number().optional().describe('Shaft span length in mm (optional, for combined sizing)'),
+  lengthMm: z.number().positive().optional().describe('Shaft span length in mm (optional, for combined sizing)'),
   bendingMomentNm: z.number().nonnegative().optional().describe('Verified peak bending moment in N·m (optional; provide this or force/span with bendingLoadCase)'),
   bendingLoadCase: z.enum(['simply_supported_midspan_point']).optional().describe('Required when radialForceN and lengthMm are used to derive bending moment'),
   allowableShearStressMPa: z.number().positive().optional().describe('Verified allowable shear stress in MPa for torsion-only sizing'),
-  yieldStrengthMPa: z.number().positive().optional().describe('Verified material yield strength in MPa'),
+  yieldStrengthMPa: z.number().positive().describe('Verified material yield strength in MPa'),
   safetyFactor: z.number().positive().describe('Explicit target factor of safety'),
   criterion: z.enum(['Tresca', 'Von Mises']).describe('Explicit failure criterion'),
   elasticModulusGPa: z.number().positive().optional().describe('Material elastic modulus in GPa'),
