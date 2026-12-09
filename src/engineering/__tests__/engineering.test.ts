@@ -308,7 +308,7 @@ describe('Composite Shaft Analysis & Copilot Tools', () => {
     const stressTool = calculateShaftStress({ torque: 420, diameter: 45, targetSafetyFactor: 2.0 });
     assert.ok(stressTool.result.shearStressMPa > 0);
 
-    const reqDiaTool = calculateRequiredShaftDiameter({ torque: 420, yieldStrength: 415, safetyFactor: 2, criterion: 'Von Mises' });
+    const reqDiaTool = calculateRequiredShaftDiameter({ torque: 420, yieldStrength: 415, safetyFactor: 2 });
     assert.ok(reqDiaTool.requiredDiameterMm > 0);
 
     const bendingTool = calculateBendingStress({ loadCase: 'simply_supported_midspan_point', force: 2500, length: 320, diameter: 45 });
