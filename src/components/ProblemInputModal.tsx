@@ -218,19 +218,19 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
               <div className="p-2.5 bg-white dark:bg-[#101A2B] rounded-[6px] border border-[#E2E8F0] dark:border-[#24344F]">
                 <span className="text-[10px] font-mono text-[#64748B] block">Torque (T)</span>
                 <span className="text-sm font-mono font-bold text-[#2563EB]">
-                  {parsed.torque ? `${parsed.torque} N·m` : '500 N·m (Default)'}
+                  {parsed.torque ? `${parsed.torque} N·m` : 'Not set'}
                 </span>
               </div>
               <div className="p-2.5 bg-white dark:bg-[#101A2B] rounded-[6px] border border-[#E2E8F0] dark:border-[#24344F]">
                 <span className="text-[10px] font-mono text-[#64748B] block">Speed (n)</span>
                 <span className="text-sm font-mono font-bold text-[#172033] dark:text-white">
-                  {parsed.rpm ? `${parsed.rpm} RPM` : '1500 RPM (Default)'}
+                  {parsed.rpm ? `${parsed.rpm} RPM` : 'Not set'}
                 </span>
               </div>
               <div className="p-2.5 bg-white dark:bg-[#101A2B] rounded-[6px] border border-[#E2E8F0] dark:border-[#24344F]">
                 <span className="text-[10px] font-mono text-[#64748B] block">Safety Factor</span>
                 <span className="text-sm font-mono font-bold text-[#16A34A]">
-                  {parsed.safetyFactor ? `${parsed.safetyFactor.toFixed(1)}x` : '2.0x (Target)'}
+                  {parsed.safetyFactor ? `${parsed.safetyFactor.toFixed(1)}x` : 'Not set'}
                 </span>
               </div>
             </div>
@@ -290,6 +290,7 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
                   <label className="text-[10px] font-mono text-[#64748B] block mb-0.5">Safety Factor</label>
                   <input
                     type="number"
+                    min={1}
                     step={0.1}
                     defaultValue={parsed.safetyFactor ?? ''}
                     onChange={(e) => updateDesignParam('safetyFactor', Number(e.target.value))}
