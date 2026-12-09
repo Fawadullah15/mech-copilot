@@ -175,6 +175,17 @@ export class EngineeringAgent {
    * Executes an autonomous multi-operation workflow based on natural engineering prompt.
    */
   public executeWorkflow(userPrompt: string): LLMProviderResult {
+    if (!this.context.userId || !this.context.userId.trim()) {
+      return {
+        message: { role: 'assistant', content: 'An authenticated user session is required before the engineering agent can execute tools or create an execution record.' },
+        toolsUsed: [],
+        toolExecutionLogs: [],
+        operationState: 'Failed',
+        provider: 'offline',
+        providerStatus: 'Authentication Required',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
     const query = userPrompt.toLowerCase();
     const activeProj = this.getActiveProject();
     // Current parameters are facts already stored or explicitly supplied in context.
