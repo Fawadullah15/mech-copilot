@@ -253,6 +253,27 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     assert.ok(ver.checks.some((check: any) => check.name === 'ISO Fits & Surface Finish Specification' && check.status === 'Not checked'));
   });
 
+  it('keeps generated CAD preview features out of verified manufacturing dimensions in reports', () => {
+    const project = createProject({
+      name: 'Preview Geometry Must Not Become Manufacturing Specification',
+      parameters: {
+        materialId: 'aisi-4140', diameter: 45, length: 320, torque: 500, force: 2500,
+        rpm: 1450, safetyFactor: 2, temperature: 20,
+        bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises',
+        deflectionLimitRatio: 1000,
+      },
+    });
+    const report = reportService.compileProjectReport(project.id);
+    assert.strictEqual(report.geometry.journalDiameterMm, null);
+    assert.strictEqual(report.geometry.journalLengthMm, null);
+    assert.strictEqual(report.geometry.shoulderRadiusMm, null);
+    assert.strictEqual(report.geometry.sectionCount, null);
+    assert.match(report.geometry.keywayDimensions || '', /not specified/i);
+    assert.match(report.drawing.sheetSize, /draft layout/i);
+    assert.match(report.drawing.projection, /preview setting/i);
+    assert.notStrictEqual(report.verification.overallStatus, 'Passed', 'Unevaluated drawing/tolerance checks must not become an overall pass');
+  });
+
   it('reportService refuses to create a sample report for an incomplete project', () => {
     const project = createProject({
       name: 'Incomplete Report Must Block',
