@@ -2,6 +2,7 @@ import test, { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { processChatRequest } from '../services/llm.ts';
 import { env } from '../config/env.ts';
+import { createProject } from '../services/projectService.js';
 
 describe('LLM Integration (Mocked API)', () => {
   const originalFetch = global.fetch;
@@ -51,7 +52,11 @@ describe('LLM Integration (Mocked API)', () => {
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     };
 
-    const response = await processChatRequest([{ role: 'user', content: 'Calculate required shaft diameter for 1000 Nm torque using yield strength 250 MPa, factor of safety 2.5, and Von Mises criterion.' }]);
+    const response = await processChatRequest(
+      [{ role: 'user', content: 'Calculate required shaft diameter for 1000 Nm torque using yield strength 250 MPa, factor of safety 2.5, and Von Mises criterion.' }],
+      undefined,
+      { provider: 'openai', userId: 'test-owner', userRole: 'owner' }
+    );
     assert.ok(response);
 
     assert.strictEqual(response.message.content, 'The required shaft diameter is 46.7 mm.');
@@ -94,12 +99,58 @@ describe('LLM Integration (Mocked API)', () => {
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     };
 
-    const response = await processChatRequest([{ role: 'user', content: 'Run a full shaft analysis for 1000 Nm torque, 500 N radial load, 50 mm diameter, 1000 mm span, 1500 RPM, material yield strength 400 MPa, tensile strength 500 MPa, elastic modulus 200 GPa, factor of safety 2, operating temperature 25 C, simply supported midspan point load, Von Mises criterion and deflection limit L/1000.' }]);
+    const response = await processChatRequest(
+      [{ role: 'user', content: 'Run a full shaft analysis for 1000 Nm torque, 500 N radial load, 50 mm diameter, 1000 mm span, 1500 RPM, material yield strength 400 MPa, tensile strength 500 MPa, elastic modulus 200 GPa, factor of safety 2, operating temperature 25 C, simply supported midspan point load, Von Mises criterion and deflection limit L/1000.' }],
+      undefined,
+      { provider: 'openai', userId: 'test-owner', userRole: 'owner' }
+    );
     assert.ok(response);
     
     assert.ok(response.engineeringResult);
     assert.strictEqual(response.engineeringResult.tool, 'run_full_shaft_analysis');
     assert.ok(response.engineeringResult.outputs.overallStatus);
+  });
+
+  it('stops a multi-tool response immediately when its first tool awaits approval', async () => {
+    const project = createProject({ name: 'Approval Batch Stop Test' });
+    global.fetch = async () => new Response(JSON.stringify({
+      choices: [{
+        message: {
+          role: 'assistant',
+          content: null,
+          tool_calls: [
+            {
+              id: 'call_approval',
+              type: 'function',
+              function: {
+                name: 'set_torque',
+                arguments: JSON.stringify({ projectId: project.id, torqueNm: 100 }),
+              },
+            },
+            {
+              id: 'call_must_not_run',
+              type: 'function',
+              function: {
+                name: 'calculate_power',
+                arguments: JSON.stringify({ torqueNm: 100, rpm: 1500 }),
+              },
+            },
+          ],
+        },
+      }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+    const response = await processChatRequest(
+      [{ role: 'user', content: 'Set torque to 100 Nm and calculate power at 1500 RPM.' }],
+      undefined,
+      { provider: 'openai', projectId: project.id, userId: 'test-owner', userRole: 'owner' }
+    );
+
+    assert.strictEqual(response.operationState, 'Waiting for Approval');
+    assert.deepStrictEqual(response.toolsUsed, ['set_torque']);
+    assert.strictEqual(response.toolExecutionLogs?.length, 1);
+    assert.strictEqual(response.toolExecutionLogs?.[0].status, 'awaiting_approval');
+    assert.ok(response.proposedChange);
   });
 
   it('Test 3 — Normal chat: should not contain engineeringResult', async () => {
