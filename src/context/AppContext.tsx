@@ -1157,7 +1157,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const rawRpm =
       pickNum(payload?.rpm) ??
       pickNum(payload?.rotationalSpeedRpm);
-    if (rawRpm !== undefined && rawRpm >= 0) {
+    if (rawRpm !== undefined && rawRpm > 0) {
       updates.rpm = Math.round(rawRpm * 100) / 100;
     }
 
@@ -1172,7 +1172,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const rawTemp =
       pickNum(payload?.temperature) ??
       pickNum(payload?.operatingTempC);
-    if (rawTemp !== undefined && rawTemp >= -273 && rawTemp <= 2000) {
+    if (rawTemp !== undefined && rawTemp > -273.15 && rawTemp <= 2000) {
       updates.temperature = Math.round(rawTemp * 100) / 100;
     }
 
@@ -1181,6 +1181,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const normalizedCriterion = rawCrit.toLowerCase();
       if (normalizedCriterion.includes('tresca')) updates.criterion = 'Tresca';
       else if (normalizedCriterion.includes('von mises')) updates.criterion = 'Von Mises';
+    }
+
+    const rawLoadCase = payload?.bendingLoadCase ?? payload?.loadCase;
+    if (rawLoadCase === 'simply_supported_midspan_point') {
+      updates.bendingLoadCase = rawLoadCase;
+    }
+
+    const rawDeflectionRatio =
+      pickNum(payload?.deflectionLimitRatio) ??
+      pickNum(payload?.allowableDeflectionRatio);
+    if (rawDeflectionRatio !== undefined && rawDeflectionRatio > 0) {
+      updates.deflectionLimitRatio = rawDeflectionRatio;
     }
 
     const rawMatId = payload?.materialId ?? payload?.material;
