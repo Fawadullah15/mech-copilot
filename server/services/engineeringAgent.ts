@@ -1078,7 +1078,7 @@ export class EngineeringAgent {
     ) {
       const activeP = this.getActiveProject();
       const projId = activeP?.id || this.context.projectId || 'proj-correction-test';
-      const curD = activeP?.parameters?.diameter || currentParams.diameter ?? 35;
+      const curD = activeP?.parameters?.diameter ?? currentParams.diameter;
       const L = activeP?.parameters?.length ?? currentParams.length;
       const T = activeP?.parameters?.torque ?? currentParams.torque;
       const F = activeP?.parameters?.force ?? currentParams.force;
@@ -1109,9 +1109,13 @@ export class EngineeringAgent {
         yieldStrengthMPa: Sy,
         elasticModulusGPa: activeMat.elasticModulus,
         safetyFactor: targetFos,
-        criterion: 'Von Mises',
+        bendingLoadCase: currentParams.bendingLoadCase,
+        criterion: currentParams.criterion,
       });
       const reqD = sizingRes.requiredDiameterMm;
+      if (typeof reqD !== 'number' || !Number.isFinite(reqD) || reqD <= 0) {
+        throw new Error('ENGINEERING_INPUT_REQUIRED: Required diameter calculation did not return a valid result. Check the material, load case and stated design inputs.');
+      }
       const roundedD = Math.ceil(reqD); // Round to standard stock metric millimeter
       const finalD = Math.max(roundedD, curD < reqD ? roundedD : curD + 5);
 
