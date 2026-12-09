@@ -372,39 +372,49 @@ export function generateOptimizationOptions(
 export function parseEngineeringProblem(text: string): ParsedProblemRequirements {
   const lower = text.toLowerCase();
 
-  // Extract torque (e.g., 500 nm, 500nm, 850 n-m)
-  const torqueMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:nm|n-m|n\s*m|newton[- ]?meters?)/i);
-  const torque = torqueMatch ? parseFloat(torqueMatch[1]) : undefined;
+  const torqueMatch = text.match(/(\\d+(?:\\.\\d+)?)\\s*(?:nm|n-m|n\\s*m|newton[- ]?meters?)/i);
+  const torque = torqueMatch ? Number(torqueMatch[1]) : undefined;
 
-  // Extract RPM (e.g., 1500 rpm, 1450 rev/min)
-  const rpmMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:rpm|rev\/min|revolutions)/i);
-  const rpm = rpmMatch ? parseFloat(rpmMatch[1]) : undefined;
+  const rpmMatch = text.match(/(\\d+(?:\\.\\d+)?)\\s*(?:rpm|rev\\/min|revolutions)/i);
+  const rpm = rpmMatch ? Number(rpmMatch[1]) : undefined;
 
-  // Extract Safety Factor (e.g., safety factor of 2, fos 2.5, sf 2.0)
-  const sfMatch = text.match(/(?:safety factor|fos|sf|factor of safety)(?:\s*(?:of|is|:|=))?\s*(\d+(?:\.\d+)?)/i)
-    || text.match(/(\d+(?:\.\d+)?)\s*(?:safety factor|fos|sf)/i);
-  const safetyFactor = sfMatch ? parseFloat(sfMatch[1]) : undefined;
+  const sfMatch = text.match(/(?:safety factor|fos|sf|factor of safety)(?:\\s*(?:of|is|:|=))?\\s*(\\d+(?:\\.\\d+)?)/i)
+    || text.match(/(\\d+(?:\\.\\d+)?)\\s*(?:safety factor|fos|sf)/i);
+  const safetyFactor = sfMatch ? Number(sfMatch[1]) : undefined;
 
-  // Extract Diameter (e.g., diameter of 45 mm, 45mm shaft)
-  const diaMatch = text.match(/(?:diameter|diam|⌀)(?:\s*(?:of|is|:|=))?\s*(\d+(?:\.\d+)?)\s*(?:mm)?/i)
-    || text.match(/(\d+(?:\.\d+)?)\s*mm\s*(?:shaft|diameter)/i);
-  const diameter = diaMatch ? parseFloat(diaMatch[1]) : undefined;
+  const diaMatch = text.match(/(?:diameter|diam|⌀)(?:\\s*(?:of|is|:|=))?\\s*(\\d+(?:\\.\\d+)?)\\s*(?:mm)?/i)
+    || text.match(/(\\d+(?:\\.\\d+)?)\\s*mm\\s*(?:shaft|diameter)/i);
+  const diameter = diaMatch ? Number(diaMatch[1]) : undefined;
 
-  // Extract Length (e.g., length 300 mm, 320mm long)
-  const lenMatch = text.match(/(?:length|span|long)(?:\s*(?:of|is|:|=))?\s*(\d+(?:\.\d+)?)\s*(?:mm)?/i);
-  const length = lenMatch ? parseFloat(lenMatch[1]) : undefined;
+  // This field is the modeled bearing support span, not an inferred overall shaft length.
+  const spanMatch = text.match(/(?:bearing\\s*span|support\\s*span|span\\s*between\\s*supports)(?:\\s*(?:of|is|:|=))?\\s*(\\d+(?:\\.\\d+)?)\\s*mm/i);
+  const length = spanMatch ? Number(spanMatch[1]) : undefined;
 
-  // Extract Force (e.g., force 10000 N, 12 kN)
   let force: number | undefined;
-  const knMatch = text.match(/(\d+(?:\.\d+)?)\s*kn/i);
-  if (knMatch) {
-    force = parseFloat(knMatch[1]) * 1000;
+  if (/no\\s+(?:radial|transverse|bending)\\s+(?:load|force)/i.test(lower)) {
+    force = 0;
   } else {
-    const nMatch = text.match(/(\d+(?:\.\d+)?)\s*n(?!\w)/i);
-    if (nMatch) force = parseFloat(nMatch[1]);
+    const forceMatch = text.match(/(?:radial\\s+load|radial\\s+force|transverse\\s+load|transverse\\s+force|force)(?:\\s*(?:of|is|:|=))?\\s*(\\d+(?:\\.\\d+)?)\\s*(kn|n)\\b/i);
+    if (forceMatch) force = Number(forceMatch[1]) * (forceMatch[2].toLowerCase() === 'kn' ? 1000 : 1);
   }
 
-  // Material detection
+  const tempMatch = text.match(/(?:operating\\s*)?temperature(?:\\s*(?:of|is|:|=))?\\s*(-?\\d+(?:\\.\\d+)?)\\s*(?:°?c|celsius)/i);
+  const temperature = tempMatch ? Number(tempMatch[1]) : undefined;
+
+  const bendingLoadCase = /simply\\s+supported/i.test(lower) &&
+    /(mid\\s*span|midspan|central\\s+point\\s+load|center\\s+point\\s+load)/i.test(lower)
+    ? 'simply_supported_midspan_point' as const
+    : undefined;
+
+  const criterion = /\\btresca\\b/i.test(lower)
+    ? 'Tresca' as const
+    : /von\\s*mises/i.test(lower)
+      ? 'Von Mises' as const
+      : undefined;
+
+  const deflectionMatch = text.match(/(?:deflection\\s*(?:limit|ratio)(?:\\s*(?:of|is|:|=))?\\s*)?L\\s*\\/\\s*(\\d+)/i);
+  const deflectionLimitRatio = deflectionMatch ? Number(deflectionMatch[1]) : undefined;
+
   let material: string | undefined;
   if (lower.includes('4140')) material = 'AISI 4140 Steel';
   else if (lower.includes('4340')) material = 'AISI 4340 Steel';
@@ -413,7 +423,10 @@ export function parseEngineeringProblem(text: string): ParsedProblemRequirements
   else if (lower.includes('titanium') || lower.includes('ti-6al')) material = 'Titanium Grade 5';
   else if (lower.includes('304') || lower.includes('stainless')) material = 'Stainless Steel 304';
 
-  const ready = torque !== undefined || rpm !== undefined || safetyFactor !== undefined || diameter !== undefined;
+  const ready = torque !== undefined && rpm !== undefined && safetyFactor !== undefined &&
+    material !== undefined && force !== undefined && length !== undefined &&
+    temperature !== undefined && bendingLoadCase !== undefined &&
+    criterion !== undefined && deflectionLimitRatio !== undefined;
 
   return {
     rawText: text,
@@ -424,6 +437,10 @@ export function parseEngineeringProblem(text: string): ParsedProblemRequirements
     length,
     material,
     force,
+    temperature,
+    bendingLoadCase,
+    criterion,
+    deflectionLimitRatio,
     ready,
   };
 }
