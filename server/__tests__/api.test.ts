@@ -64,7 +64,7 @@ describe('Backend API Tests', () => {
       method: 'POST',
       headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({
-        messages: [{ role: 'user', content: 'Calculate the required shaft diameter for 500 Nm torque' }]
+        messages: [{ role: 'user', content: 'Calculate the required solid shaft diameter for 500 Nm torque using a material yield strength of 250 MPa, factor of safety 2, and Von Mises criterion.' }]
       })
     });
     
