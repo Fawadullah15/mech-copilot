@@ -145,8 +145,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
     assert.ok(Math.abs(res.result.powerHp - 101.81) < 0.1);
   });
 
-  test('Benchmark F: Factor of safety deliberately handles zero, negative, and infinite stress', () => {
-    // Normal case
+  test('Benchmark F: Factor of safety rejects zero, negative, infinite, and missing design inputs', () => {
     const normal = calculateFactorOfSafety({
       strengthMPa: 655,
       appliedStressMPa: 131,
@@ -155,26 +154,26 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
     assert.strictEqual(normal.result.factorOfSafety, 5.0);
     assert.strictEqual(normal.status, 'pass');
 
-    // Zero applied stress (should return safe finite representation 999 without NaN or crash)
-    const zeroStress = calculateFactorOfSafety({
+    assert.throws(() => calculateFactorOfSafety({
       strengthMPa: 655,
       appliedStressMPa: 0,
       targetSafetyFactor: 2.0
-    });
-    assert.ok(isFinite(zeroStress.result.factorOfSafety), 'Zero stress must produce finite FoS');
-    assert.strictEqual(zeroStress.result.factorOfSafety, 999);
-    assert.strictEqual(zeroStress.status, 'pass');
-
-    // Zero strength or negative stress handled gracefully in combined stress
-    const invalidCombined = calculateCombinedStress({
-      bendingStressMPa: 100,
-      shearStressMPa: 50,
-      yieldStrengthMPa: 0,
-      criterion: 'Von Mises',
+    }), /positive applied equivalent stress/i);
+    assert.throws(() => calculateFactorOfSafety({
+      strengthMPa: 655,
+      appliedStressMPa: Number.POSITIVE_INFINITY,
       targetSafetyFactor: 2.0
-    });
-    assert.strictEqual(invalidCombined.status, 'fail');
-    assert.ok(invalidCombined.warnings.length > 0);
+    }), /positive applied equivalent stress/i);
+    assert.throws(() => calculateFactorOfSafety({
+      strengthMPa: 0,
+      appliedStressMPa: 131,
+      targetSafetyFactor: 2.0
+    }), /verified positive material strength/i);
+    assert.throws(() => calculateFactorOfSafety({
+      strengthMPa: 655,
+      appliedStressMPa: 131,
+      targetSafetyFactor: Number.NaN
+    }), /explicit finite positive target factor/i);
   });
 
   test('Benchmark G: Deterministic explanation generator dynamically reflects active parameters', () => {
