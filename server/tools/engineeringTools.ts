@@ -4997,12 +4997,15 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         return JSON.stringify({ success: false, tool: name, status: 'INPUT_INCOMPLETE', error: 'Positive shaft diameter and length are required for geometry regeneration.' });
       }
       const geom = computeShaftGeometryModel({ diameter: d, length: L } as any);
-      const vol = Math.round(Math.PI * Math.pow(d / 2, 2) * L);
+      if (Math.abs(geom.totalLength - L) > 1e-9 || Math.abs(geom.mainDia - d) > 1e-9) {
+        return JSON.stringify({ success: false, tool: name, status: 'INPUT_OUT_OF_PREVIEW_RANGE', error: 'The visual CAD preview would clamp the recorded diameter or length. No geometry preview was generated.' });
+      }
+      const cylindricalEnvelopeVolumeMm3 = Math.PI * Math.pow(d / 2, 2) * L;
       const material = p?.parameters?.materialId
         ? resolveEngineeringMaterial(p.parameters.materialId)
         : null;
-      const mass = material
-        ? Math.round((vol * 1e-9 * material.density) * 1000) / 1000
+      const cylindricalEnvelopeMassUpperBoundKg = material && Number.isFinite(material.density) && material.density > 0
+        ? Math.round((cylindricalEnvelopeVolumeMm3 * 1e-9 * material.density) * 1000) / 1000
         : null;
 
       if (p && (parsed.diameterMm || parsed.lengthMm)) {
@@ -5018,16 +5021,19 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         success: true,
         tool: name,
         permission: meta.permission,
-        geometryReady: true,
+        previewGenerated: true,
+        geometryPurpose: 'VISUAL_PREVIEW_ONLY',
         dimensions: {
           outerDiameterMm: d,
           totalLengthMm: L,
-          journalDiameterMm: geom.journalDia,
-          journalLengthMm: geom.journalLength,
+          previewJournalDiameterMm: geom.journalDia,
+          previewJournalLengthMm: geom.journalLength,
+          previewFeaturesAreEngineeringInputs: false,
         },
-        volumeMm3: vol,
-        estimatedMassKg: mass,
-        meshStatus: 'VALID',
+        cylindricalEnvelopeVolumeMm3,
+        cylindricalEnvelopeMassUpperBoundKg,
+        meshStatus: 'NOT_GENERATED',
+        notEvaluatedChecks: ['Manufacturing dimensions and tolerances', 'Keyway/shoulder stress concentrations', 'Actual solid volume and mass', 'Mesh validity and CAD export inspection'],
         action: {
           type: 'geometry_updated',
           parameters: { diameter: d, length: L },
@@ -5045,6 +5051,9 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         return JSON.stringify({ success: false, tool: name, status: 'INPUT_INCOMPLETE', error: 'Positive shaft diameter and length are required to read model geometry.' });
       }
       const geom = computeShaftGeometryModel({ diameter: d, length: L } as any);
+      if (Math.abs(geom.totalLength - L) > 1e-9 || Math.abs(geom.mainDia - d) > 1e-9) {
+        return JSON.stringify({ success: false, tool: name, status: 'INPUT_OUT_OF_PREVIEW_RANGE', error: 'The visual CAD preview would clamp the recorded diameter or length. No geometry update was applied.' });
+      }
 
       if (p && (parsed.diameterMm || parsed.lengthMm)) {
         updateProject(p.id, {
@@ -5059,10 +5068,12 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         success: true,
         tool: name,
         permission: meta.permission,
+        geometryPurpose: 'VISUAL_PREVIEW_ONLY',
         dimensions: {
           outerDiameterMm: d,
           totalLengthMm: L,
-          journalDiameterMm: geom.journalDia,
+          previewJournalDiameterMm: geom.journalDia,
+          previewFeaturesAreEngineeringInputs: false,
         },
         action: {
           type: 'geometry_updated',
@@ -5099,12 +5110,15 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         return JSON.stringify({ success: false, tool: name, status: 'INPUT_INCOMPLETE', error: 'Positive shaft diameter and length are required to retrieve model geometry.' });
       }
       const geom = computeShaftGeometryModel({ diameter: d, length: L } as any);
-      const vol = Math.round(Math.PI * Math.pow(d / 2, 2) * L);
+      if (Math.abs(geom.totalLength - L) > 1e-9 || Math.abs(geom.mainDia - d) > 1e-9) {
+        return JSON.stringify({ success: false, tool: name, status: 'INPUT_OUT_OF_PREVIEW_RANGE', error: 'The visual CAD preview would clamp the recorded diameter or length. No geometry data was returned.' });
+      }
+      const cylindricalEnvelopeVolumeMm3 = Math.PI * Math.pow(d / 2, 2) * L;
       const material = p?.parameters?.materialId
         ? resolveEngineeringMaterial(p.parameters.materialId)
         : null;
-      const mass = material
-        ? Math.round((vol * 1e-9 * material.density) * 1000) / 1000
+      const cylindricalEnvelopeMassUpperBoundKg = material && Number.isFinite(material.density) && material.density > 0
+        ? Math.round((cylindricalEnvelopeVolumeMm3 * 1e-9 * material.density) * 1000) / 1000
         : null;
 
       return JSON.stringify({
@@ -5123,8 +5137,10 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           keywayDepthMm: geom.keywayDepth,
           keywayLengthMm: geom.keywayLength,
         },
-        volumeMm3: vol,
-        estimatedMassKg: mass,
+        geometryPurpose: 'VISUAL_PREVIEW_ONLY',
+        cylindricalEnvelopeVolumeMm3,
+        cylindricalEnvelopeMassUpperBoundKg,
+        notEvaluatedChecks: ['Manufacturing dimensions and tolerances', 'Keyway/shoulder stress concentrations', 'Actual solid volume and mass', 'Mesh validity and CAD export inspection'],
       }, null, 2);
     }
 
