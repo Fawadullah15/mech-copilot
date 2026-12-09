@@ -572,13 +572,14 @@ export const calculateShaftDeflectionSchema = z.object({
 });
 
 export const calculateFailureCriteriaSchema = z.object({
-  normalStressMPa: z.number().nonnegative().optional().describe('Bending normal stress in MPa'),
-  shearStressMPa: z.number().nonnegative().optional().describe('Torsional shear stress in MPa'),
-  yieldStrengthMPa: z.number().positive().describe('Material tensile yield strength Sy in MPa'),
-  torqueNm: z.number().optional().describe('Applied torque in N·m'),
-  radialForceN: z.number().optional().describe('Radial bending force in N'),
-  diameterMm: z.number().optional().describe('Shaft diameter in mm'),
-  lengthMm: z.number().optional().describe('Modeled shaft length in mm; currently also used as bearing support span'),
+  normalStressMPa: z.number().nonnegative().optional().describe('Directly verified bending normal stress in MPa; do not combine with radialForceN/lengthMm'),
+  shearStressMPa: z.number().nonnegative().optional().describe('Directly verified torsional shear stress in MPa; do not combine with torqueNm'),
+  yieldStrengthMPa: z.number().positive().describe('Verified material tensile yield strength Sy in MPa'),
+  targetSafetyFactor: z.number().positive().describe('Explicit required target factor of safety'),
+  torqueNm: z.number().nonnegative().optional().describe('Applied torque in N·m; requires diameterMm and cannot be combined with direct shearStressMPa'),
+  radialForceN: z.number().nonnegative().optional().describe('Radial bending force in N; requires lengthMm, diameterMm and loadCase'),
+  diameterMm: z.number().positive().optional().describe('Shaft diameter in mm when deriving stress from loads'),
+  lengthMm: z.number().positive().optional().describe('Bearing support span in mm when deriving bending stress'),
   loadCase: z.enum(['simply_supported_midspan_point']).optional().describe('Required when deriving bending stress from radial force and span'),
 });
 
@@ -5231,21 +5232,35 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
 
     if (name === 'calculate_failure_criteria') {
       const parsed = calculateFailureCriteriaSchema.parse(args);
+      const hasDirectBending = parsed.normalStressMPa !== undefined;
+      const hasDerivedBending = parsed.radialForceN !== undefined || parsed.lengthMm !== undefined;
+      const hasDirectShear = parsed.shearStressMPa !== undefined;
+      const hasDerivedShear = parsed.torqueNm !== undefined;
+
+      if (hasDirectBending && hasDerivedBending) {
+        return JSON.stringify({ success: false, tool: name, error: 'Choose either a directly verified normalStressMPa or radialForceN + lengthMm + diameterMm + loadCase. Do not provide both bending definitions.' });
+      }
+      if (hasDirectShear && hasDerivedShear) {
+        return JSON.stringify({ success: false, tool: name, error: 'Choose either a directly verified shearStressMPa or torqueNm + diameterMm. Do not provide both torsion definitions.' });
+      }
+
       let sigmaB = parsed.normalStressMPa ?? 0;
       let tau = parsed.shearStressMPa ?? 0;
-      if (parsed.torqueNm !== undefined || parsed.diameterMm !== undefined) {
-        if (parsed.torqueNm === undefined || parsed.diameterMm === undefined ||
-            !Number.isFinite(parsed.torqueNm) || parsed.torqueNm < 0 ||
+
+      if (hasDerivedShear) {
+        if (parsed.diameterMm === undefined || !Number.isFinite(parsed.torqueNm) ||
             !Number.isFinite(parsed.diameterMm) || parsed.diameterMm <= 0) {
-          return JSON.stringify({ success: false, tool: name, error: 'Provide a nonnegative torque and positive diameter together, or provide shear stress directly.' });
+          return JSON.stringify({ success: false, tool: name, error: 'Deriving torsional shear stress requires a finite nonnegative torque and a positive shaft diameter.' });
         }
-        tau = (16 * parsed.torqueNm * 1000) / (Math.PI * Math.pow(parsed.diameterMm, 3));
+        tau = (16 * parsed.torqueNm! * 1000) / (Math.PI * Math.pow(parsed.diameterMm, 3));
       }
-      if (parsed.radialForceN !== undefined || parsed.lengthMm !== undefined) {
+
+      if (hasDerivedBending) {
         if (parsed.radialForceN === undefined || parsed.lengthMm === undefined ||
-            parsed.diameterMm === undefined || parsed.radialForceN < 0 ||
-            parsed.lengthMm <= 0 || parsed.diameterMm <= 0) {
-          return JSON.stringify({ success: false, tool: name, error: 'Provide nonnegative radial force, positive span and positive diameter together, or provide normal stress directly.' });
+            parsed.diameterMm === undefined || !Number.isFinite(parsed.radialForceN) ||
+            !Number.isFinite(parsed.lengthMm) || !Number.isFinite(parsed.diameterMm) ||
+            parsed.radialForceN < 0 || parsed.lengthMm <= 0 || parsed.diameterMm <= 0) {
+          return JSON.stringify({ success: false, tool: name, error: 'Deriving bending stress requires finite nonnegative radial force, positive bearing span, and positive shaft diameter.' });
         }
         if (parsed.loadCase !== 'simply_supported_midspan_point') {
           return JSON.stringify({ success: false, tool: name, error: 'An explicit supported load case is required before deriving bending moment from force and span.' });
@@ -5253,11 +5268,18 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         const M = (parsed.radialForceN * (parsed.lengthMm / 1000)) / 4;
         sigmaB = (32 * M * 1000) / (Math.PI * Math.pow(parsed.diameterMm, 3));
       }
+
+      if (!Number.isFinite(sigmaB) || !Number.isFinite(tau) || sigmaB < 0 || tau < 0 ||
+          (sigmaB === 0 && tau === 0)) {
+        return JSON.stringify({ success: false, tool: name, status: 'INPUT_INCOMPLETE', error: 'At least one finite, nonzero verified bending or torsional stress is required. No infinite factor of safety is reported for a zero-load case.' });
+      }
+
       const vonMises = Math.sqrt(Math.pow(sigmaB, 2) + 3 * Math.pow(tau, 2));
       const tresca = Math.sqrt(Math.pow(sigmaB, 2) + 4 * Math.pow(tau, 2));
       const Sy = parsed.yieldStrengthMPa;
-      const fosVm = vonMises > 0 ? Sy / vonMises : Infinity;
-      const fosTr = tresca > 0 ? Sy / tresca : Infinity;
+      const fosVm = Sy / vonMises;
+      const fosTr = Sy / tresca;
+      const governingFoS = Math.min(fosVm, fosTr);
 
       return JSON.stringify({
         success: true,
@@ -5271,9 +5293,9 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         vonMisesFoS: Math.round(fosVm * 100) / 100,
         trescaFoS: Math.round(fosTr * 100) / 100,
         governingCriterion: 'Tresca (Maximum Shear Stress Theory - Conservative)',
-        governingFoS: Math.round(Math.min(fosVm, fosTr) * 100) / 100,
+        governingFoS: Math.round(governingFoS * 100) / 100,
         targetSafetyFactor: parsed.targetSafetyFactor,
-        status: Math.min(fosVm, fosTr) >= parsed.targetSafetyFactor ? 'PASS' : 'FAIL',
+        status: governingFoS >= parsed.targetSafetyFactor ? 'PASS' : 'FAIL',
       }, null, 2);
     }
 
