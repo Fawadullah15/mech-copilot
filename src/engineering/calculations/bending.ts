@@ -23,6 +23,61 @@ export function calculateShaftBending(
   const d_mm = d_m * 1000;
 
   if (
+    inputs.bendingMoment !== undefined &&
+    (inputs.force !== undefined || inputs.length !== undefined)
+  ) {
+    return {
+      calculationType: 'bendingStress',
+      name: 'Shaft Bending Stress',
+      model: 'Conflicting bending input definitions',
+      formula: 'sigma_b = M / Z = 32M / (pi d^3)',
+      inputs,
+      normalizedInputsSI: { diameterM: d_m },
+      result: {
+        bendingMomentNm: 0,
+        areaMomentOfInertiaM4: 0,
+        areaMomentOfInertiaMm4: 0,
+        sectionModulusM3: 0,
+        sectionModulusMm3: 0,
+        bendingStressPa: 0,
+        bendingStressMPa: 0,
+      },
+      displayValue: 'Conflicting inputs',
+      displayUnit: 'MPa',
+      assumptions: [],
+      warnings: ['Provide either a directly verified peak bending moment or a transverse force with span and explicit load case, not both. No bending result was calculated.'],
+      disclaimer: 'Engineering calculation — conflicting inputs — not a design result.',
+      status: 'fail',
+    };
+  }
+
+  if ((inputs.force === undefined) !== (inputs.length === undefined)) {
+    return {
+      calculationType: 'bendingStress',
+      name: 'Shaft Bending Stress',
+      model: 'Incomplete transverse load definition',
+      formula: 'sigma_b = M / Z = 32M / (pi d^3)',
+      inputs,
+      normalizedInputsSI: { diameterM: d_m },
+      result: {
+        bendingMomentNm: 0,
+        areaMomentOfInertiaM4: 0,
+        areaMomentOfInertiaMm4: 0,
+        sectionModulusM3: 0,
+        sectionModulusMm3: 0,
+        bendingStressPa: 0,
+        bendingStressMPa: 0,
+      },
+      displayValue: 'Needs force and span',
+      displayUnit: 'MPa',
+      assumptions: [],
+      warnings: ['A transverse force and its support span must be supplied together. No bending result was calculated.'],
+      disclaimer: 'Engineering calculation — incomplete inputs — not a design result.',
+      status: 'fail',
+    };
+  }
+
+  if (
     inputs.force !== undefined &&
     inputs.length !== undefined &&
     inputs.loadCase !== 'simply_supported_midspan_point'
