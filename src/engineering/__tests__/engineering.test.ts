@@ -130,7 +130,7 @@ describe('Torsional Stress (Textbook Verification)', () => {
     );
     assert.throws(
       () => calculateRequiredTorsionDiameter(1000, 'N·m', undefined, 250),
-      /positive target factor of safety is required/i
+      /target factor of safety of at least 1.0 is required/i
     );
     assert.throws(
       () => calculateRequiredTorsionDiameter(0, 'N·m', 62.5),
