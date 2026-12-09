@@ -62,6 +62,22 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     assert.ok(requiredDiameter.properties.allowableShearStressMPa);
   });
 
+  it('does not allow caller-supplied results to bypass deterministic structural shaft validation', () => {
+    const project = createProject({
+      name: 'Caller Supplied Structural Result Must Block',
+      parameters: { materialId: 'aisi-4140', diameter: 45, length: 320 },
+    });
+
+    assert.throws(
+      () => analysisService.executeAndSaveAnalysis({
+        projectId: project.id,
+        customResults: { status: 'pass', metrics: [] },
+      }),
+      /must be produced by the deterministic solver.*cannot bypass engineering input validation/i
+    );
+    assert.strictEqual(analysisService.getAnalysisRunsByProject(project.id).length, 0);
+  });
+
   it('uses elasticModulus in GPa without 1000x division in reportService and run_design_verification', () => {
     const project = createProject({
       name: 'Modulus Consistency Shaft',
