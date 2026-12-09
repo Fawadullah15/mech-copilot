@@ -499,6 +499,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       safetyFactor: 2.0,
       temperature: 60,
       criterion: 'Von Mises',
+      bendingLoadCase: 'simply_supported_midspan_point',
       deflectionLimitRatio: 1000,
     };
     setDesignParams(standardParams);
