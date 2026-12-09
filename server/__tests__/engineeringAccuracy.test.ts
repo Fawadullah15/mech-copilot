@@ -36,7 +36,7 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
   });
 
   it('publishes the explicit beam, material and acceptance inputs required by deterministic tool schemas', () => {
-    const declarations = new Map(geminiFunctionDeclarations.map((item: any) => [item.function.name, item.function.parameters]));
+    const declarations = new Map(geminiFunctionDeclarations.map((item: any) => [item.name, item.parameters]));
     const bending: any = declarations.get('calculate_bending_stress');
     const combined: any = declarations.get('calculate_combined_stress');
     const fos: any = declarations.get('calculate_factor_of_safety');
@@ -286,17 +286,22 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
         force: 2500,
         rpm: 1450,
         safetyFactor: 2.0,
+        temperature: 20,
+        bendingLoadCase: 'simply_supported_midspan_point',
+        criterion: 'Von Mises',
+        deflectionLimitRatio: 1000,
       },
     });
 
-    const agent = new EngineeringAgent({ projectId: project.id });
+    const agent = new EngineeringAgent({ projectId: project.id, userId: 'test-owner', userRole: 'owner' });
     const audit = agent.executeWorkflow('What is still incomplete?');
     assert.ok(audit.message.content.includes('276'), 'Audit summary must display Al 6061-T6 Sy=276 MPa');
     assert.ok(!audit.message.content.includes('655'), 'Must not fall back to AISI 4140 Sy=655 MPa');
 
     const offline = processOfflineChat(
       [{ role: 'user', content: 'Verify this shaft design and calculate deflection.' }],
-      { id: project.id, ...project.parameters }
+      { id: project.id, ...project.parameters },
+      { provider: 'offline', projectId: project.id, userId: 'test-owner', userRole: 'owner' }
     );
     assert.ok(offline.message.content.includes('276 MPa'), 'Offline verification must report 276 MPa yield strength');
     assert.ok(!offline.message.content.includes('655 MPa'), 'Offline verification must not substitute 655 MPa');
@@ -305,7 +310,8 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
 
     const fosExplanation = processOfflineChat(
       [{ role: 'user', content: 'Evaluate safety factor for this design.' }],
-      { id: project.id, ...project.parameters }
+      { id: project.id, ...project.parameters },
+      { provider: 'offline', projectId: project.id, userId: 'test-owner', userRole: 'owner' }
     );
     assert.ok(fosExplanation.message.content.includes('276'), 'Safety factor query must use active 276 MPa yield strength');
   });
