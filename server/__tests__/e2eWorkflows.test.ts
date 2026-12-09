@@ -56,7 +56,7 @@ describe('Task 10 End-to-End Critical Workflows (A-E) & Security Hardening', () 
         progress: 20,
         lastModified: nowIso,
         created: nowIso,
-        parameters: { diameter: 42, length: 300, torque: 450, force: 2200, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140' },
+        parameters: { diameter: 42, length: 300, torque: 450, force: 2200, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140', temperature: 60, bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises', deflectionLimitRatio: 1000 },
         tags: ['e2e-a'],
       }),
     });
@@ -134,7 +134,7 @@ describe('Task 10 End-to-End Critical Workflows (A-E) & Security Hardening', () 
         progress: 30,
         lastModified: nowIso,
         created: nowIso,
-        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140' },
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140', temperature: 60, bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises', deflectionLimitRatio: 1000 },
         tags: [],
       }),
     });
@@ -145,7 +145,7 @@ describe('Task 10 End-to-End Critical Workflows (A-E) & Security Hardening', () 
         headers: authHeaders(setup.token, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           label: 'Baseline 45mm',
-          parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140' },
+          parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140', temperature: 60, bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises', deflectionLimitRatio: 1000 },
         }),
       })
     ).json();
@@ -207,7 +207,7 @@ describe('Task 10 End-to-End Critical Workflows (A-E) & Security Hardening', () 
         progress: 40,
         lastModified: nowIso,
         created: nowIso,
-        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140' },
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140', temperature: 60, bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises', deflectionLimitRatio: 1000 },
         tags: [],
       }),
     });
@@ -317,7 +317,7 @@ describe('Task 10 End-to-End Critical Workflows (A-E) & Security Hardening', () 
         progress: 90,
         lastModified: nowIso,
         created: nowIso,
-        parameters: { diameter: 50, length: 350, torque: 540, force: 2400, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140' },
+        parameters: { diameter: 50, length: 350, torque: 540, force: 2400, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140', temperature: 60, bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises', deflectionLimitRatio: 1000 },
         tags: ['certified'],
       }),
     });
