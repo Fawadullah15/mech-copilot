@@ -464,7 +464,7 @@ export const setSupportConditionsSchema = z.object({
   projectId: z.string().optional().describe('Project identifier to update.'),
   leftBearingMm: z.number().nonnegative().optional().describe('Left bearing support axial position in mm'),
   rightBearingMm: z.number().positive().optional().describe('Right bearing support axial position in mm'),
-  supportType: z.enum(['simply_supported', 'fixed_free', 'fixed_fixed']).optional().default('simply_supported').describe('Bearing support configuration'),
+  supportType: z.enum(['simply_supported', 'fixed_free', 'fixed_fixed']).describe('Explicit bearing support configuration'),
 });
 
 export const setMaterialSchema = z.object({
@@ -4872,7 +4872,12 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       }
       const geom = computeShaftGeometryModel({ diameter: d, length: L } as any);
       const vol = Math.round(Math.PI * Math.pow(d / 2, 2) * L);
-      const mass = Math.round((vol * 1e-9 * 7850) * 1000) / 1000;
+      const material = p?.parameters?.materialId
+        ? resolveEngineeringMaterial(p.parameters.materialId)
+        : null;
+      const mass = material
+        ? Math.round((vol * 1e-9 * material.density) * 1000) / 1000
+        : null;
 
       if (p && (parsed.diameterMm || parsed.lengthMm)) {
         updateProject(p.id, {
@@ -4969,7 +4974,12 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       }
       const geom = computeShaftGeometryModel({ diameter: d, length: L } as any);
       const vol = Math.round(Math.PI * Math.pow(d / 2, 2) * L);
-      const mass = Math.round((vol * 1e-9 * 7850) * 1000) / 1000;
+      const material = p?.parameters?.materialId
+        ? resolveEngineeringMaterial(p.parameters.materialId)
+        : null;
+      const mass = material
+        ? Math.round((vol * 1e-9 * material.density) * 1000) / 1000
+        : null;
 
       return JSON.stringify({
         success: true,
