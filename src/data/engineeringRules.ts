@@ -49,6 +49,17 @@ export function evaluateEngineeringWarnings(
     return warnings;
   }
 
+  // Keep TypeScript's control-flow analysis aligned with the explicit runtime gate above.
+  if (
+    params.bendingLoadCase !== 'simply_supported_midspan_point' ||
+    (criterion !== 'Von Mises' && criterion !== 'Tresca') ||
+    typeof params.deflectionLimitRatio !== 'number' ||
+    !Number.isFinite(params.deflectionLimitRatio) ||
+    params.deflectionLimitRatio <= 0
+  ) {
+    return warnings;
+  }
+
   // Minimum diameter check: solves combined bending + torque only for the declared load case.
   const sizingSolution = solveMinimumShaftDiameterCombined({
     torqueNm: params.torque,
