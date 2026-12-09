@@ -1276,18 +1276,18 @@ export class EngineeringAgent {
       return {
         message: {
           role: 'assistant',
-          content: `### 📑 Complete Engineering Report & Certified PDF Generated\n\n` +
+          content: `### 📑 Engineering Report & PDF Generated\\n\\n` +
             `Compiled the comprehensive **10-section mechanical engineering audit report** for **${repRes.projectName}**:\n\n` +
             `#### Report Structure & Contents:\n` +
             `1. **Cover Page:** Formal ISO 5457 title block, part identification, and revision metadata.\n` +
             `2. **Executive Summary:** Design objective, operating conditions, material summary, and outcome.\n` +
-            `3. **Design Requirements:** Torque, speed, applied radial loads, and the target safety factor recorded in the project inputs (replace default claim)\\text{x}$).\n` +
-            `4. **Material Specification:** the selected catalog material and its recorded mechanical properties ($S_y = 655\\text{ MPa}$, $E = 205\\text{ GPa}$).\n` +
+            `3. **Design Requirements:** Torque, speed, applied radial loads, and the target safety factor recorded in the project inputs.\\n` +
+            `4. **Material Specification:** Selected catalog material and its recorded mechanical properties, as listed in the report.\\n` +
             `5. **Parametric Geometry:** Full stepped shaft envelope, shoulder transitions, and keyway dimensions.\n` +
             `6. **Engineering Calculations:** Formulas and substitutions for torsional shear, bending, von Mises stress, and deflection.\n` +
-            `7. **Design Verification:** 11-point standards compliance matrix (Status: **${repRes.overallStatus}**).\n` +
+            `7. **Design Verification:** 9-point engineering verification matrix, with unevaluated checks clearly marked (status: **${repRes.overallStatus}**).\\n` +
             `8. **Engineering Drawings:** ISO 5457 drawing views (Front, Top, Section A-A, Isometric) with associative dimensions.\n` +
-            `9. **Design Conclusion:** Summary of findings, structural margins, and manufacturing authorization.\n` +
+            `9. **Design Conclusion:** Summary of findings, limitations, and required engineering review before release.\\n` +
             `10. **Revision & Traceability:** Immutable timestamp and cryptographic SHA-256 document checksum.\n\n` +
             `📥 **PDF Export Ready:** [Download Engineering Report PDF](${repRes.pdfDownloadUrl})`,
         },
@@ -1925,7 +1925,7 @@ export class EngineeringAgent {
             `- **Von Mises Equivalent Stress ($\\sigma_{\\text{vm}}$):** **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**\n` +
             `- **Yield Strength ($S_y$):** ${Sy} MPa\n` +
             `- **Factor of Safety ($n$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Target: ${currentParams.safetyFactor}x, Status: **${valRes.overallStatus}**)\n` +
-            `- **Max Centerline Deflection:** **${analysisRes.maxDeflectionMm?.toFixed(3)} mm** (Allowable: ${(L / currentParams.deflectionLimitRatio).toFixed(3)} mm (L/${currentParams.deflectionLimitRatio}))\n\n` +
+            `- **Max Centerline Deflection:** **${analysisRes.maxDeflectionMm?.toFixed(3)} mm** (Allowable: ${(L / currentParams.deflectionLimitRatio).toFixed(3)} mm, L/${currentParams.deflectionLimitRatio})\\n\\n` +
             `> **Design Assessment:** ${valRes.remediationAdvice}`,
         },
         toolsUsed,
@@ -2037,7 +2037,7 @@ export class EngineeringAgent {
             `- **Bending Moment ($M = FL/4$):** Recalculated to **${analysisRes.bendingMomentNm?.toFixed(1) ?? 'not reported'} N·m**\n` +
             `- **Bending Normal Stress ($\\sigma_b$):** **${analysisRes.bendingStressMPa?.toFixed(1)} MPa**\n` +
             `- **Max Centerline Deflection ($\\delta_{\\max}$):** **${analysisRes.maxDeflectionMm?.toFixed(3)} mm** (Limit: ${(newL / currentParams.deflectionLimitRatio).toFixed(3)} mm, L/${currentParams.deflectionLimitRatio})\n` +
-            `- **Factor of Safety ($n$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Status: **PASS**)\n\n` +
+            `- **Factor of Safety ($n$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Solver status: **${String(analysisRes.overallStatus || 'not reported').toUpperCase()}**)\\n\\n` +
             `*Parametric CAD model regenerated and SQLite record updated.*`,
         },
         toolsUsed,
@@ -2124,7 +2124,7 @@ export class EngineeringAgent {
             `- **Bending Normal Stress ($\\sigma_b = 32M/\\pi d^3$):** **${analysisRes.bendingStressMPa?.toFixed(1)} MPa** ($M = ${analysisRes.bendingMomentNm?.toFixed(1) ?? 'not reported'}\\text{ N·m}$)\n` +
             `- **Von Mises Equivalent Stress ($\\sigma_{\\text{vm}}$):** **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**\n` +
             `- **Factor of Safety ($n = S_y / \\sigma_{\\text{vm}}$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Target: ${currentParams.safetyFactor}x, Solver status: **${String(analysisRes.overallStatus || 'not reported').toUpperCase()}**)\n` +
-            `- **Centerline Deflection ($\\delta_{\\max}$):** **${analysisRes.maxDeflectionMm?.toFixed(3)} mm** (Allowable: ${(L / 1000).toFixed(3)} mm)\n\n` +
+            `- **Centerline Deflection ($\\delta_{\\max}$):** **${analysisRes.maxDeflectionMm?.toFixed(3)} mm** (Allowable: ${(L / currentParams.deflectionLimitRatio).toFixed(3)} mm, L/${currentParams.deflectionLimitRatio})\\n\\n` +
             `*Values reflect current active CAD geometry in project \`${projId}\`.*`,
         },
         toolsUsed,
