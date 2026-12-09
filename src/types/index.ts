@@ -132,6 +132,7 @@ export interface DesignParameters {
   safetyFactor: number;
   temperature: number;        // °C
   criterion?: 'Von Mises' | 'Tresca';
+  bendingLoadCase?: 'simply_supported_midspan_point';
   deflectionLimitRatio?: number; // e.g. 1000 for L/1000
 }
 
