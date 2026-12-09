@@ -189,18 +189,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [persistedAnalyses, setPersistedAnalyses] = useState<AnalysisRunDTO[]>([]);
   const [selectedFit, setSelectedFit] = useState<string>('H7/h6');
   const [lastAnalysisRunAt, setLastAnalysisRunAt] = useState<number | null>(null);
-  const [draftParams, setDraftParams] = useState<DesignParameters>({
-    materialId: 'aisi-4140',
-    diameter: 45,
-    length: 320,
-    torque: 500,
-    force: 12000,
-    rpm: 1450,
-    safetyFactor: 2.0,
-    temperature: 60,
-    criterion: 'Von Mises',
-    deflectionLimitRatio: 1000,
-  });
+  const [draftParams, setDraftParams] = useState<DesignParameters>({ ...DEFAULT_DESIGN_PARAMS });
   const debounceRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -724,7 +713,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ...prev,
         [created.id]: {
           parameters: { ...created.parameters },
-          materialId: created.parameters.materialId || 'aisi-4140',
+          materialId: created.parameters.materialId || '',
           analysisResults: null,
           threads: [{ id: defaultThreadId, title: 'Shaft Sizing & Verification', createdAt: nowIso, messages: [] }],
           activeThreadId: defaultThreadId,
@@ -760,7 +749,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ...prev,
       [cloned.id]: {
         parameters: { ...cloned.parameters },
-        materialId: cloned.parameters.materialId || 'aisi-4140',
+        materialId: cloned.parameters.materialId || '',
         analysisResults: null,
         threads: [{ id: defaultThreadId, title: 'Shaft Sizing & Verification', createdAt: cloned.lastModified, messages: [] }],
         activeThreadId: defaultThreadId,
@@ -859,7 +848,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ...prev,
         [proj.id]: prev[proj.id] || {
           parameters: { ...proj.parameters },
-          materialId: proj.parameters.materialId || 'aisi-4140',
+          materialId: proj.parameters.materialId || '',
           analysisResults: null,
           threads: fetchedConvs.length > 0
             ? fetchedConvs
@@ -984,7 +973,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             ...prev,
             [newProj.id]: {
               parameters: { ...newProj.parameters },
-              materialId: newProj.parameters.materialId || 'aisi-4140',
+              materialId: newProj.parameters.materialId || '',
               analysisResults: null,
               threads: [
                 {
