@@ -1106,6 +1106,8 @@ export function executeDomainExtensionTool(name: string, args: any, context?: an
     if (typeof rightSupportZ !== 'number' || !Number.isFinite(rightSupportZ) || rightSupportZ <= leftSupportZ || rightSupportZ > len) missing.push('rightSupportPositionMm');
     if (typeof leftStiffness !== 'number' || !Number.isFinite(leftStiffness) || leftStiffness <= 0) missing.push('leftSupportRadialStiffnessNPerM');
     if (typeof rightStiffness !== 'number' || !Number.isFinite(rightStiffness) || rightStiffness <= 0) missing.push('rightSupportRadialStiffnessNPerM');
+    if (input.leftSupportType !== 'rigid_pinned') missing.push('supported leftSupportType (rigid_pinned only)');
+    if (input.rightSupportType !== 'rigid_pinned') missing.push('supported rightSupportType (rigid_pinned only)');
     if (missing.length) {
       return { success: false, status: 'INPUT_INCOMPLETE', missingInputs: missing, error: 'Critical-speed analysis requires shaft geometry, material, operating speed and actual bearing support positions/stiffness. No idealized support defaults were applied.' };
     }
@@ -1114,8 +1116,8 @@ export function executeDomainExtensionTool(name: string, args: any, context?: an
     const rotorInput = {
       segments: [{ id: 'seg-1', length: len, outerDiameter: d, innerDiameter, materialId: mat.id, elasticModulus: mat.elasticModulus, density: mat.density }],
       supports: [
-        { id: 'brg-a', stationZ: leftSupportZ, type: input.leftSupportType || 'rigid_pinned', radialStiffness: leftStiffness, label: input.leftSupportLabel || 'Bearing A' },
-        { id: 'brg-b', stationZ: rightSupportZ, type: input.rightSupportType || 'rigid_pinned', radialStiffness: rightStiffness, label: input.rightSupportLabel || 'Bearing B' },
+        { id: 'brg-a', stationZ: leftSupportZ, type: input.leftSupportType, radialStiffness: leftStiffness, label: input.leftSupportLabel || 'Bearing A' },
+        { id: 'brg-b', stationZ: rightSupportZ, type: input.rightSupportType, radialStiffness: rightStiffness, label: input.rightSupportLabel || 'Bearing B' },
       ],
       operatingSpeedRpm: rpm,
     };
