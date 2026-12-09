@@ -218,3 +218,16 @@ describe('Verification does not substitute visual geometry defaults or unverifie
     assert.strictEqual(report.checks.find((item) => item.category === 'CALCULATIONS')!.status, 'Warning');
   });
 });
+
+
+describe('Verification input completeness for safety criteria', () => {
+  it('fails input verification when target FoS is below 1.0', () => {
+    const report = runDesignVerification({
+      materialId: 'aisi-4140', diameter: 45, length: 320, torque: 500, force: 1000,
+      rpm: 1000, safetyFactor: 0.9, temperature: 20,
+      bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises',
+      deflectionLimitRatio: 1000,
+    }, validMaterial, undefined);
+    assert.strictEqual(report.checks.find((item) => item.category === 'INPUTS')!.status, 'Failed');
+  });
+});
