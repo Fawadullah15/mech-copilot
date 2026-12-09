@@ -216,7 +216,7 @@ export const calculateTorsionalStressSchema = z.object({
 
 export const calculateBendingStressSchema = z.object({
   radialForceN: z.number().nonnegative().describe('Transverse radial load in N'),
-  lengthMm: z.number().positive().describe('Shaft span length between bearing supports in mm'),
+  lengthMm: z.number().positive().describe('Bearing support span in mm; currently also used as modeled shaft length'),
   diameterMm: z.number().positive().describe('Shaft diameter in mm'),
   loadCase: z.enum(['simply_supported_midspan_point']).describe('Required explicit beam model: simply supported span with one point load at midspan'),
 });
@@ -262,7 +262,7 @@ export const calculateDeflectionSchema = z.object({
 export const validateDesignSchema = z.object({
   projectId: z.string().optional().describe('Project identifier'),
   diameterMm: z.number().positive().optional().describe('Shaft diameter in mm'),
-  lengthMm: z.number().positive().optional().describe('Shaft length in mm'),
+  lengthMm: z.number().positive().optional().describe('Modeled shaft length in mm; currently also used as bearing support span'),
   torqueNm: z.number().nonnegative().optional().describe('Torque in N·m'),
   radialForceN: z.number().nonnegative().optional().describe('Radial force in N'),
   rpm: z.number().positive().optional().describe('RPM'),
@@ -293,7 +293,7 @@ export const updateMaterialSelectionSchema = z.object({
 export const regenerateGeometrySchema = z.object({
   projectId: z.string().optional().describe('Target project identifier'),
   diameterMm: z.number().positive().optional().describe('Shaft diameter in mm'),
-  lengthMm: z.number().positive().optional().describe('Shaft length in mm'),
+  lengthMm: z.number().positive().optional().describe('Modeled shaft length in mm; currently also used as bearing support span'),
 });
 
 export const selectComponentSchema = z.object({
@@ -355,7 +355,7 @@ export const runFullShaftAnalysisSchema = z.object({
   torqueNm: z.number().nonnegative().describe('Applied torque in N·m'),
   radialForceN: z.number().nonnegative().describe('Radial bending force in N'),
   diameterMm: z.number().positive().describe('Shaft diameter in mm'),
-  lengthMm: z.number().positive().describe('Shaft length in mm'),
+  lengthMm: z.number().positive().describe('Modeled shaft length in mm; currently also used as bearing support span'),
   rpm: z.number().positive().describe('Rotational speed in RPM'),
   yieldStrengthMPa: z.number().positive().describe('Material yield strength in MPa'),
   tensileStrengthMPa: z.number().positive().describe('Material ultimate tensile strength in MPa'),
@@ -482,7 +482,7 @@ export const getCurrentEngineeringInputsSchema = z.object({
 
 export const validateEngineeringInputsSchema = z.object({
   diameterMm: z.number().optional().describe('Shaft diameter in mm'),
-  lengthMm: z.number().optional().describe('Shaft length in mm'),
+  lengthMm: z.number().optional().describe('Modeled shaft length in mm; currently also used as bearing support span'),
   torqueNm: z.number().optional().describe('Torque in N·m'),
   radialForceN: z.number().optional().describe('Radial force in N'),
   rpm: z.number().optional().describe('Rotational speed in RPM'),
@@ -564,7 +564,7 @@ export const calculateTransmittedPowerSchema = z.object({
 
 export const calculateShaftDeflectionSchema = z.object({
   radialForceN: z.number().nonnegative().describe('Transverse radial point load in N'),
-  lengthMm: z.number().positive().describe('Shaft span length between bearing supports in mm'),
+  lengthMm: z.number().positive().describe('Bearing support span in mm; currently also used as modeled shaft length'),
   diameterMm: z.number().positive().describe('Solid circular shaft diameter in mm'),
   elasticModulusGPa: z.number().positive().describe('Verified material Young\'s modulus in GPa'),
   deflectionLimitRatio: z.number().positive().describe('Explicit allowable deflection ratio L/R'),
@@ -578,7 +578,7 @@ export const calculateFailureCriteriaSchema = z.object({
   torqueNm: z.number().optional().describe('Applied torque in N·m'),
   radialForceN: z.number().optional().describe('Radial bending force in N'),
   diameterMm: z.number().optional().describe('Shaft diameter in mm'),
-  lengthMm: z.number().optional().describe('Shaft length in mm'),
+  lengthMm: z.number().optional().describe('Modeled shaft length in mm; currently also used as bearing support span'),
   loadCase: z.enum(['simply_supported_midspan_point']).optional().describe('Required when deriving bending stress from radial force and span'),
 });
 
@@ -1475,7 +1475,7 @@ export const engineeringTools = [
         properties: {
           torqueNm: { type: 'number', description: 'Applied torque in N·m' },
           radialForceN: { type: 'number', description: 'Radial bending force in N' },
-          lengthMm: { type: 'number', description: 'Shaft span length in mm' },
+          lengthMm: { type: 'number', description: 'Bearing support span in mm; currently also used as modeled shaft length' },
           yieldStrengthMPa: { type: 'number', description: 'Material yield strength in MPa' },
           safetyFactor: { type: 'number', description: 'Target factor of safety' },
           criterion: { type: 'string', enum: ['Tresca', 'Von Mises'], description: 'Explicit yield failure criterion' },
@@ -1498,7 +1498,7 @@ export const engineeringTools = [
           torqueNm: { type: 'number', description: 'Applied torque in N·m' },
           radialForceN: { type: 'number', description: 'Radial bending force in N' },
           diameterMm: { type: 'number', description: 'Shaft diameter in mm' },
-          lengthMm: { type: 'number', description: 'Shaft length in mm' },
+          lengthMm: { type: 'number', description: 'Modeled shaft length in mm; currently also used as bearing support span' },
           rpm: { type: 'number', description: 'Rotational speed in RPM' },
           yieldStrengthMPa: { type: 'number', description: 'Material yield strength in MPa' },
           tensileStrengthMPa: { type: 'number', description: 'Material ultimate tensile strength in MPa' },
@@ -1560,7 +1560,7 @@ export const engineeringTools = [
         type: 'object',
         properties: {
           radialForceN: { type: 'number', description: 'Transverse load in N' },
-          lengthMm: { type: 'number', description: 'Shaft span length in mm' },
+          lengthMm: { type: 'number', description: 'Bearing support span in mm; currently also used as modeled shaft length' },
           diameterMm: { type: 'number', description: 'Shaft diameter in mm' },
           loadCase: { type: 'string', enum: ['simply_supported_midspan_point'], description: 'Explicit simply-supported span with one point load at midspan' },
         },
@@ -1579,7 +1579,7 @@ export const engineeringTools = [
         properties: {
           torqueNm: { type: 'number', description: 'Applied torque in N·m' },
           radialForceN: { type: 'number', description: 'Radial force in N' },
-          lengthMm: { type: 'number', description: 'Shaft span length in mm' },
+          lengthMm: { type: 'number', description: 'Bearing support span in mm; currently also used as modeled shaft length' },
           diameterMm: { type: 'number', description: 'Shaft diameter in mm' },
           bendingLoadCase: { type: 'string', enum: ['simply_supported_midspan_point'], description: 'Explicit support and transverse load arrangement' },
           criterion: { type: 'string', enum: ['Von Mises', 'Tresca'], description: 'Yield failure criterion' },
@@ -1615,7 +1615,7 @@ export const engineeringTools = [
         type: 'object',
         properties: {
           radialForceN: { type: 'number', description: 'Radial load in N' },
-          lengthMm: { type: 'number', description: 'Shaft span length in mm' },
+          lengthMm: { type: 'number', description: 'Bearing support span in mm; currently also used as modeled shaft length' },
           diameterMm: { type: 'number', description: 'Shaft diameter in mm' },
           elasticModulusGPa: { type: 'number', description: 'Verified selected material elastic modulus in GPa' },
           deflectionLimitRatio: { type: 'number', description: 'Explicit deflection acceptance ratio L/R' },
@@ -1635,7 +1635,7 @@ export const engineeringTools = [
         type: 'object',
         properties: {
           diameterMm: { type: 'number', description: 'Shaft diameter in mm' },
-          lengthMm: { type: 'number', description: 'Shaft length in mm' },
+          lengthMm: { type: 'number', description: 'Modeled shaft length in mm; currently also used as bearing support span' },
           torqueNm: { type: 'number', description: 'Torque in N·m' },
           radialForceN: { type: 'number', description: 'Radial force in N' },
           rpm: { type: 'number', description: 'Speed in RPM' },
@@ -1709,7 +1709,7 @@ export const engineeringTools = [
           description: { type: 'string', description: 'Project scope description' },
           materialId: { type: 'string', description: 'Initial material ID' },
           diameter: { type: 'number', description: 'Shaft diameter in mm' },
-          length: { type: 'number', description: 'Shaft length in mm' },
+          length: { type: 'number', description: 'Modeled shaft length in mm; currently also used as bearing support span' },
           torque: { type: 'number', description: 'Applied torque in N·m' },
           force: { type: 'number', description: 'Radial force in N' },
           rpm: { type: 'number', description: 'Rotational speed in RPM' },
@@ -1750,7 +1750,7 @@ export const engineeringTools = [
           status: { type: 'string', description: 'Lifecycle status (Draft, Active, In Progress, Review, Completed, Archived)' },
           materialId: { type: 'string', description: 'Material ID' },
           diameter: { type: 'number', description: 'Shaft diameter in mm' },
-          length: { type: 'number', description: 'Shaft length in mm' },
+          length: { type: 'number', description: 'Modeled shaft length in mm; currently also used as bearing support span' },
           torque: { type: 'number', description: 'Torque in N·m' },
           force: { type: 'number', description: 'Radial force in N' },
           rpm: { type: 'number', description: 'RPM' },
@@ -1800,7 +1800,7 @@ export const engineeringTools = [
         type: 'object',
         properties: {
           diameterMm: { type: 'number', description: 'Shaft diameter in mm' },
-          lengthMm: { type: 'number', description: 'Shaft length in mm' },
+          lengthMm: { type: 'number', description: 'Modeled shaft length in mm; currently also used as bearing support span' },
           materialId: { type: 'string', description: 'Material identifier' },
           torqueNm: { type: 'number', description: 'Torque in N·m' },
           radialForceN: { type: 'number', description: 'Radial force in N' },
@@ -1853,7 +1853,7 @@ export const engineeringTools = [
         type: 'object',
         properties: {
           diameterMm: { type: 'number', description: 'Shaft diameter in mm' },
-          lengthMm: { type: 'number', description: 'Shaft length in mm' },
+          lengthMm: { type: 'number', description: 'Modeled shaft length in mm; currently also used as bearing support span' },
         },
       },
     },
