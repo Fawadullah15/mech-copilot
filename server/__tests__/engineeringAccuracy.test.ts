@@ -159,7 +159,9 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
       rpm: 1450,
       safetyFactor: 2.0,
       temperature: 60,
+      bendingLoadCase: 'simply_supported_midspan_point' as const,
       criterion: 'Von Mises' as const,
+      deflectionLimitRatio: 1000,
     };
 
     const alParams = {
@@ -197,6 +199,6 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     );
 
     const alRes = computeAnalysis(alParams);
-    assert.ok(alRes.fatigueLife < 1e7, 'High-stress Aluminum shaft must evaluate finite fatigue life');
+    assert.ok(typeof alRes.fatigueLife === 'number' && alRes.fatigueLife < 1e7, 'High-stress Aluminum shaft must evaluate finite fatigue life');
   });
 });
