@@ -312,6 +312,8 @@ export function processOfflineChat(
     Number.isFinite(activeMat.yieldStrength) && activeMat.yieldStrength > 0 &&
     Number.isFinite(activeMat.tensileStrength) && activeMat.tensileStrength > 0 &&
     Number.isFinite(activeMat.elasticModulus) && activeMat.elasticModulus > 0;
+  const hasTraceableMaterial = !!activeMat && activeMat.verificationStatus === 'verified' &&
+    !!(activeMat.sourceCitation?.trim() || activeMat.source?.sourceName?.trim());
   const hasExplicitTorque = typeof params.torque === 'number' && Number.isFinite(params.torque) && params.torque >= 0;
   const hasExplicitRpm = typeof params.rpm === 'number' && Number.isFinite(params.rpm) && params.rpm > 0;
   const hasExplicitSpan = typeof params.length === 'number' && Number.isFinite(params.length) && params.length > 0;
@@ -325,6 +327,7 @@ export function processOfflineChat(
   const fullAnalysisMissing = [
     ['catalog material', hasExplicitMaterial],
     ['valid material mechanical properties', !hasExplicitMaterial || hasValidMaterialProperties],
+    ['verified material record and traceable source citation', hasTraceableMaterial],
     ['positive shaft diameter', typeof params.diameter === 'number' && Number.isFinite(params.diameter) && params.diameter > 0],
     ['positive shaft span', typeof params.length === 'number' && Number.isFinite(params.length) && params.length > 0],
     ['nonnegative transmitted torque', hasExplicitTorque],
@@ -345,10 +348,11 @@ export function processOfflineChat(
     !query.includes('verify') &&
     !query.includes('recalculate');
 
-  if (isBasicShaftRequest && (!hasExplicitMaterial || !hasValidMaterialProperties || !hasExplicitTorque || !hasExplicitRpm || !hasExplicitAppliedLoad || !hasExplicitSpan || !hasExplicitForce || !hasExplicitFoS || !hasExplicitTemperature || !hasExplicitLoadCase || !hasExplicitCriterion || !hasExplicitDeflectionLimit)) {
+  if (isBasicShaftRequest && (!hasExplicitMaterial || !hasValidMaterialProperties || !hasTraceableMaterial || !hasExplicitTorque || !hasExplicitRpm || !hasExplicitAppliedLoad || !hasExplicitSpan || !hasExplicitForce || !hasExplicitFoS || !hasExplicitTemperature || !hasExplicitLoadCase || !hasExplicitCriterion || !hasExplicitDeflectionLimit)) {
     const missing: string[] = [];
     if (!hasExplicitMaterial) missing.push('Shaft Material (select a catalog grade)');
     else if (!hasValidMaterialProperties) missing.push('Valid catalog yield strength Sy, tensile strength Su, and elastic modulus E');
+    if (hasExplicitMaterial && !hasTraceableMaterial) missing.push('Verified material record with traceable source citation');
     if (!hasExplicitTorque) missing.push('Transmitted torque (N·m)');
     if (!hasExplicitRpm) missing.push('Rotational speed (RPM)');
     if (!hasExplicitAppliedLoad) missing.push('At least one nonzero applied load (torque or transverse force)');
@@ -395,7 +399,7 @@ export function processOfflineChat(
   }
 
   // --- SCENARIO B: User Supplies Missing Information ---
-  const isSupplyingMissingInfo = hasExplicitMaterial && hasValidMaterialProperties && hasExplicitTorque &&
+  const isSupplyingMissingInfo = hasExplicitMaterial && hasValidMaterialProperties && hasTraceableMaterial && hasExplicitTorque
     hasExplicitRpm && hasExplicitAppliedLoad && hasExplicitSpan && hasExplicitForce && hasExplicitFoS &&
     hasExplicitTemperature && hasExplicitLoadCase && hasExplicitCriterion && hasExplicitDeflectionLimit;
 
