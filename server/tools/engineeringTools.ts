@@ -1503,7 +1503,7 @@ export const engineeringTools = [
           diameterMm: { type: 'number', description: 'Shaft diameter in mm' },
           lengthMm: { type: 'number', description: 'Modeled shaft length in mm; currently also used as bearing support span' },
           rpm: { type: 'number', description: 'Rotational speed in RPM' },
-          yieldStrengthMPa: { type: 'number', description: 'Verified material yield strength in MPa; omit only when a selected project material is available' },
+          yieldStrengthMPa: { type: 'number', description: 'Verified material yield strength in MPa' },
           tensileStrengthMPa: { type: 'number', description: 'Material ultimate tensile strength in MPa' },
           elasticModulusGPa: { type: 'number', description: 'Material elastic modulus in GPa' },
           targetSafetyFactor: { type: 'number', description: 'Target factor of safety' },
@@ -1601,7 +1601,7 @@ export const engineeringTools = [
         type: 'object',
         properties: {
           equivalentStressMPa: { type: 'number', description: 'Equivalent stress in MPa' },
-          yieldStrengthMPa: { type: 'number', description: 'Verified material yield strength in MPa; omit only when a selected project material is available' },
+          yieldStrengthMPa: { type: 'number', description: 'Verified material yield strength in MPa' },
           targetSafetyFactor: { type: 'number', description: 'Explicit required design factor of safety; do not assume a value' },
         },
         required: ['equivalentStressMPa', 'yieldStrengthMPa', 'targetSafetyFactor'],
