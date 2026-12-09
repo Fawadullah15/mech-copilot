@@ -5613,7 +5613,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         return saved !== current;
       });
 
-      const projectVersion = p.currentVersion || p.current_version || null;
+      const projectVersion = p.currentVersion || null;
       const versionMismatch = !!run.projectVersionId && !!projectVersion && run.projectVersionId !== projectVersion;
       if (run.isOutdated || changedProjectInputs.length > 0 || versionMismatch) {
         return unavailable(
