@@ -4366,23 +4366,25 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         return JSON.stringify({ success: true, tool: name, status: 'No active project found' });
       }
       const params = p.parameters || {};
-      const filledCount = ['diameter', 'length', 'torque', 'force', 'rpm', 'materialId', 'safetyFactor']
-        .filter((k) => params[k] !== undefined && params[k] !== null).length;
-      const completionPercentage = Math.round((filledCount / 7) * 100);
-
-      const d = params.diameter || 45;
-      const L = params.length || 320;
-      const T = params.torque || 500;
-      const F = params.force || 12000;
-      const mat = materials.find((m) => m.id === params.materialId) || materials[0];
-      const Sy = mat.yieldStrength;
-      const M = (F * (L / 1000)) / 4;
-      const sigmaB = (32 * M * 1000) / (Math.PI * Math.pow(d, 3));
-      const tau = (16 * T * 1000) / (Math.PI * Math.pow(d, 3));
-      const sigmaVm = Math.sqrt(Math.pow(sigmaB, 2) + 3 * Math.pow(tau, 2));
-      const fos = Math.round((Sy / sigmaVm) * 100) / 100;
-      const targetFoS = params.safetyFactor || 2.0;
-      const validationState = fos >= targetFoS ? 'VALID' : 'WARNING';
+      const requiredKeys = [
+        'diameter', 'length', 'torque', 'force', 'rpm', 'materialId',
+        'safetyFactor', 'temperature', 'bendingLoadCase', 'criterion', 'deflectionLimitRatio',
+      ];
+      const filledCount = requiredKeys.filter((key) => params[key] !== undefined && params[key] !== null).length;
+      const completionPercentage = Math.round((filledCount / requiredKeys.length) * 100);
+      let fos: number | null = null;
+      let targetFoS: number | null = null;
+      let validationState = 'INPUT_INCOMPLETE';
+      let inputIssue: string | undefined;
+      try {
+        const { inputs } = resolveShaftAnalysisInputs(params);
+        const analysis = calculateFullShaftAnalysis(inputs);
+        fos = analysis.safetyFactor.result.factorOfSafety;
+        targetFoS = inputs.targetSafetyFactor;
+        validationState = analysis.overallStatus === 'pass' ? 'VALID' : analysis.overallStatus.toUpperCase();
+      } catch (error: any) {
+        inputIssue = error?.message || 'Required engineering inputs are missing or invalid.';
+      }
 
       return JSON.stringify({
         success: true,
@@ -4395,6 +4397,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         completionPercentage,
         factorOfSafety: fos,
         targetSafetyFactor: targetFoS,
+        inputIssue,
         parameters: p.parameters,
         lastModified: p.lastModified,
       }, null, 2);
@@ -4423,31 +4426,18 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         return JSON.stringify({ error: 'Project not found.' });
       }
       const params = p.parameters || {};
-      const d = params.diameter || 45;
-      const L = params.length || 320;
-      const T = params.torque || 500;
-      const F = params.force || 12000;
-      const rpm = params.rpm || 1450;
-      const mat = materials.find((m) => m.id === params.materialId) || materials[0];
-      const Sy = mat.yieldStrength;
-      const Sut = mat.tensileStrength;
-      const E = mat.elasticModulus;
-      const targetFoS = params.safetyFactor || 2.0;
-
-      const analysis = calculateFullShaftAnalysis({
-        torqueNm: T,
-        radialForceN: F,
-        diameterMm: d,
-        lengthMm: L,
-        rpm,
-        yieldStrengthMPa: Sy,
-        tensileStrengthMPa: Sut,
-        elasticModulusGPa: E,
-        targetSafetyFactor: targetFoS,
-        operatingTempC: params.temperature || 60,
-        criterion: (params.criterion as any) || 'Von Mises',
-        deflectionLimitRatio: params.deflectionLimitRatio || 1000,
-      });
+      let analysis;
+      try {
+        const { inputs } = resolveShaftAnalysisInputs(params);
+        analysis = calculateFullShaftAnalysis(inputs);
+      } catch (error: any) {
+        return JSON.stringify({
+          success: false,
+          tool: name,
+          status: 'INPUT_INCOMPLETE',
+          error: error?.message || 'Required engineering inputs are missing or invalid.',
+        }, null, 2);
+      }
 
       return JSON.stringify({
         success: true,
