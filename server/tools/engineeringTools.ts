@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { calculateRequiredTorsionDiameter } from '../../src/engineering/calculations/torsion.ts';
 import { calculateFullShaftAnalysis, solveMinimumShaftDiameterCombined } from '../../src/engineering/calculations/shaft.ts';
 import { CompositeShaftAnalysisInputs, YieldCriterion } from '../../src/engineering/types/engineering.ts';
+import type { DesignParameters } from '../../src/types/index.ts';
 import { materials } from '../../src/data/materials.ts';
 import { computeShaftGeometryModel, computeDrawingLayout } from '../../src/engineering/drawing/drawingGeometry.ts';
 import { generateDrawingDimensions } from '../../src/engineering/drawing/dimensionGenerator.ts';
