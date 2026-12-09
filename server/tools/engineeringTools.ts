@@ -563,8 +563,9 @@ export const calculateShaftDeflectionSchema = z.object({
   radialForceN: z.number().nonnegative().describe('Transverse radial point load in N'),
   lengthMm: z.number().positive().describe('Shaft span length between bearing supports in mm'),
   diameterMm: z.number().positive().describe('Solid circular shaft diameter in mm'),
-  elasticModulusGPa: z.number().positive().optional().default(205).describe('Material Young\'s modulus in GPa'),
-  deflectionLimitRatio: z.number().positive().optional().default(1000).describe('Allowable deflection ratio L/R (default 1000)'),
+  elasticModulusGPa: z.number().positive().describe('Verified material Young\'s modulus in GPa'),
+  deflectionLimitRatio: z.number().positive().describe('Explicit allowable deflection ratio L/R'),
+  loadModel: z.enum(['simply_supported_midspan_point']).describe('Explicit beam support/load model'),
 });
 
 export const calculateFailureCriteriaSchema = z.object({
@@ -579,18 +580,17 @@ export const calculateFailureCriteriaSchema = z.object({
 
 export const runCompleteShaftAnalysisSchema = z.object({
   projectId: z.string().optional().describe('Project identifier'),
-  torqueNm: z.number().optional().describe('Applied torque in N·m'),
-  radialForceN: z.number().optional().describe('Radial bending force in N'),
-  diameterMm: z.number().optional().describe('Shaft diameter in mm'),
-  lengthMm: z.number().optional().describe('Shaft length in mm'),
-  rpm: z.number().optional().describe('Rotational speed in RPM'),
-  materialId: z.string().optional().describe('Material identifier'),
-  yieldStrengthMPa: z.number().optional().describe('Yield strength in MPa'),
-  tensileStrengthMPa: z.number().optional().describe('Tensile strength in MPa'),
-  elasticModulusGPa: z.number().optional().describe('Elastic modulus in GPa'),
-  targetSafetyFactor: z.number().optional().describe('Target factor of safety'),
-  criterion: z.enum(['Tresca', 'Von Mises']).optional().default('Von Mises').describe('Failure criterion'),
-  deflectionLimitRatio: z.number().optional().default(1000).describe('Deflection limit ratio'),
+  torqueNm: z.number().nonnegative().describe('Explicit applied torque in N·m'),
+  radialForceN: z.number().nonnegative().describe('Explicit transverse radial force in N'),
+  diameterMm: z.number().positive().describe('Explicit shaft diameter in mm'),
+  lengthMm: z.number().positive().describe('Explicit bearing span in mm'),
+  rpm: z.number().positive().describe('Explicit rotational speed in RPM'),
+  materialId: z.string().min(1).describe('Selected material identifier from the engineering catalog'),
+  targetSafetyFactor: z.number().positive().describe('Explicit target factor of safety'),
+  operatingTempC: z.number().gt(-273.15).describe('Explicit operating temperature in °C'),
+  bendingLoadCase: z.enum(['simply_supported_midspan_point']).describe('Explicit support and transverse load model'),
+  criterion: z.enum(['Tresca', 'Von Mises']).describe('Explicit yield criterion'),
+  deflectionLimitRatio: z.number().positive().describe('Explicit deflection limit ratio'),
 });
 
 export const validateDesignResultsSchema = z.object({
@@ -5200,72 +5200,57 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     if (name === 'run_complete_shaft_analysis') {
       const parsed = runCompleteShaftAnalysisSchema.parse(args);
       const p = resolveTargetProject(parsed.projectId);
-      const params = p?.parameters || {};
-      const d = parsed.diameterMm || params.diameter || 45;
-      const L = parsed.lengthMm || params.length || 320;
-      const T = parsed.torqueNm !== undefined ? parsed.torqueNm : (params.torque !== undefined ? params.torque : 500);
-      const F = parsed.radialForceN !== undefined ? parsed.radialForceN : (params.force !== undefined ? params.force : 12000);
-      const rpm = parsed.rpm || params.rpm || 1450;
-      const matId = parsed.materialId || params.materialId || 'aisi-4140';
-      const mat = materials.find((m) => m.id === matId) || materials[0];
-      const Sy = parsed.yieldStrengthMPa || mat.yieldStrength;
-      const Sut = parsed.tensileStrengthMPa || mat.tensileStrength;
-      const E = parsed.elasticModulusGPa || mat.elasticModulus;
-      const targetFoS = parsed.targetSafetyFactor || params.safetyFactor || 2.0;
-      const criterion = parsed.criterion || params.criterion || 'Von Mises';
-
-      const analysis = calculateFullShaftAnalysis({
-        torqueNm: T,
-        radialForceN: F,
-        diameterMm: d,
-        lengthMm: L,
-        rpm,
-        yieldStrengthMPa: Sy,
-        tensileStrengthMPa: Sut,
-        elasticModulusGPa: E,
-        targetSafetyFactor: targetFoS,
-        operatingTempC: 60,
-        criterion: criterion as YieldCriterion,
-        deflectionLimitRatio: parsed.deflectionLimitRatio || 1000,
-      });
+      const savedParams = p?.parameters || {};
+      const params = {
+        ...savedParams,
+        diameter: parsed.diameterMm,
+        length: parsed.lengthMm,
+        torque: parsed.torqueNm,
+        force: parsed.radialForceN,
+        rpm: parsed.rpm,
+        materialId: parsed.materialId,
+        safetyFactor: parsed.targetSafetyFactor,
+        temperature: parsed.operatingTempC,
+        bendingLoadCase: parsed.bendingLoadCase,
+        criterion: parsed.criterion,
+        deflectionLimitRatio: parsed.deflectionLimitRatio,
+      };
+      const { inputs: analysisInputs, material: mat } = resolveShaftAnalysisInputs(params);
+      const analysis = calculateFullShaftAnalysis(analysisInputs);
 
       let savedRunId: string | null = null;
+      let persistenceError: string | null = null;
       if (p) {
         try {
           const comps = componentService.getComponentsByProject(p.id);
-          const activeComp = comps.find((c) => c.componentType === 'shaft') || comps[0];
+          const activeComp = comps.find((component) => component.componentType === 'shaft') || comps[0];
           const saved = analysisService.executeAndSaveAnalysis({
             projectId: p.id,
             componentId: activeComp?.id || null,
             componentRevision: activeComp?.activeRevision || 'Rev A',
             analysisType: 'shaft_structural',
-            calculationMethod: `Deterministic Solid Mechanics (${criterion})`,
+            calculationMethod: `Deterministic Solid Mechanics (${parsed.criterion})`,
             source: 'copilot_tool',
-            parameters: {
-              diameter: d,
-              length: L,
-              torque: T,
-              force: F,
-              rpm,
-              materialId: mat.id,
-              safetyFactor: targetFoS,
-              temperature: 60,
-              criterion,
-            },
+            parameters: params,
             requestedBy: context?.userId || 'copilot-agent',
           });
           savedRunId = saved.id;
-        } catch {}
+        } catch (error: any) {
+          persistenceError = error?.message || 'Analysis result could not be persisted.';
+        }
       }
 
       return JSON.stringify({
-        success: true,
+        success: !persistenceError,
         tool: name,
         id: savedRunId,
         analysisRunId: savedRunId,
+        persistenceStatus: p ? (savedRunId ? 'saved' : 'not_saved') : 'not_saved_no_project',
+        persistenceError,
         permission: meta.permission,
         status: analysis.overallStatus.toUpperCase(),
         summary: analysis.summary,
+        material: { id: mat.id, name: mat.name },
         torsionalShearMPa: analysis.torsion.result.shearStressMPa,
         bendingStressMPa: analysis.bending.result.bendingStressMPa,
         equivalentStressMPa: analysis.combinedStress.result.equivalentStressMPa,
