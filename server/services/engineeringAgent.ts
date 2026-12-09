@@ -1181,6 +1181,8 @@ export class EngineeringAgent {
         tensileStrengthMPa: activeMat.tensileStrength,
         elasticModulusGPa: activeMat.elasticModulus,
         targetSafetyFactor: targetFos,
+        analysisStatus: revisedAnalysis.overallStatus,
+        deflectionLimitRatio: activeP?.parameters?.deflectionLimitRatio ?? currentParams.deflectionLimitRatio,
       });
 
       // 2. Sizing calculation to meet target FoS
@@ -1567,6 +1569,8 @@ export class EngineeringAgent {
         lengthMm: span,
         safetyFactor: analysisRes.safetyFactor,
         targetSafetyFactor: fos,
+        analysisStatus: analysisRes.overallStatus,
+        deflectionLimitRatio,
       });
 
       // 8. Generate Orthographic Drawing
@@ -1802,6 +1806,7 @@ export class EngineeringAgent {
         safetyFactor: analysis4140.safetyFactor,
         targetSafetyFactor: comparisonParams.safetyFactor,
         deflectionLimitRatio: comparisonParams.deflectionLimitRatio,
+        analysisStatus: analysis4140.overallStatus,
       });
 
       // 5. Save revision
@@ -1993,6 +1998,9 @@ export class EngineeringAgent {
         maxDeflectionMm: analysisRes.maxDeflectionMm,
         lengthMm: L,
         safetyFactor: analysisRes.safetyFactor,
+        analysisStatus: analysisRes.overallStatus,
+        targetSafetyFactor: currentParams.safetyFactor,
+        deflectionLimitRatio: currentParams.deflectionLimitRatio,
       });
 
       return {
