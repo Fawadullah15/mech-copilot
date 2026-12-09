@@ -30,20 +30,24 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
   const parsed = parseEngineeringProblem(inputProblem);
 
   const handleApplyAndAnalyze = async () => {
-    if (!bendingLoadCase) {
-      setInputError('Select the shaft support and transverse load arrangement before running a design calculation.');
+    const selectedBendingLoadCase = bendingLoadCase || parsed.bendingLoadCase;
+    if (!selectedBendingLoadCase) {
+      setInputError('Specify or select the shaft support and transverse load arrangement before continuing.');
       return;
     }
     setInputError(null);
     setSubmitting(true);
     try {
-      const patch: Record<string, any> = { bendingLoadCase };
+      const patch: Record<string, any> = { bendingLoadCase: selectedBendingLoadCase };
       if (parsed.torque !== undefined) patch.torque = parsed.torque;
       if (parsed.rpm !== undefined) patch.rpm = parsed.rpm;
       if (parsed.safetyFactor !== undefined) patch.safetyFactor = parsed.safetyFactor;
       if (parsed.diameter !== undefined) patch.diameter = parsed.diameter;
       if (parsed.length !== undefined) patch.length = parsed.length;
       if (parsed.force !== undefined) patch.force = parsed.force;
+      if (parsed.temperature !== undefined) patch.temperature = parsed.temperature;
+      if (parsed.criterion) patch.criterion = parsed.criterion;
+      if (parsed.deflectionLimitRatio !== undefined) patch.deflectionLimitRatio = parsed.deflectionLimitRatio;
       const matchedMaterial = parsed.material
         ? allMaterials.find((material) =>
             material.name.toLowerCase().includes(parsed.material!.toLowerCase()) ||
