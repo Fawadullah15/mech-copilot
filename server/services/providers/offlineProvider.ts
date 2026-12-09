@@ -790,12 +790,19 @@ export function processOfflineChat(
     query.includes('save checkpoint') ||
     query.includes('version history')
   ) {
+    if (!projectId) {
+      return {
+        message: { role: 'assistant', content: 'Create or select a project before saving a version checkpoint. No placeholder project was created.' },
+        toolsUsed: [], toolExecutionLogs: [], operationState: 'Waiting for Information',
+        provider: 'offline', providerStatus: 'Project Required', model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
     const verOutcome = runOfflineTool(
       'save_design_version',
       JSON.stringify({
         projectId,
-        label: `Design Snapshot - ${params.torque} Nm`,
-        notes: `Shaft design checkpoint at ⌀${params.diameter}mm, ${params.torque} N·m torque.`
+        label: `Design Snapshot - ${params.torque ?? 'Unspecified'} Nm`,
+        notes: `Project checkpoint. Diameter: ${params.diameter ?? 'not supplied'} mm; torque: ${params.torque ?? 'not supplied'} N·m. No approval status is implied.`
       })
     );
     if (verOutcome.awaitingApproval && verOutcome.proposedChange) {
@@ -821,8 +828,8 @@ export function processOfflineChat(
       `- **Diameter:** ⌀${params.diameter} mm\n` +
       `- **Torque:** ${params.torque} N·m\n` +
       `- **Radial Force:** ${params.force} N\n` +
-      `- **Factor of Safety:** ${parsedVer.version?.factorOfSafety?.toFixed(2) || '2.00'}x\n` +
-      `- **Status:** **${(parsedVer.version?.status || 'PASS').toUpperCase()}**\n\n` +
+      `- **Factor of Safety:** ${typeof parsedVer.version?.factorOfSafety === 'number' ? parsedVer.version.factorOfSafety.toFixed(2) : 'Not calculated'}x\n` +
+      `- **Status:** **${(parsedVer.version?.status || 'WARNING').toUpperCase()}**\n\n` +
       `*Version snapshot recorded in SQLite database history.*`;
 
     return {
@@ -853,6 +860,13 @@ export function processOfflineChat(
     query.includes('create report') ||
     query.includes('compile report')
   ) {
+    if (!projectId) {
+      return {
+        message: { role: 'assistant', content: 'Select an existing project before generating an engineering report. No sample report or project will be substituted.' },
+        toolsUsed: [], toolExecutionLogs: [], operationState: 'Waiting for Information',
+        provider: 'offline', providerStatus: 'Project Required', model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
     const repOutcome = runOfflineTool(
       'generate_engineering_report',
       JSON.stringify({ projectId })
@@ -868,6 +882,17 @@ export function processOfflineChat(
         model: 'Deterministic Physics Kernel v2.4',
       };
     }
+    if (repOutcome.error || !repOutcome.parsedResult || repOutcome.parsedResult.success === false) {
+      return {
+        message: { role: 'assistant', content: `Report generation was blocked: ${repOutcome.error || repOutcome.parsedResult?.error || 'required engineering inputs are incomplete'}` },
+        toolsUsed: ['generate_engineering_report'],
+        toolExecutionLogs: buildToolLogs(['generate_engineering_report']),
+        operationState: 'Failed',
+        provider: 'offline',
+        providerStatus: 'Report Generation Blocked',
+        model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
     const parsedRep = repOutcome.parsedResult;
 
     const content = `### 📋 Engineering Design Calculation Report Compiled\n\n` +
@@ -876,8 +901,8 @@ export function processOfflineChat(
       `1. Project Title & Identification\n` +
       `2. Engineering Requirements & Loads\n` +
       `3. Design Inputs & Boundary Assumptions\n` +
-      `4. Certified Metallurgical Properties (AISI 4140)\n` +
-      `5. Selected Failure Criterion (${params.criterion || 'Von Mises'})\n` +
+      `4. Catalog Material Properties (${materialDisplayName})\n` +
+      `5. Selected Failure Criterion (${params.criterion || 'Not selected'})\n` +
       `6. Governing Analytical Solid Mechanics Formulations\n` +
       `7. Closed-Form Numerical Substitutions\n` +
       `8. Minimum Required Diameter ($d_{\\text{min}}$)\n` +
