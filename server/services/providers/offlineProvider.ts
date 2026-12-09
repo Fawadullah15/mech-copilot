@@ -513,8 +513,9 @@ export function processOfflineChat(
   if (isGeometryModification) {
     const currentD = projectParams?.diameter;
     const targetD = params.diameter;
-    if (typeof currentD !== 'number' || !Number.isFinite(currentD) || currentD <= 0 ||
-        typeof params.torque !== 'number' || !Number.isFinite(params.torque) || params.torque < 0) {
+    if (!projectId || typeof currentD !== 'number' || !Number.isFinite(currentD) || currentD <= 0 ||
+        typeof targetD !== 'number' || !Number.isFinite(targetD) || targetD <= 0 ||
+        typeof params.torque !== 'number' || !Number.isFinite(params.torque) || params.torque <= 0) {
       return {
         message: { role: 'assistant', content: 'A recorded baseline shaft diameter and valid torque are required before proposing a diameter change. No sample baseline was assumed.' },
         toolsUsed: [], toolExecutionLogs: [], operationState: 'Waiting for Information',
@@ -527,11 +528,13 @@ export function processOfflineChat(
 
     const content = `### ⚙️ Proposed Reversible Design Change: Shaft Diameter\n\n` +
       `You requested to modify the shaft diameter to **⌀${targetD} mm** (baseline: **⌀${currentD} mm**).\n\n` +
-      `#### 📐 Engineering Impact Delta:\n` +
+      `#### 📐 Torsion-Only Impact Delta:\n` +
       `- **Current Diameter:** ⌀${currentD} mm → Torsional Shear Stress $\\tau = ${currentTau.toFixed(1)}\\text{ MPa}$\n` +
       `- **Proposed Diameter:** ⌀${targetD} mm → Torsional Shear Stress $\\tau = ${targetTau.toFixed(1)}\\text{ MPa}$ (${tauDeltaPct.toFixed(1)}% reduction)\n` +
       `- **Polar Section Modulus ($Z_p$):** Increases from ${(Math.PI * Math.pow(currentD, 3) / 16000).toFixed(1)} cm³ to ${(Math.PI * Math.pow(targetD, 3) / 16000).toFixed(1)} cm³ (+${(((Math.pow(targetD, 3) - Math.pow(currentD, 3)) / Math.pow(currentD, 3)) * 100).toFixed(1)}%)\n\n` +
-      `> **Human Safety Classification:** This is a **Reversible design action**. Human approval is required before updating the parametric CAD model and regenerating geometry.\n\n` +
+      `> **Scope:** This compares nominal torsional shear only. Bending, combined stress, deflection, fatigue, local stress concentrations and bearing effects are not evaluated here.
+
+> **Human Safety Classification:** This is a **Reversible design action**. Human approval is required before updating project geometry.\n\n` +
       `Click **Approve & Apply** to apply this change to the CAD workspace, or **Reject** to keep ⌀${currentD} mm.`;
 
     const baseProposal: ProposedEngineeringChange = {
@@ -603,7 +606,7 @@ export function processOfflineChat(
 
     const content = `### 🔩 Proposed Reversible Material Substitution\n\n` +
       `You requested to change the shaft material from **${currentMat.name}** to **${targetMat.name}**.\n\n` +
-      `#### 📊 Certified Metallurgical Property Comparison:\n` +
+      `#### 📊 Catalog Material Property Comparison:\n` +
       `| Engineering Property | Current (${currentMat.name}) | Proposed (${targetMat.name}) | Delta |\n` +
       `|---|---|---|---|\n` +
       `| **Yield Strength ($S_y$)** | ${currentMat.yieldStrength} MPa | ${targetMat.yieldStrength} MPa | ${(((targetMat.yieldStrength - currentMat.yieldStrength) / currentMat.yieldStrength) * 100).toFixed(1)}% |\n` +
@@ -611,7 +614,7 @@ export function processOfflineChat(
       `| **Density ($\\rho$)** | ${currentMat.density} kg/m³ | ${targetMat.density} kg/m³ | ${(((targetMat.density - currentMat.density) / currentMat.density) * 100).toFixed(1)}% |\n` +
       `| **Elastic Modulus ($E$)** | ${currentMat.elasticModulus} GPa | ${targetMat.elasticModulus} GPa | ${(((targetMat.elasticModulus - currentMat.elasticModulus) / currentMat.elasticModulus) * 100).toFixed(1)}% |\n` +
       `| **Cost Category** | ${currentMat.costCategory} | ${targetMat.costCategory} | — |\n\n` +
-      `> **Engineering Advisory:** ${targetMat.id === 'al-6061-t6' ? '6061-T6 Aluminum delivers a massive 65.6% mass reduction, but its elastic modulus is ~68.9 GPa (compared to 205 GPa for steel), resulting in ~3x higher flexural deflection under radial loads. Ensure deflection limits are checked before approving.' : 'Confirm structural margins meet design factor of safety.'}\n\n` +
+      `> **Engineering Advisory:** Material substitution requires a complete re-analysis using the new grade's properties, actual temperature, load spectrum, heat treatment and deflection limit. The property comparison alone is not a design approval.\n\n` +
       `> **Human Safety Classification:** This is a **Reversible design action**. Human approval is required before updating project state.\n\n` +
       `Click **Approve & Apply** to update the CAD workspace, or **Reject** to maintain ${currentMat.name}.`;
 
