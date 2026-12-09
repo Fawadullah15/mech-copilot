@@ -1477,10 +1477,21 @@ export class EngineeringAgent {
         };
       }
 
-      if (typeof fos !== 'number' || !Number.isFinite(fos) || fos < 1 ||
-          typeof span !== 'number' || !Number.isFinite(span) || span <= 0) {
+      if (
+        typeof torque !== 'number' || !Number.isFinite(torque) || torque < 0 ||
+        typeof rpm !== 'number' || !Number.isFinite(rpm) || rpm <= 0 ||
+        typeof materialId !== 'string' || !materialId.trim() ||
+        typeof fos !== 'number' || !Number.isFinite(fos) || fos < 1 ||
+        typeof span !== 'number' || !Number.isFinite(span) || span <= 0 ||
+        typeof radialLoad !== 'number' || !Number.isFinite(radialLoad) || radialLoad < 0 ||
+        (torque === 0 && radialLoad === 0) ||
+        typeof operatingTempC !== 'number' || !Number.isFinite(operatingTempC) || operatingTempC <= -273.15 ||
+        bendingLoadCase !== 'simply_supported_midspan_point' ||
+        (criterion !== 'Von Mises' && criterion !== 'Tresca') ||
+        typeof deflectionLimitRatio !== 'number' || !Number.isFinite(deflectionLimitRatio) || deflectionLimitRatio <= 0
+      ) {
         return {
-          message: { role: 'assistant', content: 'The shaft workflow is paused because a valid positive bearing span and explicit target factor of safety are required.' },
+          message: { role: 'assistant', content: 'The shaft workflow is paused. Complete and save finite torque, radial load, RPM, material, temperature, bearing span, supported load case, yield criterion, target FoS and deflection limit before planning.' },
           toolsUsed,
           toolExecutionLogs: toolLogs,
           operationState: 'Waiting for Information',
