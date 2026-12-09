@@ -365,6 +365,7 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     assert.strictEqual(report.geometry.journalLengthMm, null);
     assert.strictEqual(report.geometry.shoulderRadiusMm, null);
     assert.strictEqual(report.geometry.sectionCount, null);
+    assert.strictEqual(report.revision, 'UNVERSIONED');
     assert.match(report.geometry.keywayDimensions || '', /not specified/i);
     assert.match(report.drawing.sheetSize, /draft layout/i);
     assert.match(report.drawing.projection, /preview setting/i);
