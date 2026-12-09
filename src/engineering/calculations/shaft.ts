@@ -68,6 +68,11 @@ export function solveMinimumShaftDiameterCombined(
   }
 
   let M_Nm: number | undefined;
+  const hasDirectMoment = inputs.bendingMomentNm !== undefined;
+  const hasForceOrSpan = inputs.radialForceN !== undefined || inputs.lengthMm !== undefined;
+  if (hasDirectMoment && hasForceOrSpan) {
+    issues.push('Provide either a verified peak bendingMomentNm or a radialForceN/span/load-case definition, not both. Conflicting bending definitions are not reconciled automatically.');
+  }
   if (inputs.bendingMomentNm !== undefined) {
     if (!finite(inputs.bendingMomentNm) || inputs.bendingMomentNm < 0) {
       issues.push('Peak bending moment must be finite and non-negative in N·m.');
