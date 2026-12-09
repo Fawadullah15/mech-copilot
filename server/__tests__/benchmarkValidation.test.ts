@@ -194,6 +194,7 @@ describe('Prompt 11: Five-Component Industrial Benchmark & Engineering Accuracy 
     it('supports campaign creation, 5-component tracking, immutable reference ingestion, multi-domain validation, corrective actions, and 21-section report', async (t) => {
       if (!fixtureDir || !fs.existsSync(path.join(fixtureDir, 'stepped_shaft.step'))) {
         t.skip('OpenCASCADE Python bindings are not installed; native STEP fixture campaign is not run.');
+        return;
       }
       const { owner, engineer, workspaceId } = setupCompanyWorkspace('alpha');
       const projectId = await createProject(owner.token, workspaceId, '5-Component Benchmark Project');
