@@ -83,8 +83,14 @@ export class AnalysisService {
       : null;
     const startedAt = new Date().toISOString();
     const runId = `anl-${randomUUID().slice(0, 12)}`;
-    const analysisType = input.analysisType || 'shaft_structural';
     const engineVersion = '2.4.0';
+
+    const analysisType = input.analysisType || 'shaft_structural';
+    if (analysisType === 'shaft_structural' && input.customResults) {
+      throw new Error(
+        'Structural shaft analysis must be produced by the deterministic solver. Caller-supplied results cannot bypass engineering input validation.'
+      );
+    }
 
     let computed: any = input.customResults || null;
     let status: 'pass' | 'warning' | 'fail' = 'pass';
@@ -161,15 +167,35 @@ export class AnalysisService {
         deflectionLimitRatio: params.deflectionLimitRatio,
       });
 
-      const fos = computed.combinedStress?.result?.factorOfSafety ?? computed.safetyFactor?.result?.factorOfSafety ?? 0;
-      const eqStress = computed.combinedStress?.result?.equivalentStressMPa ?? 0;
-      const shearStress = computed.torsion?.result?.shearStressMPa ?? 0;
-      const bendStress = computed.bending?.result?.bendingStressMPa ?? 0;
-      const deflectionMm = computed.deflection?.result?.maxDeflectionMm ?? 0;
-      const powerKW = computed.power?.result?.powerKW ?? 0;
+      const requireFiniteResult = (label: string, value: unknown): number => {
+        if (typeof value !== 'number' || !Number.isFinite(value)) {
+          throw new Error(
+            `Structural shaft analysis returned an incomplete result for ${label}. The run was not saved and no zero or pass value was substituted.`
+          );
+        }
+        return value;
+      };
 
-      status = computed.overallStatus === 'fail' ? 'fail' : computed.overallStatus === 'warning' ? 'warning' : 'pass';
-      summary = `⌀${params.diameter}mm × ${params.length}mm (${material?.name || params.materialId}) | σ_eq=${eqStress.toFixed(1)} MPa | FoS=${fos.toFixed(2)}x | δ=${deflectionMm.toFixed(3)} mm`;
+      const fos = requireFiniteResult(
+        'factor of safety',
+        computed.combinedStress?.result?.factorOfSafety ?? computed.safetyFactor?.result?.factorOfSafety
+      );
+      const eqStress = requireFiniteResult('equivalent stress', computed.combinedStress?.result?.equivalentStressMPa);
+      const shearStress = requireFiniteResult('torsional shear stress', computed.torsion?.result?.shearStressMPa);
+      const bendStress = requireFiniteResult('bending stress', computed.bending?.result?.bendingStressMPa);
+      const deflectionMm = requireFiniteResult('maximum deflection', computed.deflection?.result?.maxDeflectionMm);
+      const allowableDeflectionMm = requireFiniteResult('allowable deflection', computed.deflection?.result?.allowableDeflectionMm);
+      const powerKW = requireFiniteResult('transmitted power', computed.power?.result?.powerKW);
+
+      if (!['pass', 'warning', 'fail'].includes(computed.overallStatus)) {
+        throw new Error('Structural shaft analysis returned no recognized overall verification status. The run was not saved.');
+      }
+      if (!['pass', 'warning', 'fail'].includes(computed.deflection?.status)) {
+        throw new Error('Structural shaft analysis returned no recognized deflection verification status. The run was not saved.');
+      }
+
+      status = computed.overallStatus;
+      summary = `⌀${params.diameter}mm × ${params.length}mm (${material!.name}) | σ_eq=${eqStress.toFixed(1)} MPa | FoS=${fos.toFixed(2)}x | δ=${deflectionMm.toFixed(3)} mm`;
 
       metricRows.push(
         {
@@ -178,7 +204,7 @@ export class AnalysisService {
           numeric: eqStress,
           unit: 'MPa',
           verification: fos >= (params.safetyFactor) ? 'pass' : 'fail',
-          details: { criterion: params.criterion || 'Von Mises' },
+          details: { criterion: params.criterion },
         },
         {
           type: 'factor_of_safety',
@@ -209,8 +235,8 @@ export class AnalysisService {
           value: deflectionMm.toFixed(4),
           numeric: deflectionMm,
           unit: 'mm',
-          verification: computed.deflection?.status || 'pass',
-          details: { allowableMm: computed.deflection?.result?.allowableDeflectionMm },
+          verification: computed.deflection.status,
+          details: { allowableMm: allowableDeflectionMm },
         },
         {
           type: 'transmitted_power',
