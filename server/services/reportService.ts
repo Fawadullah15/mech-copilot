@@ -3,6 +3,7 @@ import { getDb, runInTransaction } from '../db/client.js';
 import { getProjectById, getAllProjects, createProject } from './projectService.js';
 import { getVersionsByProjectId } from './versionService.js';
 import { resolveEngineeringMaterial } from './resourceService.js';
+import { resolveShaftAnalysisInputs } from './shaftAnalysisInputService.js';
 import { fileStorageService } from './fileStorageService.js';
 import { recordAuditEvent } from './auditService.js';
 import { checkProjectPermission, type AuthUser } from './authService.js';
@@ -29,8 +30,7 @@ export function toVerificationAnalysisResult(
     yieldStrength: yieldStrengthMPa,
     factorOfSafety: analysis.safetyFactor.result.factorOfSafety,
     maxDeflection: analysis.deflection.result.maxDeflectionMm,
-    torqueCapacity: Math.round(((yieldStrengthMPa / (2 * Math.max(0.1, safetyFactor))) * 1e6 * Math.PI * Math.pow(diameterMm / 1000, 3)) / 16),
-    fatigueLife: 1e7,
+    torqueCapacity: Math.round(((yieldStrengthMPa / (2 * safetyFactor)) * 1e6 * Math.PI * Math.pow(diameterMm / 1000, 3)) / 16),
     status: analysis.overallStatus,
     statusMessage: analysis.summary,
   };
@@ -112,51 +112,17 @@ export class ReportService {
    * Compiles the complete, deterministic 10-section engineering report for a project.
    */
   public compileProjectReport(projectId: string): EngineeringReportData {
-    let project = getProjectById(projectId);
+    const project = getProjectById(projectId);
     if (!project) {
-      const all = getAllProjects();
-      if (all.length > 0) {
-        project = all[all.length - 1];
-      } else {
-        project = createProject({
-          name: 'Precision Shaft Design Project',
-          description: 'Baseline power transmission shaft project',
-          parameters: {
-            diameter: 45,
-            length: 320,
-            torque: 500,
-            force: 2500,
-            rpm: 1450,
-            safetyFactor: 2.0,
-            materialId: 'aisi-4140',
-            criterion: 'Von Mises',
-          },
-        });
-      }
+      throw new Error(`Project '${projectId}' was not found. Create a project before generating its engineering report.`);
     }
 
-    const params = {
-      materialId: 'aisi-4140',
-      diameter: 45,
-      length: 320,
-      torque: 500,
-      force: 2500,
-      rpm: 1450,
-      safetyFactor: 2.0,
-      temperature: 60,
-      criterion: 'Von Mises',
-      ...(project?.parameters || {}),
-    };
+    const params = project.parameters || {};
+    const targetProjId = project.id;
+    const projName = project.name;
 
-    const targetProjId = project?.id || projectId || 'proj-default';
-    const projName = project?.name || 'High-Torque Transmission Shaft';
-
-    // 1. Resolve material strictly (no silent fallback to Steel 4140 when an explicit ID is unknown)
-    const matId = params.materialId || 'aisi-4140';
-    const mat = resolveEngineeringMaterial(matId);
-    if (!mat) {
-      throw new Error(`Assigned material '${matId}' was not found in the materials catalog.`);
-    }
+    // Reports use the same strict input contract as the primary shaft solver.
+    const { inputs: analysisInputs, material: mat } = resolveShaftAnalysisInputs(params);
 
     // 2. Resolve geometry & drawing layout
     const geom = computeShaftGeometryModel(params as any);
@@ -164,19 +130,7 @@ export class ReportService {
     const dimensions = generateDrawingDimensions(layout, params as any);
 
     // 3. Run deterministic calculations (elasticModulus is already in GPa)
-    const analysis = calculateFullShaftAnalysis({
-      torqueNm: params.torque,
-      radialForceN: params.force,
-      diameterMm: params.diameter,
-      lengthMm: params.length,
-      rpm: params.rpm,
-      yieldStrengthMPa: mat.yieldStrength,
-      tensileStrengthMPa: mat.tensileStrength,
-      elasticModulusGPa: mat.elasticModulus,
-      targetSafetyFactor: params.safetyFactor || 2.0,
-      operatingTempC: params.temperature || 60,
-      criterion: (params.criterion as any) || 'Von Mises',
-    });
+    const analysis = calculateFullShaftAnalysis(analysisInputs);
 
     // 4. Run design verification using properly typed AnalysisResult
     const verificationAnalysis = toVerificationAnalysisResult(
@@ -207,9 +161,11 @@ export class ReportService {
         materialSummary: `${mat.name} (${(mat as any).standard || mat.designation || 'ISO 683-1'}) with Sy = ${mat.yieldStrength} MPa, Su = ${mat.tensileStrength} MPa`,
         mainDimensions: `Total Length L = ${geom.totalLength} mm, Main Journal Dia = ${geom.mainDia} mm, Bearings Dia = ${geom.journalDia} mm`,
         outcome: `Von Mises stress of ${analysis.combinedStress.result.equivalentStressMPa.toFixed(1)} MPa yields FoS of ${analysis.safetyFactor.result.factorOfSafety.toFixed(2)}x (Target: ${params.safetyFactor.toFixed(1)}x). Status: ${analysis.overallStatus.toUpperCase()}.`,
-        warnings: analysis.overallStatus === 'fail'
-          ? ['Factor of safety is below target threshold. Consider diameter increment.']
-          : [],
+        warnings: [
+          ...(analysis.overallStatus === 'fail' ? ['Static stress or deflection checks did not meet the stated design criteria.'] : []),
+          'Fatigue life was not evaluated by this static shaft analysis.',
+          'This report is not a manufacturing release and requires authorized engineering review.',
+        ],
       },
       designRequirements: {
         torqueNm: params.torque,
@@ -226,15 +182,15 @@ export class ReportService {
         yieldStrengthMPa: mat.yieldStrength,
         tensileStrengthMPa: mat.tensileStrength,
         elasticModulusGPa: mat.elasticModulus,
-        poissonsRatio: mat.poissonsRatio || 0.29,
-        densityKgM3: mat.density || 7850,
+        poissonsRatio: mat.poissonsRatio ?? undefined,
+        densityKgM3: mat.density,
       },
       geometry: {
         totalLengthMm: geom.totalLength,
         mainDiameterMm: geom.mainDia,
         journalDiameterMm: geom.journalDia,
         journalLengthMm: geom.journalLength,
-        shoulderRadiusMm: geom.filletRadius || 2.0,
+        shoulderRadiusMm: geom.filletRadius,
         keywayDimensions: `DIN 6885-1 (${geom.keywayLength.toFixed(0)}mm x ${geom.keywayWidth.toFixed(0)}mm x ${geom.keywayDepth.toFixed(1)}mm)`,
         sectionCount: 3,
       },
@@ -245,9 +201,9 @@ export class ReportService {
         equivalentStressMPa: analysis.combinedStress.result.equivalentStressMPa,
         factorOfSafety: analysis.safetyFactor.result.factorOfSafety,
         maxDeflectionMm: analysis.deflection.result.maxDeflectionMm,
-        allowableDeflectionMm: analysis.deflection.result.allowableDeflectionMm || (params.length / 1000),
-        deflectionStatus: analysis.deflection.status === 'pass' ? 'Compliant' : 'Exceeds Limit',
-        failureCriterion: 'Von Mises (Maximum Distortion Energy)',
+        allowableDeflectionMm: analysis.deflection.result.allowableDeflectionMm!,
+        deflectionStatus: analysis.deflection.status === 'pass' ? 'Compliant' : analysis.deflection.status === 'warning' ? 'Review' : 'Exceeds Limit',
+        failureCriterion: analysis.combinedStress.result.criterion,
       },
       verification: {
         overallStatus: (verificationReport.overallStatus === 'Not checked' ? 'Warning' : verificationReport.overallStatus) as 'Passed' | 'Warning' | 'Failed',
@@ -270,13 +226,14 @@ export class ReportService {
         dimensionCount: dimensions.length,
       },
       conclusion: {
-        summary: `The shaft design fulfills all static yield and fatigue criteria under nominal operating loads. Factor of safety (${analysis.safetyFactor.result.factorOfSafety.toFixed(2)}x) satisfies design specification (${params.safetyFactor.toFixed(1)}x).`,
+        summary: `Static shaft checks were evaluated using the stated inputs. Factor of safety (${analysis.safetyFactor.result.factorOfSafety.toFixed(2)}x) was compared with the specified target (${params.safetyFactor.toFixed(1)}x). Fatigue life was not evaluated.`,
         limitations: [
           'Calculations assume linear elastic material behavior and uniform torsional shear distribution.',
-          'Dynamic thermal expansion and shock load factor Ka = 1.0; re-evaluate if severe impact loading occurs.',
-          'Keyway stress concentration factor Kt estimated per DIN 6885-1 empirical tables.',
+          'Fatigue life, shock loading and dynamic thermal effects were not evaluated in this static analysis.',
+          'Keyway and shoulder stress concentration effects are not included in the basic solid-shaft stress solver.',
+          'Authorized engineer review is required before manufacturing release.',
         ],
-        isApprovedForManufacture: verificationReport.overallStatus !== 'Failed',
+        isApprovedForManufacture: false,
       },
       traceability: {
         revisionCode: latestVersion,
