@@ -1139,7 +1139,7 @@ export class EngineeringAgent {
             `#### Revision & Document Traceability Lifecycle:\n` +
             `- **Previous Documents Invalidated:** Stale drawing and PDF report records marked as \`OUTDATED\` in SQLite.\n` +
             `- **Parametric CAD Geometry:** Regenerated for ⌀${newD} mm with updated journal transitions.\n` +
-            `- **Recalculated Stresses:** Von Mises stress = **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**, FoS = **${analysisRes.safetyFactor?.toFixed(2)}x** (Solver status: **${String(analysisRes.status || 'not reported').toUpperCase()}**).\n` +
+            `- **Recalculated Stresses:** Von Mises stress = **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**, FoS = **${analysisRes.safetyFactor?.toFixed(2)}x** (Solver status: **${String(analysisRes.solverStatus || 'not reported').toUpperCase()}**).\n` +
             `- **Associative 2D Drawing:** Regenerated on ISO 5457 A3 sheet with ${dwgRes.totalDimensions || 12} updated dimensions.\n` +
             `- **PDF Report:** Re-compiled with 10 sections and downloaded at \`${repRes.pdfDownloadUrl}\`.\n` +
             `- **Milestone Checkpoint:** Saved as \`${saveRes.version?.id || 'REV-2.0'}\` with immutable parameter diff.`,
