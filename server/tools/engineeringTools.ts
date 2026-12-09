@@ -184,7 +184,7 @@ export const addShaftSectionSchema = z.object({
   sectionType: z.enum(['journal', 'step', 'hub', 'seat']).describe('Type of stepped feature to add'),
   diameterMm: z.number().positive().describe('Section diameter in mm'),
   lengthMm: z.number().positive().describe('Section length in mm'),
-  position: z.enum(['left', 'mid', 'right']).optional().default('left').describe('Location along the shaft span'),
+  position: z.enum(['left', 'mid', 'right']).describe('Explicit location along the shaft span'),
 });
 
 export const removeShaftFeatureSchema = z.object({
@@ -1885,9 +1885,9 @@ export const engineeringTools = [
           sectionType: { type: 'string', enum: ['journal', 'step', 'hub', 'seat'] },
           diameterMm: { type: 'number' },
           lengthMm: { type: 'number' },
-          position: { type: 'string', enum: ['left', 'mid', 'right'] },
+          position: { type: 'string', enum: ['left', 'mid', 'right'], description: 'Explicit location along the shaft span' },
         },
-        required: ['sectionType', 'diameterMm', 'lengthMm'],
+        required: ['sectionType', 'diameterMm', 'lengthMm', 'position'],
       },
     },
   },
