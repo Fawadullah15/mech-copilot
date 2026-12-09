@@ -289,73 +289,63 @@ export class ComponentService {
     }
 
     const now = new Date().toISOString();
-    const matId = params.materialId || 'aisi-4140';
-    const d = Number(params.diameter) || 45;
-    const l = Number(params.length) || 320;
-    const isEmptyType = category.toLowerCase().includes('custom') || category.toLowerCase().includes('empty');
-    if (isEmptyType) {
-      const rootId = `comp-${randomUUID().slice(0, 10)}`;
-      database
-        .prepare(
-          `INSERT INTO project_components (id, project_id, parent_component_id, component_type, component_name, geometry_data, material_id, dimensions, configuration, sort_order, is_visible, created_at, updated_at)
-           VALUES (?, ?, NULL, 'assembly', 'Root Mechanical Assembly', '{}', ?, '{}', '{}', 0, 1, ?, ?);`
-        )
-        .run(rootId, projectId, matId, now, now);
-      return this.getComponentsByProject(projectId);
-    }
+    const materialId = typeof params.materialId === 'string' && params.materialId.trim()
+      ? params.materialId
+      : null;
+    const diameter = typeof params.diameter === 'number' && Number.isFinite(params.diameter) && params.diameter > 0
+      ? params.diameter
+      : undefined;
+    const length = typeof params.length === 'number' && Number.isFinite(params.length) && params.length > 0
+      ? params.length
+      : undefined;
 
+    // Every project gets an empty assembly root. A shaft component is added only
+    // when both shaft dimensions were explicitly recorded. No journals, gears,
+    // keyways or bearings are fabricated from diameter multipliers.
     const rootId = `comp-${randomUUID().slice(0, 10)}`;
-    const defaults = [
-      { id: rootId, parent: null, type: 'assembly', name: 'Transmission Assembly', dim: { lengthMm: l }, order: 0 },
-      { id: `comp-${randomUUID().slice(0, 10)}`, parent: rootId, type: 'shaft', name: 'Main Shaft', dim: { diameterMm: d, lengthMm: l }, order: 1 },
-      { id: `comp-${randomUUID().slice(0, 10)}`, parent: rootId, type: 'journal', name: 'Journal A (Drive End)', dim: { diameterMm: Math.round(d * 0.9 * 10) / 10 }, order: 2 },
-      { id: `comp-${randomUUID().slice(0, 10)}`, parent: rootId, type: 'journal', name: 'Journal B (Non-Drive)', dim: { diameterMm: Math.round(d * 0.9 * 10) / 10 }, order: 3 },
-      { id: `comp-${randomUUID().slice(0, 10)}`, parent: rootId, type: 'keyway', name: 'DIN 6885-1 Keyway', dim: { diameterMm: d }, order: 4 },
-      { id: `comp-${randomUUID().slice(0, 10)}`, parent: rootId, type: 'gear', name: 'Spur Gear Hub', dim: { pitchDiameterMm: Math.round(d * 2.3) }, order: 5 },
-      { id: `comp-${randomUUID().slice(0, 10)}`, parent: rootId, type: 'bearing', name: 'Bearing A (ISO 281)', dim: { boreMm: Math.round(d * 0.9) }, order: 6 },
-      { id: `comp-${randomUUID().slice(0, 10)}`, parent: rootId, type: 'bearing', name: 'Bearing B (ISO 281)', dim: { boreMm: Math.round(d * 0.9) }, order: 7 },
-    ];
-
-    const stmt = database.prepare(`
-      INSERT INTO project_components (
-        id, project_id, parent_component_id, component_type, component_name,
-        component_code, description, active_revision, status,
-        geometry_data, material_id, dimensions, configuration, sort_order, is_visible, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, '', 'Rev A', 'active', ?, ?, ?, ?, ?, 1, ?, ?);
-    `);
-
-    const revStmt = database.prepare(`
-      INSERT OR IGNORE INTO component_revisions (
-        id, project_id, component_id, revision_code, revision_status,
-        parameters_json, geometry_data_json, material_id, notes, created_by, created_at
-      ) VALUES (?, ?, ?, 'Rev A', 'DRAFT', ?, ?, ?, 'Initial component revision', 'system', ?);
-    `);
-
-    for (const item of defaults) {
-      stmt.run(
-        item.id,
+    const rootDimensions = length !== undefined ? { lengthMm: length } : {};
+    database
+      .prepare(
+        `INSERT INTO project_components (
+          id, project_id, parent_component_id, component_type, component_name,
+          component_code, description, active_revision, status,
+          geometry_data, material_id, dimensions, configuration, sort_order, is_visible, created_at, updated_at
+        ) VALUES (?, ?, NULL, 'assembly', ?, ?, '', 'Rev A', 'active', '{}', ?, ?, '{}', 0, 1, ?, ?);`
+      )
+      .run(
+        rootId,
         projectId,
-        item.parent,
-        item.type,
-        item.name,
-        `CMP-${item.id.slice(5, 11).toUpperCase()}`,
-        JSON.stringify(item.dim),
-        matId,
-        JSON.stringify(item.dim),
-        JSON.stringify({}),
-        item.order,
+        category.toLowerCase().includes('empty') || category.toLowerCase().includes('custom')
+          ? 'Root Mechanical Assembly'
+          : 'Mechanical Assembly',
+        `CMP-${rootId.slice(5, 11).toUpperCase()}`,
+        materialId,
+        JSON.stringify(rootDimensions),
         now,
         now
       );
-      revStmt.run(
-        `crev-${randomUUID().slice(0, 12)}`,
-        projectId,
-        item.id,
-        JSON.stringify(item.dim),
-        JSON.stringify(item.dim),
-        matId,
-        now
-      );
+
+    if (diameter !== undefined && length !== undefined) {
+      const shaftId = `comp-${randomUUID().slice(0, 10)}`;
+      const dimensions = { diameterMm: diameter, lengthMm: length };
+      database
+        .prepare(
+          `INSERT INTO project_components (
+            id, project_id, parent_component_id, component_type, component_name,
+            component_code, description, active_revision, status,
+            geometry_data, material_id, dimensions, configuration, sort_order, is_visible, created_at, updated_at
+          ) VALUES (?, ?, ?, 'shaft', 'Main Shaft', ?, '', 'Rev A', 'active', '{}', ?, ?, '{}', 1, 1, ?, ?);`
+        )
+        .run(
+          shaftId,
+          projectId,
+          rootId,
+          `CMP-${shaftId.slice(5, 11).toUpperCase()}`,
+          materialId,
+          JSON.stringify(dimensions),
+          now,
+          now
+        );
     }
 
     return this.getComponentsByProject(projectId);
