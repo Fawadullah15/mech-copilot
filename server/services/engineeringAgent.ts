@@ -1705,7 +1705,7 @@ export class EngineeringAgent {
         `#### 📋 Execution Sequence & Generated Deliverables:\n` +
         `1. **Project Creation:** \`${createdProjId}\` registered in SQLite.\n` +
         `2. **Operating Parameters:** Transmitted Torque = **${torque} N·m**, Speed = **${rpm} RPM**, Span $L = ${span}\\text{ mm}$, Radial Load $F = ${radialLoad}\\text{ N}$.\n` +
-        `3. **Material Assignment:** Selected **${mat.name || 'AISI 4140 Alloy Steel'}** ($S_y = ${mat.yieldStrengthMPa}\\text{ MPa}$, $E = ${mat.elasticModulusGPa}\\text{ GPa}$).\n` +
+        `3. **Material Assignment:** Selected **${mat.name || 'Selected catalog material'}** ($S_y = ${mat.yieldStrengthMPa}\\text{ MPa}$, $E = ${mat.elasticModulusGPa}\\text{ GPa}$).\n` +
         `4. **Deterministic Sizing:** Solved minimum required diameter $d_{\\text{min}} = \\mathbf{${reqDia}\\text{ mm}}$ via combined bisection.\n` +
         `5. **CAD Preview:** JSON geometry/tessellation specification saved. Reference plain-cylinder volume: ${Math.round(Math.PI * Math.pow(reqDia / 2, 2) * span)} mm³. This is not actual CAD volume; no solid mesh was generated or validated.\n` +
         `6. **Analytical Verification:** ${criterion} equivalent stress = ${analysisRes.equivalentStressMPa?.toFixed(1)} MPa; achieved FoS = ${analysisRes.safetyFactor?.toFixed(2)}x (target ${fos.toFixed(1)}x). Solver status: **${String(analysisRes.solverStatus || 'not reported').toUpperCase()}**. Static validation: **${validationResult.staticChecksStatus}**; overall: **${validationResult.overallStatus}**.\n` +
