@@ -160,7 +160,7 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
               <option value="simply_supported_midspan_point">Simply supported, one point load at midspan</option>
             </select>
             <p className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">
-              Only this load case is currently supported for bending and deflection. Other arrangements must not be approximated with this model.
+              Only this load case is currently supported for bending and deflection. If your actual support spacing differs from the modeled shaft span, this simplified model is not sufficient.
             </p>
             {inputError && <p role="alert" className="text-xs text-red-600 dark:text-red-400">{inputError}</p>}
           </div>
@@ -235,7 +235,7 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
               </div>
             </div>
 
-            {(parsed.diameter || parsed.length || parsed.material) && (
+            {(parsed.diameter || parsed.length || parsed.material || parsed.force !== undefined || parsed.temperature !== undefined || parsed.criterion || parsed.deflectionLimitRatio !== undefined) && (
               <div className="pt-2 border-t border-[#E2E8F0] dark:border-[#24344F] flex flex-wrap gap-3 text-[11px] font-mono text-[#64748B]">
                 {parsed.diameter && (
                   <span>
@@ -244,7 +244,7 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
                 )}
                 {parsed.length && (
                   <span>
-                    Length: <strong className="text-[#172033] dark:text-white">{parsed.length} mm</strong>
+                    Bearing support span: <strong className="text-[#172033] dark:text-white">{parsed.length} mm</strong>
                   </span>
                 )}
                 {parsed.material && (
@@ -252,6 +252,11 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
                     Material: <strong className="text-[#2563EB]">{parsed.material}</strong>
                   </span>
                 )}
+                {parsed.force !== undefined && <span>Radial force: <strong>{parsed.force} N</strong></span>}
+                {parsed.temperature !== undefined && <span>Temperature: <strong>{parsed.temperature} °C</strong></span>}
+                {parsed.bendingLoadCase && <span>Load case: <strong>Simply supported, midspan point load</strong></span>}
+                {parsed.criterion && <span>Criterion: <strong>{parsed.criterion}</strong></span>}
+                {parsed.deflectionLimitRatio !== undefined && <span>Deflection limit: <strong>L/{parsed.deflectionLimitRatio}</strong></span>}
               </div>
             )}
           </div>
