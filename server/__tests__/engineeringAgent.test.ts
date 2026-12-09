@@ -19,6 +19,16 @@ describe('Prompt 05 Engineering AI Agent & Tool Execution Workflows', () => {
     assert.match(result.message.content, /authenticated user session is required/i);
   });
 
+  it('blocks conversational shaft length changes without an active saved project', () => {
+    const owner = ensureTestOwnerSession();
+    const agent = new EngineeringAgent({ userId: owner.user.id, userRole: 'engineer' });
+    const result = agent.executeWorkflow('Change its length to 320 mm.');
+    assert.strictEqual(result.operationState, 'Waiting for Information');
+    assert.match(result.message.content, /select an active saved shaft project/i);
+    assert.ok(!result.toolsUsed.includes('set_shaft_length'));
+    assert.ok(!result.toolsUsed.includes('regenerate_model'));
+  });
+
   it('does not infer the most recent project when active project context is absent', () => {
     const project = createProject({ name: 'Explicit Project Context Test' });
     const unselectedAgent = new EngineeringAgent();
