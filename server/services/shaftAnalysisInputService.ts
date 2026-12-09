@@ -62,6 +62,12 @@ export function resolveShaftAnalysisInputs(parameters: Record<string, any> = {})
   if (!material) {
     issues.push('selected material from the engineering materials catalog');
   } else {
+    if (material.verificationStatus !== 'verified') {
+      issues.push('material record marked verified');
+    }
+    if (!(material.sourceCitation?.trim() || material.source?.sourceName?.trim())) {
+      issues.push('traceable material property source citation');
+    }
     if (!Number.isFinite(material.yieldStrength) || material.yieldStrength <= 0) {
       issues.push('valid material yield strength (MPa)');
     }
@@ -70,6 +76,9 @@ export function resolveShaftAnalysisInputs(parameters: Record<string, any> = {})
     }
     if (!Number.isFinite(material.elasticModulus) || material.elasticModulus <= 0) {
       issues.push('valid material elastic modulus (GPa)');
+    }
+    if (typeof material.maxOperatingTempC === 'number' && operatingTempC !== undefined && operatingTempC > material.maxOperatingTempC) {
+      issues.push(`operating temperature at or below the catalog limit of ${material.maxOperatingTempC}°C`);
     }
   }
 
