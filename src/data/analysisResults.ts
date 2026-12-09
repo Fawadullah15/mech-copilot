@@ -146,6 +146,7 @@ export function computeAnalysis(params: DesignParameters): AnalysisResult {
 
   // Component fatigue life is deliberately not calculated here. The dedicated
   // fatigue workflow requires explicit notch, surface, reliability and load-spectrum inputs.
+  const statusMessage = fullAnalysis.summary;
 
   return {
     vonMisesStress: Math.round(eqStress * 10) / 10,
