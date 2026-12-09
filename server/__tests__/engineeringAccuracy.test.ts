@@ -235,6 +235,46 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     assert.ok(res.missingInputs.includes('maxDeflectionMm'));
   });
 
+  it('keeps final result validation in review when solver warns or material temperature differs from baseline', () => {
+    const project = createProject({
+      name: 'Temperature Basis Validation',
+      parameters: {
+        materialId: 'aisi-4140', length: 320, safetyFactor: 2,
+        temperature: 60, deflectionLimitRatio: 1000,
+      },
+    });
+    const result = JSON.parse(executeEngineeringTool('validate_design_results', JSON.stringify({
+      projectId: project.id,
+      equivalentStressMPa: 50,
+      maxDeflectionMm: 0.1,
+      lengthMm: 320,
+      analysisStatus: 'warning',
+    })));
+    assert.strictEqual(result.success, true);
+    assert.strictEqual(result.overallStatus, 'REVIEW_REQUIRED');
+    assert.strictEqual(result.checks.solverStatus.status, 'WARNING');
+    assert.strictEqual(result.checks.temperaturePropertyBasis.status, 'WARNING');
+  });
+
+  it('allows a static result pass only when solver status and 20°C material baseline both pass', () => {
+    const project = createProject({
+      name: 'Baseline Static Validation',
+      parameters: {
+        materialId: 'aisi-4140', length: 320, safetyFactor: 2,
+        temperature: 20, deflectionLimitRatio: 1000,
+      },
+    });
+    const result = JSON.parse(executeEngineeringTool('validate_design_results', JSON.stringify({
+      projectId: project.id,
+      equivalentStressMPa: 50,
+      maxDeflectionMm: 0.1,
+      lengthMm: 320,
+      analysisStatus: 'pass',
+    })));
+    assert.strictEqual(result.success, true);
+    assert.strictEqual(result.overallStatus, 'PASS');
+  });
+
   it('calculate_required_shaft_diameter combined sizing requires yieldStrengthMPa or project material', () => {
     const resRaw = executeEngineeringTool(
       'calculate_required_shaft_diameter',
