@@ -187,8 +187,8 @@ export function calculateRequiredTorsionDiameter(
     if (typeof yieldStrength !== 'number' || !Number.isFinite(yieldStrength) || yieldStrength <= 0) {
       throw new Error('Provide a verified positive material yield strength or an explicit allowable shear stress.');
     }
-    if (typeof safetyFactor !== 'number' || !Number.isFinite(safetyFactor) || safetyFactor <= 0) {
-      throw new Error('A positive target factor of safety is required when allowable shear stress is derived from yield strength.');
+    if (typeof safetyFactor !== 'number' || !Number.isFinite(safetyFactor) || safetyFactor < 1) {
+      throw new Error('A target factor of safety of at least 1.0 is required when allowable shear stress is derived from yield strength.');
     }
     tau_allow_MPa = yieldStrength / (2 * safetyFactor);
   }
