@@ -1646,12 +1646,15 @@ export class EngineeringAgent {
       (query.includes('4140') || query.includes('aisi 4140'))
     ) {
       const proj = this.getActiveProject();
-      const projId = proj?.id || this.context.projectId || 'proj-mat-comp';
-      const d = proj?.parameters?.diameter || currentParams.diameter || 45;
-      const L = proj?.parameters?.length || currentParams.length || 320;
-      const T = proj?.parameters?.torque || currentParams.torque || 500;
-      const F = proj?.parameters?.force || currentParams.force || 2500;
-      const rpm = proj?.parameters?.rpm || currentParams.rpm || 1450;
+      const projId = proj?.id || this.context.projectId;
+      const comparisonParams = { ...(proj?.parameters || {}), ...currentParams };
+      // The comparison changes material, not the loads or geometry. Require a complete baseline first.
+      this.resolveMaterialForProject(comparisonParams);
+      const d = comparisonParams.diameter;
+      const L = comparisonParams.length;
+      const T = comparisonParams.torque;
+      const F = comparisonParams.force;
+      const rpm = comparisonParams.rpm;
 
       // 1. Retrieve both materials from actual database
       const mat1045Res = callTool('get_material_details', { materialId: 'aisi-1045' });
