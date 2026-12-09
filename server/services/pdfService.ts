@@ -269,7 +269,7 @@ class PDFWriter {
     lines.push(`BT /F1 9.5 Tf 50 532 Td (Modulus of Elasticity (E):) Tj /F2 9.5 Tf 260 532 Td (${report.material.elasticModulusGPa.toFixed(1)} GPa) Tj ET`);
 
     // Section 4: Parametric Geometry
-    lines.push('BT /F2 13 Tf 40 490 Td (4. PARAMETRIC SHAFT GEOMETRY) Tj ET');
+    lines.push('BT /F2 13 Tf 40 490 Td (4. RECORDED ENVELOPE AND PREVIEW FEATURES) Tj ET');
     lines.push('0.14 0.38 0.92 RG 1 w 40 483 515.28 0 re S');
 
     lines.push(`BT /F1 9.5 Tf 50 465 Td (Total Shaft Length (L):) Tj /F2 9.5 Tf 260 465 Td (${report.geometry.totalLengthMm.toFixed(1)} mm) Tj ET`);
@@ -345,7 +345,7 @@ class PDFWriter {
     }
 
     // Section 7: Engineering Drawings
-    lines.push(`BT /F2 13 Tf 40 ${y - 15} Td (7. ASSOCIATIVE 2D/3D DRAWING OUTPUTS) Tj ET`);
+    lines.push(`BT /F2 13 Tf 40 ${y - 15} Td (7. DRAFT DRAWING LAYOUT PREVIEW) Tj ET`);
     lines.push(`0.14 0.38 0.92 RG 1 w 40 ${y - 22} 515.28 0 re S`);
 
     y -= 45;
