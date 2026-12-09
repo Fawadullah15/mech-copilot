@@ -318,12 +318,16 @@ export function processOfflineChat(
     !query.includes('verify') &&
     !query.includes('recalculate');
 
-  if (isBasicShaftRequest && (!hasExplicitMaterial || !hasExplicitSpan || !hasExplicitForce || !hasExplicitFoS)) {
+  if (isBasicShaftRequest && (!hasExplicitMaterial || !hasExplicitSpan || !hasExplicitForce || !hasExplicitFoS || !hasExplicitTemperature || !hasExplicitLoadCase || !hasExplicitCriterion || !hasExplicitDeflectionLimit)) {
     const missing: string[] = [];
     if (!hasExplicitMaterial) missing.push('Shaft Material (Allowable yield strength Sy not specified)');
     if (!hasExplicitSpan) missing.push('Shaft Span Length (Distance between bearing supports in mm)');
     if (!hasExplicitForce) missing.push('Transverse Radial Load (Bending force from gears/pulleys in N)');
     if (!hasExplicitFoS) missing.push('Design Factor of Safety (Target safety margin)');
+    if (!hasExplicitTemperature) missing.push('Operating temperature (°C)');
+    if (!hasExplicitLoadCase) missing.push('Explicit simply-supported midspan point-load arrangement');
+    if (!hasExplicitCriterion) missing.push('Yield criterion (Von Mises or Tresca)');
+    if (!hasExplicitDeflectionLimit) missing.push('Deflection acceptance ratio (for example, L/1000)');
 
     const content = `### 📋 Shaft Design Requirements Analysis\n\n` +
       `I have analyzed your design request and identified the initial operating parameters:\n` +
@@ -360,9 +364,8 @@ export function processOfflineChat(
   }
 
   // --- SCENARIO B: User Supplies Missing Information ---
-  const isSupplyingMissingInfo =
-    (hasExplicitMaterial && hasExplicitSpan && hasExplicitForce) ||
-    (query.includes('aisi 4140') && query.includes('320') && query.includes('2500'));
+  const isSupplyingMissingInfo = hasExplicitMaterial && hasExplicitSpan && hasExplicitForce && hasExplicitFoS &&
+    hasExplicitTemperature && hasExplicitLoadCase && hasExplicitCriterion && hasExplicitDeflectionLimit;
 
   if (isSupplyingMissingInfo && !query.includes('check') && !query.includes('recalculate')) {
     const rawPower = runOfflineTool('calculate_power', JSON.stringify({
@@ -378,11 +381,21 @@ export function processOfflineChat(
       yieldStrengthMPa: yieldStrength,
       elasticModulusGPa: elasticModulus,
       safetyFactor: requestedFoS,
-      criterion: params.criterion || 'Von Mises',
+      bendingLoadCase: params.bendingLoadCase,
+      deflectionLimitRatio: params.deflectionLimitRatio,
+      criterion: params.criterion,
     })).rawResult;
     const parsedSizing = JSON.parse(rawSizing);
 
-    const activeDia = parsedSizing.requiredDiameterMm || params.diameter;
+    const activeDia = parsedSizing.requiredDiameterMm;
+    if (typeof activeDia !== 'number' || !Number.isFinite(activeDia) || activeDia <= 0) {
+      return {
+        message: { role: 'assistant', content: 'The deterministic sizing tool did not return a valid required diameter. No fallback diameter was substituted. Please verify the stated material, load case and inputs.' },
+        toolsUsed: ['calculate_power', 'calculate_required_shaft_diameter'],
+        toolExecutionLogs: buildToolLogs(['calculate_power', 'calculate_required_shaft_diameter']),
+        operationState: 'Failed', provider: 'offline', providerStatus: 'Sizing Result Unavailable', model: 'Deterministic Physics Kernel v2.4',
+      };
+    }
 
     const rawAnalysis = runOfflineTool('run_full_shaft_analysis', JSON.stringify({
       torqueNm: params.torque,
@@ -395,7 +408,9 @@ export function processOfflineChat(
       elasticModulusGPa: elasticModulus,
       targetSafetyFactor: requestedFoS,
       operatingTempC: params.temperature,
-      criterion: params.criterion || 'Von Mises',
+      bendingLoadCase: params.bendingLoadCase,
+      deflectionLimitRatio: params.deflectionLimitRatio,
+      criterion: params.criterion,
     })).rawResult;
     const parsedAnalysis = JSON.parse(rawAnalysis);
 
