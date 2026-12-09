@@ -280,7 +280,6 @@ function emptyResult(message = 'Material not found.'): AnalysisResult {
     factorOfSafety: 0,
     maxDeflection: 0,
     torqueCapacity: 0,
-    fatigueLife: 0,
     shearStress: 0,
     bendingStress: 0,
     status: 'fail',
