@@ -85,7 +85,7 @@ describe('Task 8: PDF WinAnsi Encoding, Report DB Persistence & Authorized Stora
         progress: 80,
         lastModified: nowIso,
         created: nowIso,
-        parameters: { diameter: 52, length: 360, torque: 600, force: 3200, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140' },
+        parameters: { diameter: 52, length: 360, torque: 600, force: 3200, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140', temperature: 60, bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises', deflectionLimitRatio: 1000 },
         tags: ['report-test'],
       }),
     });
