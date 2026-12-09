@@ -41,6 +41,27 @@ describe('Task 5: Centralized Tool Permission Gate, Approval Endpoints & Real To
     ownerUserId = sess.user.id;
   });
 
+  it('blocks tool execution without an authenticated user identity', () => {
+    const project = createProject({
+      name: 'Unauthenticated Tool Gate Test',
+      ownerId: ownerUserId,
+      workspaceId: 'ws-default',
+      parameters: {},
+    });
+    const beforeCount = (db.prepare('SELECT COUNT(*) AS count FROM tool_executions;').get() as any).count;
+    const result = executeGuardedTool(
+      'set_shaft_diameter',
+      { projectId: project.id, diameterMm: 60 },
+      { provider: 'offline', projectId: project.id }
+    );
+    assert.equal(result.blocked, true);
+    assert.equal(result.executed, false);
+    assert.match(result.error || '', /Authenticated user context is required/);
+    const afterCount = (db.prepare('SELECT COUNT(*) AS count FROM tool_executions;').get() as any).count;
+    assert.equal(afterCount, beforeCount);
+    assert.equal(getProjectById(project.id)?.parameters.diameter, undefined);
+  });
+
   it('prevents unapproved OpenAI tool mutations, persists agent/tool execution logs with secret redaction, and executes only after HTTP approval', async () => {
     const project = createProject({
       name: 'Approval Gate OpenAI Shaft',
