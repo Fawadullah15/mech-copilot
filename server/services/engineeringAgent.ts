@@ -153,6 +153,7 @@ export class EngineeringAgent {
       typeof value !== 'number' || !Number.isFinite(value) ||
       (rule === 'positive' ? value <= 0 : rule === 'nonnegative' ? value < 0 : value <= -273.15)
     ).map(([label]) => label);
+    if (params.torque === 0 && params.force === 0) missing.push('at least one nonzero applied load');
     if (params.bendingLoadCase !== 'simply_supported_midspan_point') missing.push('explicit supported beam/load case');
     if (params.criterion !== 'Von Mises' && params.criterion !== 'Tresca') missing.push('explicit yield criterion');
     if (missing.length > 0) {
@@ -1080,7 +1081,7 @@ export class EngineeringAgent {
             `#### Revision & Document Traceability Lifecycle:\n` +
             `- **Previous Documents Invalidated:** Stale drawing and PDF report records marked as \`OUTDATED\` in SQLite.\n` +
             `- **Parametric CAD Geometry:** Regenerated for ⌀${newD} mm with updated journal transitions.\n` +
-            `- **Recalculated Stresses:** Von Mises stress = **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**, FoS = **${analysisRes.safetyFactor?.toFixed(2)}x** (Solver status: **${String(analysisRes.overallStatus || 'not reported').toUpperCase()}**).\n` +
+            `- **Recalculated Stresses:** Von Mises stress = **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**, FoS = **${analysisRes.safetyFactor?.toFixed(2)}x** (Solver status: **${String(analysisRes.status || 'not reported').toUpperCase()}**).\n` +
             `- **Associative 2D Drawing:** Regenerated on ISO 5457 A3 sheet with ${dwgRes.totalDimensions || 12} updated dimensions.\n` +
             `- **Certified PDF Report:** Re-compiled with 10 sections and downloaded at \`${repRes.pdfDownloadUrl}\`.\n` +
             `- **Milestone Checkpoint:** Saved as \`${saveRes.version?.id || 'REV-2.0'}\` with immutable parameter diff.`,
@@ -1196,7 +1197,7 @@ export class EngineeringAgent {
             `- **Initial State (⌀${curD} mm):** Stress $\\sigma_{\\text{vm}} = ${initialAnalysis.equivalentStressMPa?.toFixed(1)}\\text{ MPa}$, FoS $n = ${initialAnalysis.safetyFactor?.toFixed(2)}\\text{x}$ (Deficit vs target).\n` +
             `- **Deterministic Bisection Sizing:** Solved minimum diameter $d_{\\text{min}} = \\mathbf{${finalD}\\text{ mm}}$ to satisfy $n \\ge ${targetFos.toFixed(1)}\\text{x}$.\n` +
             `- **Applied Correction:** Updated shaft diameter from **⌀${curD} mm** to **⌀${finalD} mm** (+${finalD - curD} mm).\n` +
-            `- **Revised Verification:** Stress reduced to **${revisedAnalysis.equivalentStressMPa?.toFixed(1)} MPa**, FoS increased to **${revisedAnalysis.safetyFactor?.toFixed(2)}x** (Status: **PASS**).\n` +
+            `- **Revised Verification:** Stress reduced to **${revisedAnalysis.equivalentStressMPa?.toFixed(1)} MPa**, FoS increased to **${revisedAnalysis.safetyFactor?.toFixed(2)}x** (Solver status: **${String(revisedAnalysis.status || 'not reported').toUpperCase()}**).\n` +
             `- **CAD & Checkpoint:** Parametric 3D mesh regenerated and milestone saved in SQLite audit history.`,
         },
         toolsUsed,
@@ -1746,7 +1747,7 @@ export class EngineeringAgent {
             `#### 💡 Engineering Recommendation & Basis:\n` +
             `- **Why AISI 4140 is More Suitable:** Under continuous transmission of **${T} N·m** at **${rpm} RPM** with transverse bending, the critical failure mode is cyclic fatigue initiation at transition shoulders and DIN 6885-1 keyways ($K_t \\approx 2.4$). AISI 4140's superior endurance limit ($S_e' \\approx 510\\text{ MPa}$) provides long-life fatigue integrity and allows a more compact shaft envelope.\n` +
             `- **Applied Action:** Assigned **AISI 4140** to project \`${projId}\`.\n` +
-            `- **Recalculated Stresses:** Equivalent stress $\\sigma_{\\text{vm}} = \\mathbf{${analysis4140.equivalentStressMPa?.toFixed(1)}\\text{ MPa}}$, achieving Factor of Safety $n = \\mathbf{${analysis4140.safetyFactor?.toFixed(2)}x}$ (Status: **PASS**).\n` +
+            `- **Recalculated Stresses:** Equivalent stress $\\sigma_{\\text{vm}} = \\mathbf{${analysis4140.equivalentStressMPa?.toFixed(1)}\\text{ MPa}}$, achieving Factor of Safety $n = \\mathbf{${analysis4140.safetyFactor?.toFixed(2)}x}$ (Solver status: **${String(revisedAnalysis.status || 'not reported').toUpperCase()}**).\n` +
             `- **Audit Checkpoint:** Project milestone saved in SQLite.`,
         },
         toolsUsed,
@@ -1982,7 +1983,7 @@ export class EngineeringAgent {
             `- **Diameter Change:** ⌀${prevD} mm → **⌀${newD} mm** (+${newD - prevD} mm)\n` +
             `- **Torsional Shear Stress ($\\tau$):** ${prevTau.toFixed(1)} MPa → **${newTau.toFixed(1)} MPa** (${tauDeltaPct}% reduction)\n` +
             `- **Von Mises Equivalent Stress:** **${newAnalysis.equivalentStressMPa?.toFixed(1)} MPa**\n` +
-            `- **Factor of Safety ($n$):** **${newAnalysis.safetyFactor?.toFixed(2)}x** (Solver status: ${String(newAnalysis.overallStatus || 'not reported').toUpperCase()})\n` +
+            `- **Factor of Safety ($n$):** **${newAnalysis.safetyFactor?.toFixed(2)}x** (Solver status: ${String(newAnalysis.status || 'not reported').toUpperCase()})\n` +
             `- **Centerline Deflection:** **${newAnalysis.maxDeflectionMm?.toFixed(3)} mm** (Stiffness increased)\n\n` +
             `*CAD model regenerated and database project record updated.*`,
         },
@@ -2037,7 +2038,7 @@ export class EngineeringAgent {
             `- **Bending Moment ($M = FL/4$):** Recalculated to **${analysisRes.bendingMomentNm?.toFixed(1) ?? 'not reported'} N·m**\n` +
             `- **Bending Normal Stress ($\\sigma_b$):** **${analysisRes.bendingStressMPa?.toFixed(1)} MPa**\n` +
             `- **Max Centerline Deflection ($\\delta_{\\max}$):** **${analysisRes.maxDeflectionMm?.toFixed(3)} mm** (Limit: ${(newL / currentParams.deflectionLimitRatio).toFixed(3)} mm, L/${currentParams.deflectionLimitRatio})\n` +
-            `- **Factor of Safety ($n$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Solver status: **${String(analysisRes.overallStatus || 'not reported').toUpperCase()}**)\\n\\n` +
+            `- **Factor of Safety ($n$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Solver status: **${String(analysisRes.status || 'not reported').toUpperCase()}**)\\n\\n` +
             `*Parametric CAD model regenerated and SQLite record updated.*`,
         },
         toolsUsed,
@@ -2123,7 +2124,7 @@ export class EngineeringAgent {
             `- **Torsional Shear Stress ($\\tau = 16T/\\pi d^3$):** **${analysisRes.torsionalShearMPa?.toFixed(1)} MPa**\n` +
             `- **Bending Normal Stress ($\\sigma_b = 32M/\\pi d^3$):** **${analysisRes.bendingStressMPa?.toFixed(1)} MPa** ($M = ${analysisRes.bendingMomentNm?.toFixed(1) ?? 'not reported'}\\text{ N·m}$)\n` +
             `- **Von Mises Equivalent Stress ($\\sigma_{\\text{vm}}$):** **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**\n` +
-            `- **Factor of Safety ($n = S_y / \\sigma_{\\text{vm}}$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Target: ${currentParams.safetyFactor}x, Solver status: **${String(analysisRes.overallStatus || 'not reported').toUpperCase()}**)\n` +
+            `- **Factor of Safety ($n = S_y / \\sigma_{\\text{vm}}$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Target: ${currentParams.safetyFactor}x, Solver status: **${String(analysisRes.status || 'not reported').toUpperCase()}**)\n` +
             `- **Centerline Deflection ($\\delta_{\\max}$):** **${analysisRes.maxDeflectionMm?.toFixed(3)} mm** (Allowable: ${(L / currentParams.deflectionLimitRatio).toFixed(3)} mm, L/${currentParams.deflectionLimitRatio})\\n\\n` +
             `*Values reflect current active CAD geometry in project \`${projId}\`.*`,
         },
@@ -2168,7 +2169,7 @@ export class EngineeringAgent {
             `Resolved reference to current diameter (⌀${curD} mm). Incremented diameter by +5 mm to **⌀${newD} mm** for project \`${projId}\`.\n\n` +
             `- **Previous Diameter:** ⌀${curD} mm → **⌀${newD} mm**\n` +
             `- **Von Mises Stress:** **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**\n` +
-            `- **Factor of Safety:** **${analysisRes.safetyFactor?.toFixed(2)}x** (Status: **PASS**)\n\n` +
+            `- **Factor of Safety:** **${analysisRes.safetyFactor?.toFixed(2)}x** (Solver status: **${String(analysisRes.status || 'not reported').toUpperCase()}**)\n\n` +
             `*CAD model regenerated and project record updated.*`,
         },
         toolsUsed,
