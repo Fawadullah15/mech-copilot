@@ -1171,7 +1171,7 @@ export class EngineeringAgent {
             `- **Previous Documents Invalidated:** Stale drawing and PDF report records marked as \`OUTDATED\` in SQLite.\n` +
             `- **Parametric CAD Geometry:** Regenerated for ⌀${newD} mm with updated journal transitions.\n` +
             `- **Recalculated Stresses:** Von Mises stress = **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**, FoS = **${analysisRes.safetyFactor?.toFixed(2)}x** (Solver status: **${String(analysisRes.solverStatus || 'not reported').toUpperCase()}**).\n` +
-            `- **Associative 2D Drawing:** Regenerated on ISO 5457 A3 sheet with ${dwgRes.totalDimensions || 12} updated dimensions.\n` +
+            `- **Associative 2D Drawing:** Regenerated on ISO 5457 A3 sheet with ${typeof dwgRes.totalDimensions === 'number' ? dwgRes.totalDimensions : 'not reported'} preview dimensions; ISO compliance and manufacturing tolerances were not checked.\n` +
             `- **PDF Report:** Re-compiled with 10 sections and downloaded at \`${repRes.pdfDownloadUrl}\`.\n` +
             `- **Milestone Checkpoint:** Saved as \`${saveRes.version?.id || 'REV-2.0'}\` with immutable parameter diff.`,
         },
@@ -1347,7 +1347,7 @@ export class EngineeringAgent {
           content: `### 🖨️ Engineering Report Print Pipeline Triggered\n\n` +
             `Retrieved project **${repRes.projectName || 'Transmission Shaft'}** and compiled the generated report for printing:\n\n` +
             `#### Print Execution Audit & Truthful Status:\n` +
-            `- **Report Generated:** ✅ 10 verified engineering sections compiled.\n` +
+            `- **Report Generated:** ✅ Static analysis report compiled; unchecked items and review limitations remain explicit.\n` +
             `- **PDF Document Exported:** ✅ Formatted PDF 1.4 generated (${repRes.pdfDownloadUrl}).\n` +
             `- **Print Preview Opened:** ✅ High-resolution printable sheet loaded.\n` +
             `- **Browser Print Dialog:** 🖨️ Triggered via \`window.print()\` on active client viewport.\n` +
@@ -1396,14 +1396,14 @@ export class EngineeringAgent {
           content: `### 📑 Engineering Report & PDF Generated\\n\\n` +
             `Compiled the comprehensive **10-section mechanical engineering audit report** for **${repRes.projectName}**:\n\n` +
             `#### Report Structure & Contents:\n` +
-            `1. **Cover Page:** Formal ISO 5457 title block, part identification, and revision metadata.\n` +
+            `1. **Cover Page:** Part identification and draft layout metadata; ISO 5457 compliance is not evaluated, part identification, and revision metadata.\n` +
             `2. **Executive Summary:** Design objective, operating conditions, material summary, and outcome.\n` +
             `3. **Design Requirements:** Torque, speed, applied radial loads, and the target safety factor recorded in the project inputs.\\n` +
             `4. **Material Specification:** Selected catalog material and its recorded mechanical properties, as listed in the report.\\n` +
             `5. **Parametric Geometry:** Full stepped shaft envelope, shoulder transitions, and keyway dimensions.\n` +
             `6. **Engineering Calculations:** Formulas and substitutions for torsional shear, bending, von Mises stress, and deflection.\n` +
             `7. **Design Verification:** 9-point engineering verification matrix, with unevaluated checks clearly marked (status: **${repRes.overallStatus}**).\\n` +
-            `8. **Engineering Drawings:** ISO 5457 drawing views (Front, Top, Section A-A, Isometric) with associative dimensions.\n` +
+            `8. **Engineering Drawings:** Front, Top, Section A-A and Isometric layout views with generated preview dimensions, not verified for manufacture.\n` +
             `9. **Design Conclusion:** Summary of findings, limitations, and required engineering review before release.\\n` +
             `10. **Revision & Traceability:** Immutable timestamp and cryptographic SHA-256 document checksum.\n\n` +
             `📥 **PDF Export Ready:** [Download Engineering Report PDF](${repRes.pdfDownloadUrl})`,
@@ -1450,11 +1450,11 @@ export class EngineeringAgent {
         message: {
           role: 'assistant',
           content: `### 📐 Complete Technical Engineering Drawing Generated\n\n` +
-            `Constructed professional **ISO 5457 A3 engineering drawing layout** with fully associative dimensions from parametric CAD geometry:\n\n` +
+            `Constructed **A3 first-angle draft drawing layout preview** from the current parametric geometry. Standard compliance and manufacturing dimensions are not verified:\n\n` +
             `#### Orthographic & Projected Views Rendered:\n` +
             `- **Front Elevation:** Displays stepped shaft journals, transition shoulders, chamfers, and keyways.\n` +
             `- **Top Plan View:** Shows shaft horizontal symmetry, centerlines, and axial span.\n` +
-            `- **Section A-A:** Internal cross-section exhibiting keyway profile (DIN 6885-1) and nominal core diameter.\n` +
+            `- **Section A-A:** Internal cross-section exhibiting generated keyway feature; DIN 6885-1 fit and dimensions were not checked.\n` +
             `- **Isometric View:** 3D axonometric projection for spatial reference and assembly clarity.\n\n` +
             `#### Verification & Export Formats:\n` +
             `- **Dimensional Closure:** ${valDwgRes.isClosureValid ? '✅ Verified (Chain closure error Δ = 0.000 mm)' : '❌ Closure error'}\n` +
@@ -1907,7 +1907,7 @@ export class EngineeringAgent {
       callTool('save_project', {
         projectId: projId,
         label: 'Material Selection: AISI 4140 Alloy Steel Assigned',
-        notes: `Compared ${mat1045.name} (Sy=${mat1045.yieldStrength} MPa, Su=${mat1045.tensileStrength} MPa) with ${mat4140.name} (Sy=${mat4140.yieldStrength} MPa, Su=${mat4140.tensileStrength} MPa). AISI 4140 was selected for higher catalog static strength. Fatigue life, heat-treatment condition and manufacturing suitability were not evaluated. Recalculated FoS: ${analysis4140.safetyFactor?.toFixed(2)}x (${analysis4140.status}).`,
+        notes: `Compared ${mat1045.name} (Sy=${mat1045.yieldStrength} MPa, Su=${mat1045.tensileStrength} MPa) with ${mat4140.name} (Sy=${mat4140.yieldStrength} MPa, Su=${mat4140.tensileStrength} MPa). AISI 4140 was selected for higher catalog static strength. Fatigue life, heat-treatment condition and manufacturing suitability were not evaluated. Recalculated FoS: ${analysis4140.safetyFactor?.toFixed(2)}x (${analysis4140.solverStatus}).`,
       });
 
       return {
@@ -1926,7 +1926,7 @@ export class EngineeringAgent {
             `- This comparison uses catalog static strength and stiffness values only; it does not establish fatigue life or overall manufacturing suitability.\n` +
             `- Heat treatment, notch sensitivity, cyclic loading, corrosion, machinability, cost and supplier certification require separate review.\n` +
             `- **Applied Action:** AISI 4140 was assigned to project \`${projId}\` after the approval gate completed.\n` +
-            `- **Recalculated Stresses:** Equivalent stress $\\sigma_{\\text{vm}} = \\mathbf{${analysis4140.equivalentStressMPa?.toFixed(1)}\\text{ MPa}}$, achieving Factor of Safety $n = \\mathbf{${analysis4140.safetyFactor?.toFixed(2)}x}$ (Solver status: **${String(analysis4140.status || 'not reported').toUpperCase()}**).\n` +
+            `- **Recalculated Stresses:** Selected-criterion equivalent stress (${comparisonParams.criterion}) = ${analysis4140.equivalentStressMPa?.toFixed(1)} MPa, achieving Factor of Safety $n = \\mathbf{${analysis4140.safetyFactor?.toFixed(2)}x}$ (Solver status: **${String(analysis4140.solverStatus || 'not reported').toUpperCase()}**).\n` +
             `- **Audit Checkpoint:** Project milestone saved in SQLite.`,
         },
         toolsUsed,
@@ -2175,7 +2175,7 @@ export class EngineeringAgent {
             `- **Von Mises Equivalent Stress:** **${newAnalysis.equivalentStressMPa?.toFixed(1)} MPa**\n` +
             `- **Factor of Safety ($n$):** **${newAnalysis.safetyFactor?.toFixed(2)}x** (Solver status: ${String(newAnalysis.status || 'not reported').toUpperCase()})\n` +
             `- **Centerline Deflection:** **${newAnalysis.maxDeflectionMm?.toFixed(3)} mm** (Stiffness increased)\n\n` +
-            `*CAD model regenerated and database project record updated.*`,
+            `*JSON CAD preview specification updated. No solid mesh was generated or validated.*`,
         },
         toolsUsed,
         toolExecutionLogs: toolLogs,
@@ -2250,7 +2250,7 @@ export class EngineeringAgent {
             `- **Bending Moment ($M = FL/4$):** Recalculated to **${analysisRes.bendingMomentNm?.toFixed(1) ?? 'not reported'} N·m**\n` +
             `- **Bending Normal Stress ($\\sigma_b$):** **${analysisRes.bendingStressMPa?.toFixed(1)} MPa**\n` +
             `- **Max Centerline Deflection ($\\delta_{\\max}$):** **${analysisRes.maxDeflectionMm?.toFixed(3)} mm** (Limit: ${(newL / currentParams.deflectionLimitRatio).toFixed(3)} mm, L/${currentParams.deflectionLimitRatio})\n` +
-            `- **Factor of Safety ($n$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Solver status: **${String(analysisRes.status || 'not reported').toUpperCase()}**)\\n\\n` +
+            `- **Factor of Safety ($n$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Solver status: **${String(analysisRes.solverStatus || 'not reported').toUpperCase()}**)\\n\\n` +
             `*JSON CAD preview specification updated and project record saved. No solid mesh was generated or validated.*`,
         },
         toolsUsed,
@@ -2382,9 +2382,9 @@ export class EngineeringAgent {
           content: `### 🔄 Shaft Diameter Incremented\n\n` +
             `Resolved reference to current diameter (⌀${curD} mm). Incremented diameter by +5 mm to **⌀${newD} mm** for project \`${projId}\`.\n\n` +
             `- **Previous Diameter:** ⌀${curD} mm → **⌀${newD} mm**\n` +
-            `- **Von Mises Stress:** **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**\n` +
+            `- **Selected-Criterion Equivalent Stress (${currentParams.criterion}):** **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**\n` +
             `- **Factor of Safety:** **${analysisRes.safetyFactor?.toFixed(2)}x** (Solver status: **${String(analysisRes.status || 'not reported').toUpperCase()}**)\n\n` +
-            `*CAD model regenerated and project record updated.*`,
+            `*JSON CAD preview specification updated. No solid mesh was generated or validated.*`,
         },
         toolsUsed,
         toolExecutionLogs: toolLogs,
@@ -2411,10 +2411,10 @@ export class EngineeringAgent {
         message: {
           role: 'assistant',
           content: `### 📐 2D Drawing Regenerated from Current CAD Geometry\n\n` +
-            `Refreshed ISO 5457 drawing views for project \`${projId}\` reflecting active parameters:\n\n` +
-            `- **Views Rendered:** Front Elevation, Top Plan, Section A-A, Isometric Detail\n` +
-            `- **Dimensional Validation:** ${valDwgRes.isClosureValid ? '✅ Passed (Closure Δ = 0.000 mm)' : '❌ Closure error'}\n` +
-            `- **Dimensions Mapped:** ${dwgRes.totalDimensions || 12} associative dimensions\n` +
+            `Refreshed the A3 draft drawing layout preview for project \`${projId}\` reflecting active parameters:\n\n` +
+            `- **Views in Preview Layout:** Front, Top, Section A-A, Isometric\n` +
+            `- **Preview Geometry Consistency:** ${valDwgRes.isClosureValid ? 'Passed for generated preview only' : 'Failed / not confirmed'}\n` +
+            `- **Dimensions Mapped:** ${typeof dwgRes.totalDimensions === 'number' ? dwgRes.totalDimensions : 'Not reported'} generated preview dimensions (not verified for manufacture)\n` +
             `- **Exports:** Standalone SVG (\`${exportSvg.downloadUrl}\`) and PDF (\`${exportPdf.downloadUrl}\`).`,
         },
         toolsUsed,
@@ -2516,7 +2516,7 @@ export class EngineeringAgent {
             `| **Material Specification** | ${activeMat ? 'Selected' : 'Missing'} | ${activeMat?.name || 'Select a material from the catalog'}; Sy: ${activeMat?.yieldStrength ?? 'N/A'} MPa |\n` +
             `| **Parametric CAD Geometry** | ${hasGeometry ? 'Recorded' : 'Incomplete'} | ${currentParams.diameter ?? 'Missing'} mm × ${currentParams.length ?? 'Missing'} mm |\n` +
             `| **Structural Mechanics Analysis** | ${hasAnalysisInputs ? 'Inputs complete, result not verified here' : 'Blocked by missing inputs'} | No passing result is claimed by this audit |\n` +
-            `| **Technical 2D Drawing (ISO 5457)** | ${hasDrawing ? 'Up-to-date' : 'Pending / Outdated'} | ${hasDrawing ? 'Drawing generated' : 'No current drawing record'} |\n` +
+            `| **Draft 2D Drawing Layout Preview** | ${hasDrawing ? 'Up-to-date' : 'Pending / Outdated'} | ${hasDrawing ? 'Drawing generated' : 'No current drawing record'} |\n` +
             `| **Engineering Report** | ${hasReport ? 'Up-to-date' : 'Pending / Outdated'} | ${hasReport ? 'Report saved' : 'No current report record'} |\n\n` +
             `${hasDrawing && hasReport && hasAnalysisInputs ? 'Inputs and deliverables have records; engineering approval remains a separate review.' : 'Complete the missing engineering inputs and run a verified analysis before treating this project as ready.'}`,
         },
