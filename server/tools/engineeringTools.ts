@@ -3409,7 +3409,10 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         success: true,
         tool: name,
         permission: meta.permission,
-        overallStatus: analysis.overallStatus,
+        solverStatus: analysis.overallStatus,
+        overallStatus: 'REVIEW_REQUIRED',
+        designReleaseStatus: 'REVIEW_REQUIRED',
+        scopeLimitations: ['Static shaft stress and deflection only; fatigue, stress concentrations, critical speed, bearings, manufacturing tolerances and inspection release are not covered.'],
         equivalentStressMPa: Math.round(analysis.combinedStress.result.equivalentStressMPa * 10) / 10,
         actualFactorOfSafety: Math.round(analysis.combinedStress.result.factorOfSafety * 100) / 100,
         safetyFactor: Math.round(analysis.combinedStress.result.factorOfSafety * 100) / 100,
@@ -4400,7 +4403,10 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           factorOfSafety: analysis.safetyFactor.result.factorOfSafety,
           maxDeflectionMm: analysis.deflection.result.maxDeflectionMm,
           massKg,
-          overallStatus: analysis.overallStatus,
+          solverStatus: analysis.overallStatus,
+          overallStatus: 'REVIEW_REQUIRED',
+          designReleaseStatus: 'REVIEW_REQUIRED',
+          materialPropertyBasis: 'caller-supplied material properties; source provenance not independently verified',
         };
       };
 
@@ -4412,9 +4418,9 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const deflectionDelta = Math.round((evalB.maxDeflectionMm - evalA.maxDeflectionMm) * 10000) / 10000;
 
       let recommendedDesign = evalA.name;
-      if (evalB.overallStatus === 'pass' && evalA.overallStatus !== 'pass') {
+      if (evalB.solverStatus === 'pass' && evalA.solverStatus !== 'pass') {
         recommendedDesign = evalB.name;
-      } else if (evalB.overallStatus === evalA.overallStatus) {
+      } else if (evalB.solverStatus === evalA.solverStatus) {
         recommendedDesign = evalB.massKg < evalA.massKg ? evalB.name : evalB.factorOfSafety > evalA.factorOfSafety ? evalB.name : evalA.name;
       }
 
@@ -4424,6 +4430,9 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         permission: meta.permission,
         designA: evalA,
         designB: evalB,
+        overallStatus: 'REVIEW_REQUIRED',
+        recommendationStatus: 'PROVISIONAL_REQUIRES_ENGINEERING_REVIEW',
+        scopeLimitations: ['The comparison uses supplied material properties and simplified static shaft models.', 'Fatigue, stress concentrations, critical speed, bearing reactions, manufacturing tolerances and inspection acceptance are not evaluated.'],
         comparison: {
           diameterDeltaMm: Math.round((evalB.diameterMm - evalA.diameterMm) * 100) / 100,
           torqueDeltaNm: Math.round((evalB.torqueNm - evalA.torqueNm) * 100) / 100,
@@ -4470,7 +4479,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         const analysis = calculateFullShaftAnalysis(inputs);
         fos = analysis.safetyFactor.result.factorOfSafety;
         targetFoS = inputs.targetSafetyFactor;
-        validationState = analysis.overallStatus === 'pass' ? 'VALID' : analysis.overallStatus.toUpperCase();
+        validationState = analysis.overallStatus === 'pass' ? 'STATIC_SOLVER_PASS_REVIEW_REQUIRED' : analysis.overallStatus.toUpperCase();
       } catch (error: any) {
         inputIssue = error?.message || 'Required engineering inputs are missing or invalid.';
       }
@@ -4483,6 +4492,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         projectName: p.name,
         status: p.status,
         validationState,
+        designReleaseStatus: 'REVIEW_REQUIRED',
         completionPercentage,
         factorOfSafety: fos,
         targetSafetyFactor: targetFoS,
@@ -4540,9 +4550,16 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         },
         safetyFactor: analysis.safetyFactor.result.factorOfSafety,
         maxDeflectionMm: analysis.deflection.result.maxDeflectionMm,
-        passFail: (analysis.safetyFactor.result.factorOfSafety >= analysis.safetyFactor.result.targetFactorOfSafety) ? 'PASS' : 'FAIL',
+        staticFoSCheck: {
+          status: analysis.safetyFactor.result.factorOfSafety >= analysis.safetyFactor.result.targetFactorOfSafety ? 'PASS' : 'FAIL',
+          achievedFactorOfSafety: analysis.safetyFactor.result.factorOfSafety,
+          requiredFactorOfSafety: analysis.safetyFactor.result.targetFactorOfSafety,
+        },
         governingConstraint: analysis.governingConstraint || 'combined_stress',
-        overallStatus: analysis.overallStatus.toUpperCase(),
+        solverStatus: analysis.overallStatus.toUpperCase(),
+        overallStatus: 'REVIEW_REQUIRED',
+        designReleaseStatus: 'REVIEW_REQUIRED',
+        scopeLimitations: ['This result is a static solver output, not a design release.', 'Fatigue, stress concentrations, critical speed, bearings, drawing tolerances, manufacturing process and inspection acceptance remain to be verified.'],
       }, null, 2);
     }
 
