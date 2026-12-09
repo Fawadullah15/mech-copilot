@@ -305,10 +305,10 @@ describe('Composite Shaft Analysis & Copilot Tools', () => {
   });
 
   it('runs Copilot tool functions without errors', () => {
-    const stressTool = calculateShaftStress({ torque: 420, diameter: 45 });
+    const stressTool = calculateShaftStress({ torque: 420, diameter: 45, targetSafetyFactor: 2.0 });
     assert.ok(stressTool.result.shearStressMPa > 0);
 
-    const reqDiaTool = calculateRequiredShaftDiameter({ torque: 420, yieldStrength: 415, safetyFactor: 2 });
+    const reqDiaTool = calculateRequiredShaftDiameter({ torque: 420, yieldStrength: 415, safetyFactor: 2, criterion: 'Von Mises' });
     assert.ok(reqDiaTool.requiredDiameterMm > 0);
 
     const bendingTool = calculateBendingStress({ loadCase: 'simply_supported_midspan_point', force: 2500, length: 320, diameter: 45 });
@@ -333,7 +333,10 @@ describe('Composite Shaft Analysis & Copilot Tools', () => {
       yieldStrengthMPa: 415,
       tensileStrengthMPa: 650,
       elasticModulusGPa: 205,
-      targetSafetyFactor: 2.0
+      targetSafetyFactor: 2.0,
+      operatingTempC: 20,
+      criterion: 'Von Mises',
+      deflectionLimitRatio: 1000
     });
     assert.ok(fullTool.overallStatus !== undefined);
   });
