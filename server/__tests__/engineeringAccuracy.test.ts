@@ -4,6 +4,8 @@ import { resetDatabase } from '../db/client.js';
 import { createProject } from '../services/projectService.js';
 import { reportService } from '../services/reportService.ts';
 import { analysisService } from '../services/analysisService.js';
+import { resolveShaftAnalysisInputs } from '../services/shaftAnalysisInputService.js';
+import { geminiFunctionDeclarations } from '../tools/engineeringTools.ts';
 import { executeEngineeringTool } from '../tools/engineeringTools.ts';
 import { EngineeringAgent } from '../services/engineeringAgent.ts';
 import { processOfflineChat } from '../services/providers/offlineProvider.ts';
@@ -15,6 +17,37 @@ import { getMaterialById } from '../../src/data/materials.ts';
 describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () => {
   beforeEach(() => {
     resetDatabase();
+  });
+
+  it('blocks structural analysis when both transmitted torque and transverse force are zero', () => {
+    assert.throws(() => resolveShaftAnalysisInputs({
+      materialId: 'aisi-4140',
+      diameter: 45,
+      length: 320,
+      torque: 0,
+      force: 0,
+      rpm: 1450,
+      safetyFactor: 2,
+      temperature: 20,
+      bendingLoadCase: 'simply_supported_midspan_point',
+      criterion: 'Von Mises',
+      deflectionLimitRatio: 1000,
+    }), /at least one nonzero applied load/i);
+  });
+
+  it('publishes the explicit beam, material and acceptance inputs required by deterministic tool schemas', () => {
+    const declarations = new Map(geminiFunctionDeclarations.map((item: any) => [item.name, item.parameters]));
+    const bending: any = declarations.get('calculate_bending_stress');
+    const combined: any = declarations.get('calculate_combined_stress');
+    const fos: any = declarations.get('calculate_factor_of_safety');
+    const deflection: any = declarations.get('calculate_deflection');
+    assert.ok(bending.required.includes('loadCase'));
+    assert.ok(combined.required.includes('bendingLoadCase'));
+    assert.ok(combined.required.includes('criterion'));
+    assert.ok(fos.required.includes('targetSafetyFactor'));
+    assert.ok(deflection.required.includes('elasticModulusGPa'));
+    assert.ok(deflection.required.includes('deflectionLimitRatio'));
+    assert.ok(deflection.required.includes('loadCase'));
   });
 
   it('uses elasticModulus in GPa without 1000x division in reportService and run_design_verification', () => {
