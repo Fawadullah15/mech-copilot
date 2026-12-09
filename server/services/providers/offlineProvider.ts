@@ -358,7 +358,7 @@ export function processOfflineChat(
     return {
       message: {
         role: 'assistant',
-        content: `### Engineering information required for weight optimization\n\\nNo geometry change or lighter material has been proposed. The baseline shaft and optimization constraints must be recorded first.\n\\nMissing or unverified inputs: ${optimizationMissing.join('; ')}.\n\nPlease provide these constraints before an optimization study is run.`,
+        content: `### Engineering information required for weight optimization\n\nNo geometry change or lighter material has been proposed. The baseline shaft and optimization constraints must be recorded first.\n\nMissing or unverified inputs: ${optimizationMissing.join('; ')}.\n\nPlease provide these constraints before an optimization study is run.`,
       },
       toolsUsed: [],
       toolExecutionLogs: [],
