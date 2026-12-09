@@ -452,3 +452,15 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     assert.strictEqual(alRes.fatigueLife, undefined, 'Static shaft analysis must not publish a component fatigue-life estimate from hidden notch/surface/reliability assumptions');
   });
 });
+
+
+describe('Server shaft input safety factor boundary', () => {
+  it('rejects target factors of safety below 1.0', () => {
+    assert.throws(() => resolveShaftAnalysisInputs({
+      materialId: 'aisi-4140', diameter: 45, length: 320, torque: 500, force: 2500,
+      rpm: 1450, safetyFactor: 0.9, temperature: 20,
+      bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises',
+      deflectionLimitRatio: 1000,
+    }), /target factor of safety of at least 1.0/i);
+  });
+});
