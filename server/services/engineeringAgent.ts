@@ -951,15 +951,15 @@ export class EngineeringAgent {
       const mat = this.resolveMaterialForProject(targetProj.parameters || {});
       const analysisRes = callTool('run_complete_shaft_analysis', {
         projectId: targetProj.id,
-        diameterMm: Number(targetProj.parameters?.diameter) || 45,
-        lengthMm: Number(targetProj.parameters?.length) || 320,
-        torqueNm: Number(targetProj.parameters?.torque) || 500,
-        radialForceN: Number(targetProj.parameters?.force) || 2500,
-        rpm: Number(targetProj.parameters?.rpm) || 1450,
+        diameterMm: Number(targetProj.parameters?.diameter) ?? 45,
+        lengthMm: Number(targetProj.parameters?.length) ?? 320,
+        torqueNm: Number(targetProj.parameters?.torque) ?? 500,
+        radialForceN: Number(targetProj.parameters?.force) ?? 2500,
+        rpm: Number(targetProj.parameters?.rpm) ?? 1450,
         yieldStrengthMPa: mat.yieldStrength,
         tensileStrengthMPa: mat.tensileStrength,
         elasticModulusGPa: mat.elasticModulus,
-        targetSafetyFactor: Number(targetProj.parameters?.safetyFactor) || 2.0,
+        targetSafetyFactor: Number(targetProj.parameters?.safetyFactor) ?? 2.0,
       });
 
       return {
@@ -999,11 +999,11 @@ export class EngineeringAgent {
       const newD = parseFloat(revMatch[1]);
       const activeP = this.getActiveProject();
       const projId = activeP?.id || this.context.projectId || 'proj-rev-test';
-      const prevD = activeP?.parameters?.diameter || currentParams.diameter || 45;
-      const L = activeP?.parameters?.length || currentParams.length || 320;
-      const T = activeP?.parameters?.torque || currentParams.torque || 500;
-      const F = activeP?.parameters?.force || currentParams.force || 2500;
-      const rpm = activeP?.parameters?.rpm || currentParams.rpm || 1450;
+      const prevD = activeP?.parameters?.diameter || currentParams.diameter ?? 45;
+      const L = activeP?.parameters?.length || currentParams.length ?? 320;
+      const T = activeP?.parameters?.torque || currentParams.torque ?? 500;
+      const F = activeP?.parameters?.force || currentParams.force ?? 2500;
+      const rpm = activeP?.parameters?.rpm || currentParams.rpm ?? 1450;
       const activeMat = this.resolveMaterialForProject(currentParams);
       const Sy = activeMat.yieldStrength;
 
@@ -1078,12 +1078,12 @@ export class EngineeringAgent {
     ) {
       const activeP = this.getActiveProject();
       const projId = activeP?.id || this.context.projectId || 'proj-correction-test';
-      const curD = activeP?.parameters?.diameter || currentParams.diameter || 35;
-      const L = activeP?.parameters?.length || currentParams.length || 320;
-      const T = activeP?.parameters?.torque || currentParams.torque || 500;
-      const F = activeP?.parameters?.force || currentParams.force || 12000;
-      const rpm = activeP?.parameters?.rpm || currentParams.rpm || 1450;
-      const targetFos = activeP?.parameters?.safetyFactor || currentParams.safetyFactor || 2.0;
+      const curD = activeP?.parameters?.diameter || currentParams.diameter ?? 35;
+      const L = activeP?.parameters?.length || currentParams.length ?? 320;
+      const T = activeP?.parameters?.torque || currentParams.torque ?? 500;
+      const F = activeP?.parameters?.force || currentParams.force ?? 12000;
+      const rpm = activeP?.parameters?.rpm || currentParams.rpm ?? 1450;
+      const targetFos = activeP?.parameters?.safetyFactor || currentParams.safetyFactor ?? 2.0;
       const activeMat = this.resolveMaterialForProject(currentParams);
       const Sy = activeMat.yieldStrength;
 
@@ -1111,7 +1111,7 @@ export class EngineeringAgent {
         safetyFactor: targetFos,
         criterion: 'Von Mises',
       });
-      const reqD = sizingRes.requiredDiameterMm || 45.0;
+      const reqD = sizingRes.requiredDiameterMm ?? 45.0;
       const roundedD = Math.ceil(reqD); // Round to standard stock metric millimeter
       const finalD = Math.max(roundedD, curD < reqD ? roundedD : curD + 5);
 
@@ -1833,11 +1833,11 @@ export class EngineeringAgent {
       query.includes('run analysis') ||
       query.includes('perform analysis')
     ) {
-      const d = currentParams.diameter || 45;
-      const L = currentParams.length || 320;
-      const T = currentParams.torque || 500;
-      const F = currentParams.force || 12000;
-      const rpm = currentParams.rpm || 1450;
+      const d = currentParams.diameter ?? 45;
+      const L = currentParams.length ?? 320;
+      const T = currentParams.torque ?? 500;
+      const F = currentParams.force ?? 12000;
+      const rpm = currentParams.rpm ?? 1450;
       const activeMat = this.resolveMaterialForProject(currentParams);
       const Sy = activeMat.yieldStrength;
 
@@ -1895,11 +1895,11 @@ export class EngineeringAgent {
     // ------------------------------------------------------------------------
     const diaChangeMatch = query.match(/(?:increase|change|set|update)\s*(?:its)?\s*diameter\s*(?:to|=|:)?\s*(\d+(?:\.\d+)?)\s*mm/i);
     if (diaChangeMatch) {
-      const prevD = currentParams.diameter || 45;
+      const prevD = currentParams.diameter ?? 45;
       const newD = parseFloat(diaChangeMatch[1]);
-      const L = currentParams.length || 320;
-      const T = currentParams.torque || 500;
-      const F = currentParams.force || 12000;
+      const L = currentParams.length ?? 320;
+      const T = currentParams.torque ?? 500;
+      const F = currentParams.force ?? 12000;
       const activeMat = this.resolveMaterialForProject(currentParams);
       const Sy = activeMat.yieldStrength;
 
@@ -1953,10 +1953,10 @@ export class EngineeringAgent {
       const newL = parseFloat(lengthMatch[1]);
       const activeP = this.getActiveProject();
       const projId = activeP?.id || this.context.projectId || 'proj-mem-test';
-      const prevL = activeP?.parameters?.length || currentParams.length || 320;
-      const d = activeP?.parameters?.diameter || currentParams.diameter || 45;
-      const T = activeP?.parameters?.torque || currentParams.torque || 500;
-      const F = activeP?.parameters?.force || currentParams.force || 2500;
+      const prevL = activeP?.parameters?.length || currentParams.length ?? 320;
+      const d = activeP?.parameters?.diameter || currentParams.diameter ?? 45;
+      const T = activeP?.parameters?.torque || currentParams.torque ?? 500;
+      const F = activeP?.parameters?.force || currentParams.force ?? 2500;
       const activeMat = this.resolveMaterialForProject(currentParams);
       const Sy = activeMat.yieldStrength;
 
@@ -2040,11 +2040,11 @@ export class EngineeringAgent {
     if (query.includes('previous calculation') || query.includes('latest calculation') || query.includes('show me the calculation') || query.includes('show calculation')) {
       const activeP = this.getActiveProject();
       const projId = activeP?.id || this.context.projectId || 'proj-prev-calc';
-      const d = activeP?.parameters?.diameter || currentParams.diameter || 45;
-      const L = activeP?.parameters?.length || currentParams.length || 320;
-      const T = activeP?.parameters?.torque || currentParams.torque || 500;
-      const F = activeP?.parameters?.force || currentParams.force || 2500;
-      const rpm = activeP?.parameters?.rpm || currentParams.rpm || 1450;
+      const d = activeP?.parameters?.diameter || currentParams.diameter ?? 45;
+      const L = activeP?.parameters?.length || currentParams.length ?? 320;
+      const T = activeP?.parameters?.torque || currentParams.torque ?? 500;
+      const F = activeP?.parameters?.force || currentParams.force ?? 2500;
+      const rpm = activeP?.parameters?.rpm || currentParams.rpm ?? 1450;
       const activeMat = this.resolveMaterialForProject(currentParams);
       const Sy = activeMat.yieldStrength;
 
@@ -2086,11 +2086,11 @@ export class EngineeringAgent {
     if (query === 'increase that diameter.' || query === 'increase that diameter' || query === 'increase the diameter' || query === 'increase diameter') {
       const activeP = this.getActiveProject();
       const projId = activeP?.id || this.context.projectId || 'proj-inc-dia';
-      const curD = activeP?.parameters?.diameter || currentParams.diameter || 45;
+      const curD = activeP?.parameters?.diameter || currentParams.diameter ?? 45;
       const newD = curD + 5;
-      const L = activeP?.parameters?.length || currentParams.length || 320;
-      const T = activeP?.parameters?.torque || currentParams.torque || 500;
-      const F = activeP?.parameters?.force || currentParams.force || 2500;
+      const L = activeP?.parameters?.length || currentParams.length ?? 320;
+      const T = activeP?.parameters?.torque || currentParams.torque ?? 500;
+      const F = activeP?.parameters?.force || currentParams.force ?? 2500;
       const activeMat = this.resolveMaterialForProject(currentParams);
       const Sy = activeMat.yieldStrength;
 
