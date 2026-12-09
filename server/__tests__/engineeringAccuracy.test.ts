@@ -66,6 +66,17 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     assert.strictEqual(ver.overallStatus, 'Passed', 'Valid 45mm AISI 4140 shaft must pass deflection verification');
   });
 
+  it('reportService refuses to create a sample report for an incomplete project', () => {
+    const project = createProject({
+      name: 'Incomplete Report Must Block',
+      parameters: { materialId: 'aisi-4140', diameter: 45, length: 320 },
+    });
+    assert.throws(
+      () => reportService.compileProjectReport(project.id),
+      /Structural shaft analysis blocked.*transmitted torque.*transverse radial force.*rotational speed.*target factor of safety.*operating temperature.*deflection limit ratio.*supported load case/i
+    );
+  });
+
   it('analysisService refuses to run structural analysis with incomplete project inputs', () => {
     const project = createProject({
       name: 'Incomplete Structural Analysis Must Block',
