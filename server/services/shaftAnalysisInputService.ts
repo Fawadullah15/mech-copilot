@@ -1,16 +1,10 @@
 import type { CompositeShaftAnalysisInputs, YieldCriterion, ShaftBendingLoadCase } from '../../src/engineering/types/engineering.ts';
+import type { Material } from '../../src/types/index.ts';
 import { resolveEngineeringMaterial } from './resourceService.js';
 
 export interface ResolvedShaftAnalysisInputs {
   inputs: CompositeShaftAnalysisInputs;
-  material: {
-    id: string;
-    name: string;
-    yieldStrength: number;
-    tensileStrength: number;
-    elasticModulus: number;
-    [key: string]: any;
-  };
+  material: Material;
 }
 
 /**
