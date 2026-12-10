@@ -45,7 +45,6 @@ export default function TopBar() {
     saveError,
     saveProjectNow,
     reloadActiveProjectFromServer,
-    activeProjectComponent,
     resetParamsToStandard,
     setIsProblemModalOpen,
     setIsCommandPaletteOpen,
@@ -56,6 +55,9 @@ export default function TopBar() {
   const { theme, toggleTheme } = useTheme();
   const [activeMenu, setActiveMenu] = useState<string | null>(null);
   const [copiedShare, setCopiedShare] = useState(false);
+
+  const isCopilotPage = activePage === 'copilot';
+  const isCadWorkspace = activePage === 'cad-workspace' || activePage === 'workspace';
 
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
@@ -162,10 +164,14 @@ export default function TopBar() {
     'w-full px-3 py-1.5 text-left hover:bg-[#F8FAFC] dark:hover:bg-[#1B2942] flex items-center justify-between text-[#172033] dark:text-[#F0F4FA] transition-colors';
 
   return (
-    <header className="h-[62px] w-full bg-white dark:bg-[#101A2B] border-b border-[#E2E8F0] dark:border-[#1E2D45] flex items-center justify-between px-3 sm:px-4 font-sans shrink-0 z-30 select-none gap-2">
+    <header
+      data-testid="app-topbar"
+      className="h-[62px] w-full bg-white dark:bg-[#101A2B] border-b border-[#E2E8F0] dark:border-[#1E2D45] flex items-center justify-between px-3 sm:px-4 font-sans shrink-0 z-30 select-none gap-2"
+    >
       {/* Left: Mobile Drawer Trigger, Back, Breadcrumb, Version, Save State */}
       <div className="flex items-center gap-2 min-w-0">
         <button
+          type="button"
           onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
           className="lg:hidden p-1.5 rounded-[6px] text-[#64748B] hover:text-[#172033] hover:bg-[#F1F5F9] transition-colors shrink-0"
           aria-label="Open menu"
@@ -174,6 +180,7 @@ export default function TopBar() {
         </button>
 
         <button
+          type="button"
           onClick={() => setActivePage('projects')}
           className="p-1.5 rounded-[6px] text-[#64748B] hover:text-[#172033] dark:hover:text-white hover:bg-[#F1F5F9] dark:hover:bg-[#1B2942] transition-colors shrink-0"
           title="All Projects"
@@ -181,7 +188,7 @@ export default function TopBar() {
           <ChevronRight size={15} className="rotate-180" />
         </button>
 
-        <div className="flex items-center gap-1.5 text-[13px] min-w-0">
+        <div className="flex items-center gap-1.5 text-[13px] shrink-0">
           <button
             type="button"
             onClick={() => setActivePage('projects')}
@@ -190,12 +197,16 @@ export default function TopBar() {
             Projects
           </button>
           <ChevronRight size={13} className="hidden md:inline text-[#CBD5E1] shrink-0" />
-          <span className="hidden sm:inline text-[#172033] dark:text-white font-semibold truncate max-w-[140px] lg:max-w-[200px] xl:max-w-[240px]">
+          <span
+            data-testid="topbar-active-project"
+            className="hidden sm:inline-block text-[#172033] dark:text-white font-semibold truncate max-w-[140px] lg:max-w-[200px] xl:max-w-[240px]"
+          >
             {activeProject ? activeProject.name : 'Workspace Session'}
           </span>
         </div>
 
         <button
+          type="button"
           onClick={() => setIsVersionHistoryOpen(true)}
           className="hidden sm:flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-[#F1F5F9] dark:bg-[#1B2942] border border-[#E2E8F0] dark:border-[#334155] text-[11px] font-mono font-medium text-[#172033] dark:text-white hover:border-[#2563EB] transition-colors shrink-0"
           title="Design Revisions & Checkpoints"
@@ -222,6 +233,7 @@ export default function TopBar() {
         {/* File */}
         <div className="relative">
           <button
+            type="button"
             onClick={() => setActiveMenu(activeMenu === 'file' ? null : 'file')}
             className={`px-2 py-1 rounded-[5px] flex items-center gap-1 transition-colors ${
               activeMenu === 'file' ? 'bg-[#F1F5F9] text-[#2563EB] font-semibold' : 'hover:bg-[#F1F5F9] dark:hover:bg-[#1B2942]'
@@ -232,20 +244,20 @@ export default function TopBar() {
           </button>
           {activeMenu === 'file' && (
             <div className={menuPopupClass}>
-              <button onClick={() => { setIsProblemModalOpen(true); setActiveMenu(null); }} className={menuItemClass}>
+              <button type="button" onClick={() => { setIsProblemModalOpen(true); setActiveMenu(null); }} className={menuItemClass}>
                 <span>New Design Spec...</span><span className="text-[10px] text-[#94A3B8] font-mono">Ctrl+N</span>
               </button>
-              <button onClick={() => { setActivePage('projects'); setActiveMenu(null); }} className={menuItemClass}>
+              <button type="button" onClick={() => { setActivePage('projects'); setActiveMenu(null); }} className={menuItemClass}>
                 <span>Open Project...</span><span className="text-[10px] text-[#94A3B8] font-mono">Ctrl+O</span>
               </button>
-              <button onClick={() => { saveProjectNow(); setActiveMenu(null); }} className={menuItemClass}>
+              <button type="button" onClick={() => { saveProjectNow(); setActiveMenu(null); }} className={menuItemClass}>
                 <span>Save Project Parameters</span><span className="text-[10px] text-[#94A3B8] font-mono">Ctrl+S</span>
               </button>
               <div className="my-1 border-t border-[#E2E8F0] dark:border-[#1E2D45]" />
-              <button onClick={handleExportJSON} className={menuItemClass}>
+              <button type="button" onClick={handleExportJSON} className={menuItemClass}>
                 <span>Export JSON Spec</span><span className="text-[10px] text-[#94A3B8] font-mono">JSON</span>
               </button>
-              <button onClick={() => { setActivePage('reports'); setActiveMenu(null); }} className={menuItemClass}>
+              <button type="button" onClick={() => { setActivePage('reports'); setActiveMenu(null); }} className={menuItemClass}>
                 <span>Engineering Report</span><span className="text-[10px] text-[#94A3B8] font-mono">PDF</span>
               </button>
             </div>
@@ -255,6 +267,7 @@ export default function TopBar() {
         {/* Edit */}
         <div className="relative">
           <button
+            type="button"
             onClick={() => setActiveMenu(activeMenu === 'edit' ? null : 'edit')}
             className={`px-2 py-1 rounded-[5px] flex items-center gap-1 transition-colors ${
               activeMenu === 'edit' ? 'bg-[#F1F5F9] text-[#2563EB] font-semibold' : 'hover:bg-[#F1F5F9] dark:hover:bg-[#1B2942]'
@@ -265,10 +278,10 @@ export default function TopBar() {
           </button>
           {activeMenu === 'edit' && (
             <div className={menuPopupClass}>
-              <button onClick={() => { setIsVersionHistoryOpen(true); setActiveMenu(null); }} className={menuItemClass}>
+              <button type="button" onClick={() => { setIsVersionHistoryOpen(true); setActiveMenu(null); }} className={menuItemClass}>
                 <span className="flex items-center gap-1.5"><History size={12} /> Version Snapshots</span>
               </button>
-              <button onClick={() => { resetParamsToStandard(); setActiveMenu(null); }} className={menuItemClass}>
+              <button type="button" onClick={() => { resetParamsToStandard(); setActiveMenu(null); }} className={menuItemClass}>
                 <span className="flex items-center gap-1.5"><RotateCcw size={12} /> Reset to Baseline</span>
               </button>
             </div>
@@ -278,6 +291,7 @@ export default function TopBar() {
         {/* View */}
         <div className="relative">
           <button
+            type="button"
             onClick={() => setActiveMenu(activeMenu === 'view' ? null : 'view')}
             className={`px-2 py-1 rounded-[5px] flex items-center gap-1 transition-colors ${
               activeMenu === 'view' ? 'bg-[#F1F5F9] text-[#2563EB] font-semibold' : 'hover:bg-[#F1F5F9] dark:hover:bg-[#1B2942]'
@@ -288,9 +302,9 @@ export default function TopBar() {
           </button>
           {activeMenu === 'view' && (
             <div className={menuPopupClass}>
-              <button onClick={() => { setCanvasMode('3d'); setActivePage('workspace'); setActiveMenu(null); }} className={menuItemClass}>3D CAD Model</button>
-              <button onClick={() => { setCanvasMode('2d'); setActivePage('workspace'); setActiveMenu(null); }} className={menuItemClass}>2D Orthographic Blueprint</button>
-              <button onClick={() => { setCanvasMode('split'); setActivePage('workspace'); setActiveMenu(null); }} className={menuItemClass}>Split 3D + 2D View</button>
+              <button type="button" onClick={() => { setCanvasMode('3d'); setActivePage('cad-workspace'); setActiveMenu(null); }} className={menuItemClass}>3D CAD Model</button>
+              <button type="button" onClick={() => { setCanvasMode('2d'); setActivePage('cad-workspace'); setActiveMenu(null); }} className={menuItemClass}>2D Orthographic Blueprint</button>
+              <button type="button" onClick={() => { setCanvasMode('split'); setActivePage('cad-workspace'); setActiveMenu(null); }} className={menuItemClass}>Split 3D + 2D View</button>
             </div>
           )}
         </div>
@@ -298,6 +312,7 @@ export default function TopBar() {
         {/* Analyze */}
         <div className="relative">
           <button
+            type="button"
             onClick={() => setActiveMenu(activeMenu === 'analyze' ? null : 'analyze')}
             className={`px-2 py-1 rounded-[5px] flex items-center gap-1 transition-colors ${
               activeMenu === 'analyze' ? 'bg-[#F1F5F9] text-[#2563EB] font-semibold' : 'hover:bg-[#F1F5F9] dark:hover:bg-[#1B2942]'
@@ -308,14 +323,11 @@ export default function TopBar() {
           </button>
           {activeMenu === 'analyze' && (
             <div className={menuPopupClass}>
-              <button onClick={() => { runAnalysis(); setActiveMenu(null); }} className={`${menuItemClass} text-[#2563EB] font-semibold`}>
+              <button type="button" onClick={() => { runAnalysis(); setActiveMenu(null); }} className={`${menuItemClass} text-[#2563EB] font-semibold`}>
                 Run Stress Analysis
               </button>
-              <button onClick={() => { setActivePage('analysis'); setActiveMenu(null); }} className={menuItemClass}>
-                Stress & Fatigue Charts
-              </button>
-              <button onClick={() => { setActivePage('calculations'); setActiveMenu(null); }} className={menuItemClass}>
-                Governing Equations
+              <button type="button" onClick={() => { setActivePage('engineering'); setActiveMenu(null); }} className={menuItemClass}>
+                Engineering & Standards
               </button>
             </div>
           )}
@@ -324,6 +336,7 @@ export default function TopBar() {
         {/* Export Dropdown */}
         <div className="relative">
           <button
+            type="button"
             onClick={() => setActiveMenu(activeMenu === 'export' ? null : 'export')}
             className={`px-2 py-1 rounded-[5px] flex items-center gap-1 transition-colors ${
               activeMenu === 'export' ? 'bg-[#F1F5F9] text-[#2563EB] font-semibold' : 'hover:bg-[#F1F5F9] dark:hover:bg-[#1B2942]'
@@ -334,10 +347,10 @@ export default function TopBar() {
           </button>
           {activeMenu === 'export' && (
             <div className={menuPopupClass}>
-              <button onClick={handleExportJSON} className={menuItemClass}>
+              <button type="button" onClick={handleExportJSON} className={menuItemClass}>
                 <span className="flex items-center gap-1.5"><Download size={12} /> Download JSON Spec</span>
               </button>
-              <button onClick={() => { setActivePage('reports'); setActiveMenu(null); }} className={menuItemClass}>
+              <button type="button" onClick={() => { setActivePage('reports'); setActiveMenu(null); }} className={menuItemClass}>
                 <span className="flex items-center gap-1.5"><FileText size={12} /> Open PDF / Print Report</span>
               </button>
             </div>
@@ -350,7 +363,8 @@ export default function TopBar() {
         {/* 3D / 2D Display Switch */}
         <div className="hidden md:flex items-center bg-[#F1F5F9] dark:bg-[#1B2942] rounded-[6px] p-0.5 border border-[#E2E8F0] dark:border-[#334155]">
           <button
-            onClick={() => { setCanvasMode('3d'); if (activePage !== 'workspace') setActivePage('workspace'); }}
+            type="button"
+            onClick={() => { setCanvasMode('3d'); if (!isCadWorkspace) setActivePage('cad-workspace'); }}
             className={`px-2.5 py-1 rounded-[4px] text-[11px] font-semibold transition-all ${
               canvasMode === '3d' ? 'bg-white dark:bg-[#101A2B] text-[#2563EB] shadow-xs' : 'text-[#64748B] hover:text-[#172033] dark:hover:text-white'
             }`}
@@ -358,7 +372,8 @@ export default function TopBar() {
             3D
           </button>
           <button
-            onClick={() => { setCanvasMode('2d'); if (activePage !== 'workspace') setActivePage('workspace'); }}
+            type="button"
+            onClick={() => { setCanvasMode('2d'); if (!isCadWorkspace) setActivePage('cad-workspace'); }}
             className={`px-2.5 py-1 rounded-[4px] text-[11px] font-semibold transition-all ${
               canvasMode === '2d' ? 'bg-white dark:bg-[#101A2B] text-[#2563EB] shadow-xs' : 'text-[#64748B] hover:text-[#172033] dark:hover:text-white'
             }`}
@@ -369,6 +384,7 @@ export default function TopBar() {
 
         {/* Share Spec */}
         <button
+          type="button"
           onClick={handleShareSpec}
           className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-[6px] border border-[#E2E8F0] dark:border-[#334155] text-[12px] font-medium text-[#334155] dark:text-[#CBD5E1] hover:bg-[#F8FAFC] dark:hover:bg-[#1B2942] transition-colors"
           title="Copy engineering summary to clipboard"
@@ -379,6 +395,7 @@ export default function TopBar() {
 
         {/* Export Quick Action on < xl screens */}
         <button
+          type="button"
           onClick={handleExportJSON}
           className="flex xl:hidden items-center gap-1.5 px-2.5 py-1.5 rounded-[6px] border border-[#E2E8F0] dark:border-[#334155] text-[12px] font-medium text-[#334155] dark:text-[#CBD5E1] hover:bg-[#F8FAFC] dark:hover:bg-[#1B2942] transition-colors"
           title="Export Engineering JSON Spec"
@@ -389,9 +406,10 @@ export default function TopBar() {
 
         {/* Run Analysis Primary CTA */}
         <button
+          type="button"
           onClick={() => {
-            if (activePage !== 'workspace' && activePage !== 'analysis') {
-              setActivePage('workspace');
+            if (!isCadWorkspace && activePage !== 'engineering') {
+              setActivePage('cad-workspace');
             }
             runAnalysis();
           }}
@@ -407,6 +425,7 @@ export default function TopBar() {
 
         {/* Theme Toggle */}
         <button
+          type="button"
           onClick={toggleTheme}
           className="p-1.5 rounded-[6px] border border-[#E2E8F0] dark:border-[#334155] text-[#64748B] hover:text-[#172033] dark:hover:text-white hover:bg-[#F1F5F9] dark:hover:bg-[#1B2942] transition-colors"
           title={`Switch to ${theme === 'dark' ? 'Light' : 'Dark'} Mode`}
@@ -416,6 +435,7 @@ export default function TopBar() {
 
         {/* Fullscreen */}
         <button
+          type="button"
           onClick={toggleFullscreen}
           className="hidden sm:flex p-1.5 rounded-[6px] border border-[#E2E8F0] dark:border-[#334155] text-[#64748B] hover:text-[#172033] dark:hover:text-white hover:bg-[#F1F5F9] dark:hover:bg-[#1B2942] transition-colors"
           title="Toggle Fullscreen"
@@ -423,25 +443,29 @@ export default function TopBar() {
           <Maximize size={14} />
         </button>
 
-        {/* Copilot Panel Toggle */}
-        <button
-          onClick={() => setCopilotOpen(!copilotOpen)}
-          className={`p-1.5 rounded-[6px] border transition-colors relative ${
-            copilotOpen
-              ? 'bg-[#EFF6FF] dark:bg-[#1E3A5F] text-[#2563EB] border-[#BFDBFE] dark:border-[#2563EB]/40'
-              : 'border-[#E2E8F0] dark:border-[#334155] text-[#64748B] hover:text-[#2563EB] hover:bg-[#F1F5F9] dark:hover:bg-[#1B2942]'
-          }`}
-          title="Toggle MechAI Copilot"
-        >
-          <Sparkles size={15} />
-          {copilotOpen && (
-            <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[#16A34A]" />
-          )}
-        </button>
+        {/* Copilot Panel Drawer Toggle (hidden on /copilot to avoid duplicating full Copilot page) */}
+        {!isCopilotPage && (
+          <button
+            type="button"
+            onClick={() => setCopilotOpen(!copilotOpen)}
+            className={`p-1.5 rounded-[6px] border transition-colors relative ${
+              copilotOpen
+                ? 'bg-[#EFF6FF] dark:bg-[#1E3A5F] text-[#2563EB] border-[#BFDBFE] dark:border-[#2563EB]/40'
+                : 'border-[#E2E8F0] dark:border-[#334155] text-[#64748B] hover:text-[#2563EB] hover:bg-[#F1F5F9] dark:hover:bg-[#1B2942]'
+            }`}
+            title="Toggle MechAI Copilot"
+          >
+            <Sparkles size={15} />
+            {copilotOpen && (
+              <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[#16A34A]" />
+            )}
+          </button>
+        )}
 
         {/* Engineering Warnings Bell */}
         <div className="relative">
           <button
+            type="button"
             onClick={() => setIsWarningsDrawerOpen(true)}
             className="p-1.5 rounded-[6px] border border-[#E2E8F0] dark:border-[#334155] text-[#64748B] hover:text-[#172033] dark:hover:text-white hover:bg-[#F1F5F9] dark:hover:bg-[#1B2942] transition-colors"
             title={`Engineering Diagnostics (${engineeringWarnings.length} advisories)`}
@@ -463,7 +487,7 @@ export default function TopBar() {
             className="w-8 h-8 rounded-full bg-[#2563EB] flex items-center justify-center text-white text-[11px] font-semibold border border-[#E2E8F0] dark:border-[#334155] cursor-pointer"
             title={authUser ? `${authUser.name} (${authUser.role})` : 'Account Settings'}
           >
-            {authUser?.avatarInitials || 'ME'}
+            {authUser?.avatarInitials || '--'}
           </button>
           <button
             type="button"

@@ -2,6 +2,9 @@
 export type PageId =
   | 'dashboard'
   | 'projects'
+  | 'copilot'
+  | 'engineering'
+  | 'cad-workspace'
   | 'workspace'
   | 'files'
   | 'analysis'

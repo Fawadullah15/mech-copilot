@@ -1,6 +1,5 @@
 import React, { useMemo, useEffect, useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { computeAnalysis } from '../data/analysisResults';
 import { fetchAuditLogsApi, type AuditLogItemDTO } from '../services/workspaceApi';
 import {
   Activity,
@@ -85,7 +84,18 @@ export default function DashboardPage() {
       ];
     }
 
-    const res = analysisResults || computeAnalysis(designParams);
+    if (!analysisResults) {
+      return [
+        { name: 'Structural Stress', score: null, status: 'warning', badge: 'unavailable', label: 'Run server analysis' },
+        { name: 'Factor of Safety', score: null, status: 'warning', badge: 'unavailable', label: 'Run server analysis' },
+        { name: 'Shaft Deflection', score: null, status: 'warning', badge: 'unavailable', label: 'Run server analysis' },
+        { name: 'Fatigue Endurance', score: null, status: 'warning', badge: 'unavailable', label: 'Run server analysis' },
+        { name: 'Mass Estimate', score: null, status: 'warning', badge: 'unavailable', label: 'Run server analysis' },
+        { name: 'Thermal Envelope', score: null, status: 'warning', badge: 'unavailable', label: 'Run server analysis' },
+      ];
+    }
+
+    const res = analysisResults;
     const yieldStrength = Math.max(1, selectedMaterial.yieldStrength);
     const allowableStress = yieldStrength / Math.max(0.1, designParams.safetyFactor);
     const stressPct = Math.round(Math.max(0, Math.min(100, (1 - res.vonMisesStress / (allowableStress * 1.4)) * 100)));
