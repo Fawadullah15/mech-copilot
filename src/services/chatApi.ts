@@ -217,6 +217,19 @@ export interface MvpCopilotTurnResponse {
     jsonDownloadUrl: string;
     overallStatus: string;
   } | null;
+  generatedCadModel?: {
+    cadModelId: string;
+    revisionCode: string;
+    projectId: string;
+    analysisRunId: string | null;
+    validationStatus: string;
+    kernelVersion: string;
+    volumeMm3: number;
+    boundingBox: Record<string, any>;
+    stepDownloadUrl: string;
+    warnings?: string[];
+    alreadyGenerated?: boolean;
+  } | null;
   usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number };
   model: string;
 }

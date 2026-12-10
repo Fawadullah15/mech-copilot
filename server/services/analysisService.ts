@@ -773,6 +773,44 @@ export class AnalysisService {
           // Non-fatal during isolated checks
         }
       }
+      try {
+        const latestCad = this.db
+          .prepare(
+            `SELECT id, analysis_run_id, geometry_spec, created_at
+             FROM cad_models
+             WHERE project_id = ? AND status = 'ACTIVE'
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT 1;`
+          )
+          .get(r.project_id) as
+          | { id: string; analysis_run_id: string | null; geometry_spec: string; created_at: string }
+          | undefined;
+        const runTimestamp = r.completed_at || r.started_at || r.created_at;
+        if (
+          latestCad &&
+          latestCad.analysis_run_id !== r.id &&
+          typeof latestCad.created_at === 'string' &&
+          typeof runTimestamp === 'string' &&
+          latestCad.created_at > runTimestamp
+        ) {
+          const parsedSpec = JSON.parse(latestCad.geometry_spec || '{}');
+          const sections = Array.isArray(parsedSpec?.sections) ? parsedSpec.sections : [];
+          const cadDiameters = sections
+            .map((s: any) => Number(s?.diameterMm))
+            .filter((d: number) => Number.isFinite(d) && d > 0);
+          const runDia = Number(
+            inputsSnapshot?.selectedDiameter ?? inputsSnapshot?.diameterMm ?? inputsSnapshot?.diameter
+          );
+          if (cadDiameters.length > 0 && Number.isFinite(runDia) && runDia > 0) {
+            const cadNominalDia = cadDiameters[0];
+            if (Math.abs(cadNominalDia - runDia) > 1e-6) {
+              staleReasons.push('CAD_MODEL_CHANGED');
+            }
+          }
+        }
+      } catch {
+        // Non-fatal during isolated checks without cad_models table
+      }
     }
     const isStale = staleReasons.length > 0;
 

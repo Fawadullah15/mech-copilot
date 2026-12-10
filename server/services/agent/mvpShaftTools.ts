@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { getDb, runInTransaction } from '../../db/client.js';
 import { createProject, getProjectById } from '../projectService.js';
-import { getIdempotencyRecord } from '../idempotencyService.js';
+import { getIdempotencyRecord, recordIdempotencyResult } from '../idempotencyService.js';
+import { cadGenerationService, CadGenerationError } from '../cadGenerationService.js';
 import { recordAuditEvent } from '../auditService.js';
 import { resourceService } from '../resourceService.js';
 import { analysisService, UnsupportedEngineeringError } from '../analysisService.js';
@@ -29,6 +30,7 @@ export interface MvpToolContext {
   userRole: string;
   workspaceIds: string[];
   userConfirmedReportRequest?: boolean;
+  userConfirmedCadRequest?: boolean;
   turnIdempotencyKey?: string;
 }
 
@@ -48,6 +50,7 @@ export const MVP_TOOL_PERMISSIONS: Record<string, MvpToolPermission> = {
   size_solid_shaft: 'DRAFT_MUTATION',
   verify_solid_shaft: 'DRAFT_MUTATION',
   save_calculation_result: 'COMMIT_MUTATION',
+  generate_cad_model: 'COMMIT_MUTATION',
   generate_engineering_report: 'REPORT_MUTATION',
 };
 
@@ -195,6 +198,34 @@ export const mvpShaftToolDeclarations: ProviderToolDeclaration[] = [
         format: { type: 'string', enum: ['pdf', 'json', 'both'] },
       },
       required: ['analysisRunId'],
+    },
+  },
+  {
+    name: 'generate_cad_model',
+    description:
+      'Generate a real OpenCASCADE (OCP) B-Rep 3D solid circular shaft CAD model, export STEP and kernel tessellation, and persist an immutable CAD revision in the active project. Requires explicit user-confirmed diameterMm and lengthMm (never invent dimensions).',
+    parameters: {
+      type: 'object',
+      properties: {
+        diameterMm: {
+          type: 'number',
+          description: 'Confirmed solid circular shaft outer diameter in mm (must be explicitly supplied or confirmed by user).',
+        },
+        lengthMm: {
+          type: 'number',
+          description: 'Confirmed solid circular shaft axial length in mm (must be explicitly supplied by user).',
+        },
+        analysisRunId: {
+          type: 'string',
+          description: 'Optional persisted analysis_runs ID to link this CAD model to; omit if no static analysis has been run.',
+        },
+        provenance: {
+          type: 'string',
+          enum: ['USER_PROVIDED', 'ENGINEERING_SELECTED', 'CONFIRMED_ASSUMPTION'],
+          description: 'Provenance of the shaft dimensions.',
+        },
+      },
+      required: ['diameterMm', 'lengthMm'],
     },
   },
 ];
@@ -801,6 +832,135 @@ export function executeMvpShaftTool(
           return { ok: false, tool: toolName, error: { code: 'UNSUPPORTED_MODEL', message: err.message } };
         }
         return { ok: false, tool: toolName, error: { code: 'PERSISTENCE_ERROR', message: err?.message || 'Failed to save calculation.' } };
+      }
+    }
+
+    case 'generate_cad_model': {
+      if (!ctx.projectId) {
+        return {
+          ok: false,
+          tool: toolName,
+          error: {
+            code: 'PROJECT_REQUIRED',
+            message: 'Create or select an active project before generating a CAD model.',
+          },
+        };
+      }
+      const schema = z.object({
+        diameterMm: z.number().finite().positive().max(10000),
+        lengthMm: z.number().finite().positive().max(100000),
+        analysisRunId: z.string().min(1).optional(),
+        provenance: z.enum(['USER_PROVIDED', 'ENGINEERING_SELECTED', 'CONFIRMED_ASSUMPTION']).optional(),
+      });
+      const parsed = schema.safeParse(rawArgs || {});
+      if (!parsed.success) {
+        return {
+          ok: false,
+          tool: toolName,
+          error: {
+            code: 'INPUT_INCOMPLETE',
+            message: 'Explicit positive finite diameterMm and lengthMm (in mm) are required to generate a solid circular shaft CAD model.',
+          },
+        };
+      }
+      if (!ctx.userConfirmedCadRequest) {
+        return {
+          ok: false,
+          tool: toolName,
+          error: {
+            code: 'CAD_GENERATION_NOT_CONFIRMED',
+            message:
+              'Present the proposed solid circular shaft CAD specification (diameterMm, lengthMm, unit: mm, and linked analysisRunId if any) to the user and ask for explicit confirmation before generating the persistent CAD revision.',
+          },
+        };
+      }
+
+      const idempKey = ctx.turnIdempotencyKey
+        ? `${ctx.turnIdempotencyKey}:${parsed.data.diameterMm}:${parsed.data.lengthMm}:${parsed.data.analysisRunId || 'none'}`
+        : null;
+      if (idempKey) {
+        const existingIdemp = getIdempotencyRecord<any>('generate_cad_model', ctx.projectId, idempKey);
+        if (existingIdemp?.response?.cadModelId) {
+          return {
+            ok: true,
+            tool: toolName,
+            data: {
+              ...existingIdemp.response,
+              alreadyGenerated: true,
+            },
+          };
+        }
+      }
+
+      try {
+        const model = cadGenerationService.generateShaftCadModelSync({
+          projectId: ctx.projectId,
+          analysisRunId: parsed.data.analysisRunId || null,
+          geometrySpec: {
+            geometryType: 'solid_shaft',
+            unit: 'mm',
+            sections: [
+              {
+                sectionId: 'sec-1',
+                diameterMm: parsed.data.diameterMm,
+                lengthMm: parsed.data.lengthMm,
+                provenance: parsed.data.provenance || 'USER_PROVIDED',
+              },
+            ],
+          },
+          requestedBy: ctx.userId,
+        });
+
+        const payload = {
+          cadModelId: model.id,
+          revisionCode: model.revisionCode,
+          projectId: model.projectId,
+          analysisRunId: model.analysisRunId || null,
+          validationStatus: model.validationStatus,
+          kernelVersion: model.kernelVersion,
+          volumeMm3: model.volumeMm3,
+          boundingBox: model.boundingBox,
+          stepDownloadUrl: model.stepDownloadUrl,
+          warnings: model.warnings || [],
+          alreadyGenerated: false,
+        };
+
+        if (idempKey) {
+          recordIdempotencyResult({
+            scope: 'generate_cad_model',
+            workspaceId: ctx.projectId,
+            userId: ctx.userId,
+            idempotencyKey: idempKey,
+            payload: parsed.data,
+            entityId: model.id,
+            response: payload,
+          });
+        }
+
+        return {
+          ok: true,
+          tool: toolName,
+          data: payload,
+        };
+      } catch (err: any) {
+        if (err instanceof CadGenerationError) {
+          return {
+            ok: false,
+            tool: toolName,
+            error: {
+              code: err.code,
+              message: err.message,
+            },
+          };
+        }
+        return {
+          ok: false,
+          tool: toolName,
+          error: {
+            code: 'CAD_GENERATION_FAILED',
+            message: err?.message || 'Failed to generate CAD model via OpenCASCADE.',
+          },
+        };
       }
     }
 

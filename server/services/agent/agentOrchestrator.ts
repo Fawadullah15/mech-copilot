@@ -50,6 +50,7 @@ export interface OrchestratorTurnResult {
   activeCalculationResult: any | null;
   savedAnalysisRunId: string | null;
   generatedReport: any | null;
+  generatedCadModel: any | null;
   usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number };
   model: string;
 }
@@ -322,6 +323,9 @@ export class AgentOrchestrator {
             lastError: null as string | null,
           };
     const userConfirmedReportRequest = /\b(report|pdf|json|export|generate report)\b/i.test(messageText);
+    const userConfirmedCadRequest =
+      /\b(cad|3d|step|model|geometry)\b/i.test(messageText) &&
+      /\b(generate|create|build|make|confirm|yes|proceed|export|render)\b/i.test(messageText);
 
     const provider = this.providerFactory();
     const maxRounds = Math.max(1, Math.min(10, Number(env.GEMINI_MAX_TOOL_ROUNDS) || 6));
@@ -333,6 +337,7 @@ export class AgentOrchestrator {
     let activeCalculationResult: any = null;
     let savedAnalysisRunId: string | null = null;
     let generatedReport: any = null;
+    let generatedCadModel: any = null;
     let createdProject: any = null;
     const toolsExecuted: OrchestratorTurnResult['toolsExecuted'] = [];
     const seenToolSignatures = new Set<string>();
@@ -383,6 +388,7 @@ export class AgentOrchestrator {
             userRole: authUser.role,
             workspaceIds: authUser.workspaceIds,
             userConfirmedReportRequest,
+            userConfirmedCadRequest,
             turnIdempotencyKey: idempKey || convId || undefined,
           });
 
@@ -427,6 +433,8 @@ export class AgentOrchestrator {
           } else if (call.name === 'save_calculation_result' && outcome.ok) {
             savedAnalysisRunId = outcome.data.analysisRunId;
             workflowState = 'RESULT_SAVED';
+          } else if (call.name === 'generate_cad_model' && outcome.ok) {
+            generatedCadModel = outcome.data;
           } else if (call.name === 'generate_engineering_report' && outcome.ok) {
             generatedReport = outcome.data;
             workflowState = 'COMPLETED';
@@ -471,6 +479,7 @@ export class AgentOrchestrator {
         activeCalculationResult,
         savedAnalysisRunId,
         generatedReport,
+        generatedCadModel,
         usage: totalUsage,
         model: providerResp.model,
       };

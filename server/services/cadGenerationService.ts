@@ -164,7 +164,7 @@ export class CadGenerationService {
 
   private validateAndPrepareGeneration(input: {
     projectId: string;
-    analysisRunId: string;
+    analysisRunId?: string | null;
     componentId?: string | null;
     geometrySpec?: Partial<ShaftGeometrySpecification>;
     requestedBy?: string;
@@ -174,39 +174,33 @@ export class CadGenerationService {
       throw new CadGenerationError('PROJECT_NOT_FOUND', 404, `Project '${input.projectId}' not found.`);
     }
 
-    const analysisRunId = input.analysisRunId?.trim();
-    if (!analysisRunId) {
-      throw new CadGenerationError(
-        'INPUT_INCOMPLETE',
-        400,
-        'Explicit analysisRunId is required to generate a parametric CAD model.',
-        [{ field: 'analysisRunId', expectedUnit: 'id', reason: 'CAD geometry must trace to a persisted engineering analysis run.' }]
-      );
-    }
+    const analysisRunId = input.analysisRunId?.trim() || null;
+    let run: ReturnType<typeof analysisService.getAnalysisRunById> | null = null;
+    if (analysisRunId) {
+      run = analysisService.getAnalysisRunById(analysisRunId);
+      if (!run || run.projectId !== input.projectId) {
+        throw new CadGenerationError(
+          'ANALYSIS_RUN_NOT_FOUND',
+          404,
+          `Analysis run '${analysisRunId}' was not found for project '${input.projectId}'.`
+        );
+      }
 
-    const run = analysisService.getAnalysisRunById(analysisRunId);
-    if (!run || run.projectId !== input.projectId) {
-      throw new CadGenerationError(
-        'ANALYSIS_RUN_NOT_FOUND',
-        404,
-        `Analysis run '${analysisRunId}' was not found for project '${input.projectId}'.`
-      );
-    }
+      if (run.status === 'fail' || run.status === 'error') {
+        throw new CadGenerationError(
+          'CALCULATION_FAILED',
+          400,
+          `Cannot generate authoritative CAD model from failed analysis run '${analysisRunId}' (status: ${run.status}). Revise design parameters and re-run analysis first.`
+        );
+      }
 
-    if (run.status === 'fail' || run.status === 'error') {
-      throw new CadGenerationError(
-        'CALCULATION_FAILED',
-        400,
-        `Cannot generate authoritative CAD model from failed analysis run '${analysisRunId}' (status: ${run.status}). Revise design parameters and re-run analysis first.`
-      );
-    }
-
-    if (!run.inputsSnapshot || !run.resultsSnapshot || Object.keys(run.resultsSnapshot).length === 0) {
-      throw new CadGenerationError(
-        'INPUT_INCOMPLETE',
-        400,
-        `Analysis run '${analysisRunId}' does not contain complete persisted calculation snapshots.`
-      );
+      if (!run.inputsSnapshot || !run.resultsSnapshot || Object.keys(run.resultsSnapshot).length === 0) {
+        throw new CadGenerationError(
+          'INPUT_INCOMPLETE',
+          400,
+          `Analysis run '${analysisRunId}' does not contain complete persisted calculation snapshots.`
+        );
+      }
     }
 
     const spec = input.geometrySpec;
@@ -234,7 +228,12 @@ export class CadGenerationService {
     const missingFields: Array<{ field: string; expectedUnit: string; reason: string }> = [];
     const validatedSections: ShaftSectionSpecification[] = [];
     const warnings: string[] = [];
-    const minRequiredDia = Number(run.resultsSnapshot?.minRequiredDiameterMm);
+    if (!run) {
+      warnings.push(
+        'No linked static strength analysis run was provided. This CAD model is geometrically validated (OpenCASCADE B-Rep), NOT mechanically verified for strength, fatigue, or manufacturability.'
+      );
+    }
+    const minRequiredDia = Number(run?.resultsSnapshot?.minRequiredDiameterMm);
 
     for (let i = 0; i < spec.sections.length; i++) {
       const s = spec.sections[i] as any;
@@ -290,7 +289,7 @@ export class CadGenerationService {
       geometryType: 'solid_shaft',
       axis: 'X',
       unit: 'mm',
-      sourceAnalysisRunId: analysisRunId,
+      sourceAnalysisRunId: analysisRunId || '',
       sections: validatedSections.map((vs, idx) => ({
         sectionId: vs.sectionId || `sec-${idx + 1}`,
         role: vs.role,
@@ -316,7 +315,7 @@ export class CadGenerationService {
 
     const normalizedSpec: ShaftGeometrySpecification = {
       ...featureValidation.enrichedModel,
-      sourceAnalysisRunId: analysisRunId,
+      sourceAnalysisRunId: analysisRunId || '',
     };
 
     return { project, run, analysisRunId, validatedSections, normalizedSpec, warnings };
@@ -393,8 +392,8 @@ export class CadGenerationService {
 
       const stepFile = fileStorageService.storeProjectFile({
         projectId: input.projectId,
-        componentId: input.componentId || run.componentId || null,
-        componentRevision: run.componentRevision || null,
+        componentId: input.componentId || run?.componentId || null,
+        componentRevision: run?.componentRevision || null,
         category: 'cad',
         originalFilename: `shaft-${input.projectId}-${revisionCode}.step`,
         buffer: stepBuffer,
@@ -405,8 +404,8 @@ export class CadGenerationService {
 
       const meshFile = fileStorageService.storeProjectFile({
         projectId: input.projectId,
-        componentId: input.componentId || run.componentId || null,
-        componentRevision: run.componentRevision || null,
+        componentId: input.componentId || run?.componentId || null,
+        componentRevision: run?.componentRevision || null,
         category: 'cad',
         originalFilename: `shaft-${input.projectId}-${revisionCode}.mesh.json`,
         buffer: meshBuffer,
@@ -428,8 +427,8 @@ export class CadGenerationService {
         .run(
           modelId,
           input.projectId,
-          run.projectVersionId || project.currentVersion || 'v1.0',
-          input.componentId || run.componentId || null,
+          run?.projectVersionId || project.currentVersion || 'v1.0',
+          input.componentId || run?.componentId || null,
           analysisRunId,
           revisionCode,
           JSON.stringify(normalizedSpec),
@@ -474,7 +473,7 @@ export class CadGenerationService {
 
   public async generateShaftCadModel(input: {
     projectId: string;
-    analysisRunId: string;
+    analysisRunId?: string | null;
     componentId?: string | null;
     geometrySpec?: Partial<ShaftGeometrySpecification>;
     requestedBy?: string;
@@ -500,7 +499,7 @@ export class CadGenerationService {
 
   public generateShaftCadModelSync(input: {
     projectId: string;
-    analysisRunId: string;
+    analysisRunId?: string | null;
     componentId?: string | null;
     geometrySpec?: Partial<ShaftGeometrySpecification>;
     requestedBy?: string;

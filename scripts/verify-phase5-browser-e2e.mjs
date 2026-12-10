@@ -134,6 +134,29 @@ try {
   await page.waitForSelector('strong:has-text("UNVERIFIED")', { timeout: 10000 });
   console.log('[E2E] 3. Direct Shaft Static Calculator execution & persistence passed.');
 
+  // 3b. Phase 7C: Real OpenCASCADE CAD generation -> VALIDATED B-REP -> STEP export -> Reload persistence
+  await page.locator('button:has-text("CAD / CAM Studio")').first().click();
+  await page.waitForSelector('button:has-text("Generate CAD Model (OCP)")', { timeout: 8000 });
+  const [cadGenRes] = await Promise.all([
+    page.waitForResponse((r) => r.url().includes('/cad/generate') && r.request().method() === 'POST', { timeout: 30000 }),
+    page.locator('button:has-text("Generate CAD Model (OCP)")').click(),
+  ]);
+  assert.strictEqual(cadGenRes.status(), 201, `Expected 201 from /cad/generate, got ${cadGenRes.status()}`);
+  await page.locator('text=VALIDATED B-REP').first().waitFor({ state: 'visible', timeout: 10000 });
+
+  const [stepDl] = await Promise.all([
+    page.waitForEvent('download'),
+    page.locator('button:has-text("Export STEP")').first().click(),
+  ]);
+  const stepPath = await stepDl.path();
+  const stepContent = fs.readFileSync(stepPath, 'utf8');
+  assert.ok(stepContent.includes('ISO-10303-21;'), 'Downloaded STEP file must contain ISO-10303-21 header');
+
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.locator('button:has-text("CAD / CAM Studio")').first().click();
+  await page.locator('text=VALIDATED B-REP').first().waitFor({ state: 'visible', timeout: 10000 });
+  console.log('[E2E] 3b. Phase 7C OpenCASCADE CAD generation, STEP download & reload persistence passed.');
+
   // 4. Scenario F & G: Reports Page -> Generate PDF & JSON -> Reload -> Download
   await page.locator('button:has-text("Reports & Analytics")').first().click();
   await page.waitForSelector('button:has-text("Generate Report (PDF + JSON)")', { timeout: 8000 });

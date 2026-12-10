@@ -10,6 +10,7 @@ import {
   Download,
   RefreshCw,
   Calculator,
+  Box,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
@@ -31,6 +32,7 @@ export default function MvpShaftCopilotView() {
   const [activeDraft, setActiveDraft] = useState<any | null>(null);
   const [calcResult, setCalcResult] = useState<any | null>(null);
   const [generatedReport, setGeneratedReport] = useState<MvpCopilotTurnResponse['generatedReport']>(null);
+  const [generatedCadModel, setGeneratedCadModel] = useState<MvpCopilotTurnResponse['generatedCadModel']>(null);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -54,6 +56,7 @@ export default function MvpShaftCopilotView() {
     setActiveDraft(null);
     setCalcResult(null);
     setGeneratedReport(null);
+    setGeneratedCadModel(null);
     setError(null);
     pendingSendRef.current = null;
 
@@ -193,6 +196,10 @@ export default function MvpShaftCopilotView() {
       setActiveDraft(resp.activeRequirementDraft);
       if (resp.activeCalculationResult) setCalcResult(resp.activeCalculationResult);
       if (resp.generatedReport) setGeneratedReport(resp.generatedReport);
+      if (resp.generatedCadModel) {
+        setGeneratedCadModel(resp.generatedCadModel);
+        await reloadActiveProjectFromServer();
+      }
 
       setMessages((prev) => [
         ...prev,
@@ -230,6 +237,7 @@ export default function MvpShaftCopilotView() {
         setActiveDraft(res.turn.activeRequirementDraft);
         if (res.turn.activeCalculationResult) setCalcResult(res.turn.activeCalculationResult);
         if (res.turn.generatedReport) setGeneratedReport(res.turn.generatedReport);
+        if (res.turn.generatedCadModel) setGeneratedCadModel(res.turn.generatedCadModel);
         if (res.turn.savedAnalysisRunId) await reloadActiveProjectFromServer();
         setMessages((prev) => [
           ...prev,
@@ -264,6 +272,7 @@ export default function MvpShaftCopilotView() {
     setActiveDraft(null);
     setCalcResult(null);
     setGeneratedReport(null);
+    setGeneratedCadModel(null);
     setError(null);
   };
 
@@ -411,6 +420,48 @@ export default function MvpShaftCopilotView() {
                 className="text-[10px] text-[#2563EB] hover:underline flex items-center gap-1"
               >
                 <FileText size={11} /> Open Reports
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Generated CAD Model Card */}
+        {generatedCadModel && (
+          <div
+            data-testid="mvp-generated-cad-card"
+            className="p-2.5 rounded-[8px] border border-[#3B82F6]/40 bg-[#EFF6FF] dark:bg-[#1E3A8A]/30 flex flex-col gap-1.5 text-[11px]"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-semibold text-[#1D4ED8] dark:text-[#93C5FD]">
+                <Box size={13} />
+                <span>{generatedCadModel.revisionCode}</span>
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/80 dark:bg-[#0F172A]/60">
+                  {generatedCadModel.validationStatus}
+                </span>
+              </div>
+              <span className="text-[10px] font-mono text-[#64748B]">
+                V={Number(generatedCadModel.volumeMm3 || 0).toFixed(1)} mm³
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  downloadSavedReportFile(
+                    generatedCadModel.stepDownloadUrl,
+                    `shaft-${generatedCadModel.revisionCode}.step`
+                  )
+                }
+                className="px-2 py-1 rounded bg-white dark:bg-[#0F172A] border border-[#3B82F6]/40 flex items-center gap-1"
+              >
+                <Download size={11} /> STEP
+              </button>
+              <button
+                type="button"
+                onClick={() => setActivePage('workspace')}
+                className="px-2 py-1 rounded bg-[#2563EB] text-white flex items-center gap-1 font-medium"
+              >
+                <Box size={11} /> Open 3D Studio
               </button>
             </div>
           </div>
