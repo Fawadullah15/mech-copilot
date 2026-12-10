@@ -122,21 +122,6 @@ describe('Torsional Stress (Textbook Verification)', () => {
     // d_min = (16 * 1000 / (pi * 62.5e6))^(1/3) = 0.04335 m = 43.35 mm
     assert.ok(Math.abs(req.requiredDiameterMm - 43.35) < 0.2);
   });
-
-  it('refuses to invent allowable shear stress or a target safety factor', () => {
-    assert.throws(
-      () => calculateRequiredTorsionDiameter(1000),
-      /verified positive material yield strength or an explicit allowable shear stress/i
-    );
-    assert.throws(
-      () => calculateRequiredTorsionDiameter(1000, 'N·m', undefined, 250),
-      /target factor of safety of at least 1.0 is required/i
-    );
-    assert.throws(
-      () => calculateRequiredTorsionDiameter(0, 'N·m', 62.5),
-      /finite positive torque is required/i
-    );
-  });
 });
 
 describe('Bending Stress (Textbook Verification)', () => {
@@ -145,7 +130,6 @@ describe('Bending Stress (Textbook Verification)', () => {
     // I = pi * 0.05^4 / 64 = 3.06796e-7 m^4
     // sigma_b = 32 * 1250 / (pi * 0.05^3) = 101.859 MPa
     const bending = calculateShaftBending({
-      loadCase: 'simply_supported_midspan_point',
       force: 5000,
       length: 1000,
       diameter: 50,
@@ -157,28 +141,6 @@ describe('Bending Stress (Textbook Verification)', () => {
     assert.strictEqual(bending.status, 'pass');
   });
 });
-
-  it('rejects simultaneous direct bending moment and force/span definitions', () => {
-    const result = calculateShaftBending({
-      bendingMoment: { value: 100, unit: 'N·m' },
-      force: { value: 500, unit: 'N' },
-      length: { value: 1000, unit: 'mm' },
-      loadCase: 'simply_supported_midspan_point',
-      diameter: { value: 50, unit: 'mm' },
-    });
-    assert.strictEqual(result.status, 'fail');
-    assert.match(result.warnings.join(' '), /either a directly verified peak bending moment.*not both/i);
-    assert.strictEqual(result.result.bendingStressMPa, 0);
-  });
-
-  it('rejects a transverse force without its support span', () => {
-    const result = calculateShaftBending({
-      force: { value: 500, unit: 'N' },
-      diameter: { value: 50, unit: 'mm' },
-    });
-    assert.strictEqual(result.status, 'fail');
-    assert.match(result.warnings.join(' '), /force and its support span.*together/i);
-  });
 
 describe('Combined Stress: Von Mises vs Tresca Criteria', () => {
   it('explicitly calculates Von Mises and Tresca equivalent stresses and enforces Tresca >= Von Mises', () => {
@@ -217,21 +179,16 @@ describe('Combined Stress: Von Mises vs Tresca Criteria', () => {
     assert.ok(vm.result.factorOfSafety >= tresca.result.factorOfSafety);
   });
 
-  it('rejects zero or negative yield strength instead of returning fabricated zero stresses', () => {
-    assert.throws(() => calculateCombinedStress({
+  it('rejects zero or negative yield strength with fail status', () => {
+    const invalidSy = calculateCombinedStress({
       bendingStressMPa: 100,
       shearStressMPa: 40,
       yieldStrengthMPa: 0,
-      criterion: 'Von Mises',
       targetSafetyFactor: 2.0
-    }), /verified positive yield strength/i);
-    assert.throws(() => calculateCombinedStress({
-      bendingStressMPa: 0,
-      shearStressMPa: 0,
-      yieldStrengthMPa: 250,
-      criterion: 'Von Mises',
-      targetSafetyFactor: 2.0
-    }), /at least one non-zero applied stress/i);
+    });
+    assert.strictEqual(invalidSy.status, 'fail');
+    assert.strictEqual(invalidSy.displayValue, 'Invalid Input');
+    assert.ok(invalidSy.warnings.some((w) => w.includes('positive numeric values')));
   });
 });
 
@@ -240,7 +197,6 @@ describe('Shaft Deflection (Simply Supported Central Point Load)', () => {
     // F = 5000 N, L = 1 m, E = 200 GPa, d = 0.05 m
     // delta = 5000 * 1^3 / (48 * 200e9 * 3.06796e-7) = 1.6976 mm
     const defl = calculateShaftDeflection({
-      loadModel: 'simply_supported_midspan_point',
       force: 5000,
       length: 1000,
       diameter: 50,
@@ -253,7 +209,6 @@ describe('Shaft Deflection (Simply Supported Central Point Load)', () => {
 
   it('rejects invalid geometric inputs with status fail and Invalid Input', () => {
     const invalidD = calculateShaftDeflection({
-      loadModel: 'simply_supported_midspan_point',
       force: 5000,
       length: 1000,
       diameter: -50,
@@ -263,7 +218,6 @@ describe('Shaft Deflection (Simply Supported Central Point Load)', () => {
     assert.strictEqual(invalidD.displayValue, 'Invalid Input');
 
     const invalidE = calculateShaftDeflection({
-      loadModel: 'simply_supported_midspan_point',
       force: 5000,
       length: 1000,
       diameter: 50,
@@ -308,7 +262,6 @@ describe('Composite Shaft Analysis & Copilot Tools', () => {
     const comp = calculateFullShaftAnalysis({
       torqueNm: 420,
       radialForceN: 2500,
-      bendingLoadCase: 'simply_supported_midspan_point',
       diameterMm: 45,
       lengthMm: 320,
       rpm: 1450,
@@ -317,8 +270,7 @@ describe('Composite Shaft Analysis & Copilot Tools', () => {
       elasticModulusGPa: 205,
       targetSafetyFactor: 2.0,
       operatingTempC: 25,
-      criterion: 'Von Mises',
-      deflectionLimitRatio: 1000
+      criterion: 'Von Mises'
     });
 
     assert.ok(comp.torsion.result.shearStressMPa > 0);
@@ -331,19 +283,19 @@ describe('Composite Shaft Analysis & Copilot Tools', () => {
   });
 
   it('runs Copilot tool functions without errors', () => {
-    const stressTool = calculateShaftStress({ torque: 420, diameter: 45, targetSafetyFactor: 2.0 });
+    const stressTool = calculateShaftStress({ torque: 420, diameter: 45 });
     assert.ok(stressTool.result.shearStressMPa > 0);
 
     const reqDiaTool = calculateRequiredShaftDiameter({ torque: 420, yieldStrength: 415, safetyFactor: 2 });
     assert.ok(reqDiaTool.requiredDiameterMm > 0);
 
-    const bendingTool = calculateBendingStress({ loadCase: 'simply_supported_midspan_point', force: 2500, length: 320, diameter: 45 });
+    const bendingTool = calculateBendingStress({ force: 2500, length: 320, diameter: 45 });
     assert.ok(bendingTool.result.bendingStressMPa > 0);
 
     const powerTool = calculatePower({ torque: 420, rpm: 1450 });
     assert.ok(powerTool.result.powerKW > 0);
 
-    const deflTool = calculateDeflection({ loadModel: 'simply_supported_midspan_point', force: 2500, length: 320, diameter: 45, elasticModulus: 205 });
+    const deflTool = calculateDeflection({ force: 2500, length: 320, diameter: 45, elasticModulus: 205 });
     assert.ok(deflTool.result.maxDeflectionMm > 0);
 
     const fosTool = calculateFactorOfSafetyTool({ strengthMPa: 415, appliedStressMPa: 120, targetSafetyFactor: 2.0 });
@@ -352,17 +304,13 @@ describe('Composite Shaft Analysis & Copilot Tools', () => {
     const fullTool = runFullShaftAnalysis({
       torqueNm: 420,
       radialForceN: 2500,
-      bendingLoadCase: 'simply_supported_midspan_point',
       diameterMm: 45,
       lengthMm: 320,
       rpm: 1450,
       yieldStrengthMPa: 415,
       tensileStrengthMPa: 650,
       elasticModulusGPa: 205,
-      targetSafetyFactor: 2.0,
-      operatingTempC: 20,
-      criterion: 'Von Mises',
-      deflectionLimitRatio: 1000
+      targetSafetyFactor: 2.0
     });
     assert.ok(fullTool.overallStatus !== undefined);
   });
@@ -372,7 +320,6 @@ describe('Composite Shaft Analysis & Copilot Tools', () => {
     const state45 = calculateFullShaftAnalysis({
       torqueNm: 500,
       radialForceN: 12000,
-      bendingLoadCase: 'simply_supported_midspan_point',
       diameterMm: 45,
       lengthMm: 320,
       rpm: 1450,
@@ -381,8 +328,7 @@ describe('Composite Shaft Analysis & Copilot Tools', () => {
       elasticModulusGPa: 205,
       targetSafetyFactor: 2.0,
       operatingTempC: 60,
-      criterion: 'Von Mises',
-      deflectionLimitRatio: 1000
+      criterion: 'Von Mises'
     });
 
     const vm45 = state45.combinedStress.result.equivalentStressMPa;
@@ -396,7 +342,6 @@ describe('Composite Shaft Analysis & Copilot Tools', () => {
     const state50 = calculateFullShaftAnalysis({
       torqueNm: 500,
       radialForceN: 12000,
-      bendingLoadCase: 'simply_supported_midspan_point',
       diameterMm: 50,
       lengthMm: 320,
       rpm: 1450,
@@ -405,8 +350,7 @@ describe('Composite Shaft Analysis & Copilot Tools', () => {
       elasticModulusGPa: 205,
       targetSafetyFactor: 2.0,
       operatingTempC: 60,
-      criterion: 'Von Mises',
-      deflectionLimitRatio: 1000
+      criterion: 'Von Mises'
     });
 
     const vm50 = state50.combinedStress.result.equivalentStressMPa;

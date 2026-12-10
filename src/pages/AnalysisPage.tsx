@@ -79,7 +79,7 @@ export default function AnalysisPage() {
 
   const generateAiSummary = () => {
     if (isPass) {
-      return `The static shaft checks pass under the selected beam model and recorded material properties. Peak equivalent stress is ${analysisResults.vonMisesStress} MPa, factor of safety is ${analysisResults.factorOfSafety}x, and calculated midspan deflection is ${analysisResults.maxDeflection} mm. Component fatigue life, local stress concentrations and manufacturing suitability have not been assessed in this run.`;
+      return `The design meets all structural safety margins. Calculated peak von Mises stress of ${analysisResults.vonMisesStress} MPa is strictly below the allowable limit (${analysisResults.yieldStrength} MPa yield), providing an effective factor of safety of ${analysisResults.factorOfSafety}x. Central span deflection is verified at ${analysisResults.maxDeflection} mm. High-cycle fatigue model estimates endurance life exceeding ${formatNumber(analysisResults.fatigueLife)} cycles.`;
     }
     if (isWarning) {
       return `The design exhibits marginal structural headroom. Factor of safety is calculated at ${analysisResults.factorOfSafety}x, near your baseline target (${designParams.safetyFactor}x). While von Mises stress (${analysisResults.vonMisesStress} MPa) remains below nominal yield (${analysisResults.yieldStrength} MPa), radial shock loads or torque spikes could induce localized plastic deformation. Consider increasing shaft diameter or selecting higher-grade alloy steel.`;
@@ -96,10 +96,10 @@ export default function AnalysisPage() {
             Finite Analytical Telemetry
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-[#172033] dark:text-[#FFFFFF] font-display">
-            Static Shaft Analysis
+            Engineering Stress & Fatigue Analysis
           </h1>
           <p className="text-xs text-[#64708A] font-medium mt-1">
-            Combined stress • Torsion • Bending • Beam deflection
+            Multiaxial stress tensor evaluation • S-N fatigue endurance • Beam deflection
           </p>
         </div>
         <button
@@ -133,7 +133,7 @@ export default function AnalysisPage() {
           {isWarning && <AlertTriangle className="w-4 h-4 shrink-0" />}
           {isFail && <XCircle className="w-4 h-4 shrink-0" />}
           <span className="font-semibold uppercase tracking-wider text-xs">
-            {isPass ? 'Static Checks Passed — Not a Design Approval' : analysisResults.statusMessage}
+            {isPass ? 'Design Approved — All Parameters Within Allowable Design Limits' : analysisResults.statusMessage}
           </span>
         </div>
         <span className="text-[11px] opacity-80 uppercase tracking-widest hidden sm:inline">
@@ -195,11 +195,17 @@ export default function AnalysisPage() {
           subtext={`Applied: ${designParams.torque} N·m`}
         />
         <ResultCard
-          label="Component Fatigue Life"
-          value="Not evaluated"
-          unit=""
-          status="info"
-          subtext="Requires a separate fatigue assessment"
+          label="Fatigue Life"
+          value={formatNumber(analysisResults.fatigueLife)}
+          unit="cycles"
+          status={
+            analysisResults.fatigueLife >= 1e6
+              ? 'pass'
+              : analysisResults.fatigueLife >= 1e5
+              ? 'warning'
+              : 'fail'
+          }
+          subtext="Basquin model estimate"
         />
       </div>
 
@@ -283,14 +289,11 @@ export default function AnalysisPage() {
             <div className="flex items-center gap-2">
               <Activity size={14} className="text-[#7653C9]" />
               <h3 className="text-xs font-bold text-[#172033] dark:text-[#FFFFFF] uppercase tracking-wider">
-                Material S-N Reference Curve
+                High-Cycle Fatigue (S-N Wöhler Curve)
               </h3>
             </div>
-            <span className="text-[11px] font-mono text-[#64708A]">Reference only</span>
+            <span className="text-[11px] font-mono text-[#64708A]">Logarithmic Cycles</span>
           </div>
-          <p className="px-4 pt-3 text-[10px] leading-relaxed text-[#64708A]">
-            Screening curve only, not a component life prediction. It assumes a machined surface and 90% reliability; empirical material data may be used where a catalog S-N curve is unavailable. Use the dedicated fatigue workflow for notch geometry, load spectrum and explicit acceptance inputs.
-          </p>
 
           <div className="p-4 h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">

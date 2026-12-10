@@ -40,6 +40,7 @@ import { agentWorkflowApi, AgenticWorkflowDTO } from '../services/agentWorkflowA
 import EngineeringResultCard from './EngineeringResultCard';
 import ProposedChangeCard from './ProposedChangeCard';
 import AgentTelemetryCard from './AgentTelemetryCard';
+import MvpShaftCopilotView from './MvpShaftCopilotView';
 
 const SUGGESTED_PROMPTS = [
   'Check this shaft design',
@@ -267,7 +268,7 @@ export default function CopilotPanel() {
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   // Agentic Workflows State
-  const [activeTab, setActiveTab] = useState<'chat' | 'workflows'>('chat');
+  const [activeTab, setActiveTab] = useState<'chat' | 'mvp' | 'workflows'>('chat');
   const [workflows, setWorkflows] = useState<AgenticWorkflowDTO[]>([]);
   const [selectedWorkflow, setSelectedWorkflow] = useState<AgenticWorkflowDTO | null>(null);
   const [isExecutingWorkflow, setIsExecutingWorkflow] = useState(false);
@@ -671,14 +672,25 @@ export default function CopilotPanel() {
         <div className="flex border-b border-[#E2E8F0] dark:border-[#1E2D45] bg-[#F8FAFC] dark:bg-[#0D1526] text-[11px] font-mono shrink-0">
           <button
             onClick={() => setActiveTab('chat')}
-            className={`flex-1 py-1.5 px-3 flex items-center justify-center gap-1.5 transition-colors ${
+            className={`flex-1 py-1.5 px-2 flex items-center justify-center gap-1 transition-colors ${
               activeTab === 'chat'
                 ? 'border-b-2 border-[#2563EB] text-[#2563EB] font-bold bg-white dark:bg-[#101A2B]'
                 : 'text-[#64748B] hover:text-[#172033] dark:hover:text-white'
             }`}
           >
             <Bot size={12} />
-            <span>Copilot Chat</span>
+            <span>Chat</span>
+          </button>
+          <button
+            onClick={() => setActiveTab('mvp')}
+            className={`flex-1 py-1.5 px-2 flex items-center justify-center gap-1 transition-colors ${
+              activeTab === 'mvp'
+                ? 'border-b-2 border-[#2563EB] text-[#2563EB] font-bold bg-white dark:bg-[#101A2B]'
+                : 'text-[#64748B] hover:text-[#172033] dark:hover:text-white'
+            }`}
+          >
+            <Sparkles size={12} />
+            <span>Shaft MVP</span>
           </button>
           <button
             onClick={() => {
@@ -699,7 +711,11 @@ export default function CopilotPanel() {
           </button>
         </div>
 
-        {activeTab === 'workflows' ? (
+        {activeTab === 'mvp' ? (
+          <div className="flex-1 min-h-0 overflow-hidden">
+            <MvpShaftCopilotView />
+          </div>
+        ) : activeTab === 'workflows' ? (
           <div className="flex-1 overflow-y-auto p-3.5 space-y-3 min-h-0 select-text">
             {workflowError && (
               <div className="p-2.5 rounded-[6px] bg-[#FEF2F2] dark:bg-[#450A0A]/40 border border-[#FECACA] dark:border-[#DC2626]/40 text-[#DC2626] text-[11px] font-mono flex items-center justify-between">

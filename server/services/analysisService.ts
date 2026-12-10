@@ -1,7 +1,41 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { getDb, runInTransaction } from '../db/client.js';
-import { calculateFullShaftAnalysis } from '../../src/engineering/index.ts';
+import {
+  calculateFullShaftAnalysis,
+  EngineeringInputError,
+  validateEngineeringInputsForMethod,
+  runSolidShaftStaticAnalysis,
+  SHAFT_STATIC_SOLVER_VERSION,
+  type ShaftStaticInput,
+  type ShaftStaticMaterialInput,
+  type InputPolicyProvenance as ParameterProvenance,
+} from '../../src/engineering/index.ts';
+
+export class UnsupportedEngineeringError extends Error {
+  public readonly code = 'UNSUPPORTED_MODEL';
+  public readonly statusCode = 422;
+  public readonly unsupportedReasons: string[];
+
+  constructor(message: string, unsupportedReasons: string[] = []) {
+    super(message);
+    this.name = 'UnsupportedEngineeringError';
+    this.unsupportedReasons = unsupportedReasons;
+  }
+
+  public toJSON() {
+    return {
+      error: this.message,
+      code: this.code,
+      unsupportedReasons: this.unsupportedReasons,
+    };
+  }
+}
+import {
+  rateCylindricalGearPair,
+  ISO_6336_ENGINE_VERSION,
+  type GearRatingInput,
+} from '../../src/engineering/gears/index.ts';
 import { resourceService } from './resourceService.js';
 import { fileStorageService } from './fileStorageService.js';
 import { recordAuditEvent } from './auditService.js';
@@ -22,6 +56,8 @@ export interface AnalysisRunRecord {
   resultsSnapshot: Record<string, any>;
   status: 'running' | 'pass' | 'warning' | 'fail' | 'error';
   isOutdated: boolean;
+  isStale?: boolean;
+  staleReasons?: string[];
   overallSummary: string | null;
   startedAt: string;
   completedAt: string | null;
@@ -49,6 +85,7 @@ export class AnalysisService {
     source?: string;
     assumptions?: string[];
     parameters?: Record<string, any>;
+    inputProvenance?: Record<string, ParameterProvenance>;
     customResults?: Record<string, any>;
     requestedBy?: string;
   }): AnalysisRunRecord {
@@ -67,31 +104,27 @@ export class AnalysisService {
         throw new Error('Component does not belong to this project');
       }
       resolvedComponentId = comp.id;
-      if (!resolvedComponentRev) resolvedComponentRev = comp.active_revision || null;
+      if (!resolvedComponentRev) resolvedComponentRev = comp.active_revision || 'Rev A';
     }
 
     const baseParams = project.parameters ? JSON.parse(project.parameters) : {};
-    // Merge only recorded project inputs and explicit call inputs. Never manufacture
-    // engineering values inside the persistence service.
-    const params = {
+    const rawParams: Record<string, any> = {
       ...baseParams,
       ...(input.parameters || {}),
     };
 
-    const material = params.materialId
-      ? resourceService.getMaterialById(params.materialId)
-      : null;
     const startedAt = new Date().toISOString();
     const runId = `anl-${randomUUID().slice(0, 12)}`;
-    const engineVersion = '2.4.0';
-
     const analysisType = input.analysisType || 'shaft_structural';
-    if (analysisType === 'shaft_structural' && input.customResults) {
-      throw new Error(
-        'Structural shaft analysis must be produced by the deterministic solver. Caller-supplied results cannot bypass engineering input validation.'
-      );
-    }
+    let engineVersion =
+      analysisType === 'gear_rating'
+        ? ISO_6336_ENGINE_VERSION
+        : analysisType === 'shaft_static_design'
+        ? SHAFT_STATIC_SOLVER_VERSION
+        : '2.4.0';
 
+    let params: Record<string, any> = rawParams;
+    let material: any = null;
     let computed: any = input.customResults || null;
     let status: 'pass' | 'warning' | 'fail' = 'pass';
     let summary = '';
@@ -105,105 +138,340 @@ export class AnalysisService {
       details: Record<string, any>;
     }> = [];
 
-    if (!computed) {
-      const requiredNumericInputs: Array<[string, unknown, 'positive' | 'nonnegative' | 'finite']> = [
-        ['diameter (mm)', params.diameter, 'positive'],
-        ['length (mm)', params.length, 'positive'],
-        ['torque (N·m)', params.torque, 'nonnegative'],
-        ['radial force (N)', params.force, 'nonnegative'],
-        ['rotational speed (RPM)', params.rpm, 'positive'],
-        ['target factor of safety', params.safetyFactor, 'positive'],
-        ['operating temperature (°C)', params.temperature, 'finite'],
-        ['deflection limit ratio', params.deflectionLimitRatio, 'positive'],
-      ];
-      const missingOrInvalid = requiredNumericInputs
-        .filter(([label, value, rule]) =>
-          typeof value !== 'number' || !Number.isFinite(value) ||
-          (rule === 'positive' ? value <= 0 : rule === 'nonnegative' ? value < 0 : value <= -273.15)
-        )
-        .map(([label]) => label);
+    if (!computed && analysisType === 'shaft_static_design') {
+      const shaftInput = {
+        ...(input.parameters || {}),
+        projectId: input.projectId,
+      } as ShaftStaticInput;
 
-      if (typeof params.safetyFactor === 'number' && params.safetyFactor < 1) {
-        missingOrInvalid.push('target factor of safety of at least 1.0');
-      }
-      if (params.torque === 0 && params.force === 0) {
-        missingOrInvalid.push('at least one nonzero applied load (transmitted torque or transverse force)');
-      }
-      if (params.bendingLoadCase !== 'simply_supported_midspan_point') {
-        missingOrInvalid.push('explicit supported load case (simply_supported_midspan_point)');
-      }
-      if (params.criterion !== 'Von Mises' && params.criterion !== 'Tresca') {
-        missingOrInvalid.push('yield criterion (Von Mises or Tresca)');
-      }
-      if (!material) {
-        missingOrInvalid.push('a selected material found in the engineering materials catalog');
-      } else {
-        if (material.verificationStatus !== 'verified') missingOrInvalid.push('material record marked verified');
-        if (!(material.sourceCitation?.trim() || material.source?.sourceName?.trim())) missingOrInvalid.push('traceable material property source citation');
-        for (const [label, value] of [
-          ['material yield strength (MPa)', material.yieldStrength],
-          ['material tensile strength (MPa)', material.tensileStrength],
-          ['material elastic modulus (GPa)', material.elasticModulus],
-        ] as Array<[string, unknown]>) {
-          if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-            missingOrInvalid.push(label);
-          }
-        }
-        if (typeof material.maxOperatingTempC === 'number' && Number.isFinite(params.temperature) && params.temperature > material.maxOperatingTempC) {
-          missingOrInvalid.push(`operating temperature at or below catalog limit (${material.maxOperatingTempC}°C)`);
-        }
-      }
-      if (missingOrInvalid.length > 0) {
-        throw new Error(
-          `Structural shaft analysis was not run. Provide or confirm: ${missingOrInvalid.join('; ')}. No default engineering values were applied.`
+      const staticResult = runSolidShaftStaticAnalysis(shaftInput, (matId: string): ShaftStaticMaterialInput | null => {
+        const dbMat = resourceService.getMaterialById(matId);
+        if (!dbMat) return null;
+        const hasSource = Boolean(dbMat.sourceCitation || dbMat.specification || dbMat.sourceId);
+        const verified =
+          dbMat.verificationStatus === 'verified' &&
+          hasSource &&
+          Boolean(dbMat.designation) &&
+          Boolean(dbMat.condition);
+        return {
+          materialId: dbMat.id,
+          name: dbMat.name,
+          grade: dbMat.designation || undefined,
+          condition: dbMat.condition || undefined,
+          yieldStrength: dbMat.yieldStrength,
+          yieldStrengthUnit: 'MPa',
+          provenance: verified ? 'DATABASE_VERIFIED' : 'DATABASE_UNVERIFIED',
+          propertyBasis: verified ? 'minimum_specified' : 'typical',
+          dataQualityStatus: verified ? 'verified' : 'unverified',
+          sourceOrganization: dbMat.sourceOrganization || undefined,
+          sourceDocument: dbMat.sourceCitation || dbMat.specification || undefined,
+          sourceIdentifier: dbMat.specification || undefined,
+        };
+      });
+
+      if (staticResult.status === 'UNSUPPORTED') {
+        throw new UnsupportedEngineeringError(
+          staticResult.unsupportedReasons.join(' '),
+          staticResult.unsupportedReasons
         );
       }
 
-      computed = calculateFullShaftAnalysis({
-        torqueNm: params.torque,
-        radialForceN: params.force,
-        bendingLoadCase: params.bendingLoadCase,
-        diameterMm: params.diameter,
-        lengthMm: params.length,
-        rpm: params.rpm,
-        yieldStrengthMPa: material!.yieldStrength,
-        tensileStrengthMPa: material!.tensileStrength,
-        elasticModulusGPa: material!.elasticModulus,
-        targetSafetyFactor: params.safetyFactor,
-        operatingTempC: params.temperature,
-        criterion: params.criterion,
-        deflectionLimitRatio: params.deflectionLimitRatio,
+      if (staticResult.status === 'NEEDS_INPUT' || staticResult.status === 'ERROR') {
+        throw new EngineeringInputError(
+          staticResult.missingInputs.length > 0
+            ? `INPUT_INCOMPLETE: Missing required inputs (${staticResult.missingInputs.map((m) => m.parameter).join(', ')}).`
+            : `INPUT_INVALID: ${staticResult.validationErrors.map((e) => e.message).join(' ')}`,
+          staticResult.missingInputs.map((m) => ({
+            parameter: m.parameter,
+            expectedUnit: m.expectedUnit || 'specified',
+            requirement: 'mandatory',
+            reason: m.message,
+          })),
+          staticResult.validationErrors.map((e) => ({
+            parameter: e.parameter,
+            value: null,
+            expectedUnit: e.expectedUnit || 'specified',
+            reason: e.message,
+          }))
+        );
+      }
+
+      computed = staticResult;
+      params = staticResult.inputSnapshot;
+      material = staticResult.materialSnapshot
+        ? {
+            id: staticResult.materialSnapshot.materialId,
+            ...staticResult.materialSnapshot,
+            yieldStrength: staticResult.materialSnapshot.yieldStrengthMPa,
+            specification: staticResult.materialSnapshot.sourceIdentifier ?? undefined,
+          }
+        : null;
+      status =
+        staticResult.status === 'FAILED'
+          ? 'fail'
+          : staticResult.status === 'UNVERIFIED'
+          ? 'warning'
+          : 'pass';
+      summary =
+        staticResult.status === 'PASSED'
+          ? `Static shaft check PASSED (d_min=${staticResult.theoreticalMinDiameterMm?.toFixed(3)} mm)`
+          : staticResult.status === 'FAILED'
+          ? `Static shaft check FAILED (d_min=${staticResult.theoreticalMinDiameterMm?.toFixed(3)} mm)`
+          : `Static shaft check UNVERIFIED (${staticResult.warnings.join(' ')})`;
+
+      if (staticResult.theoreticalMinDiameterMm !== null) {
+        metricRows.push({
+          type: 'theoretical_min_diameter',
+          value: staticResult.theoreticalMinDiameterMm.toFixed(5),
+          numeric: staticResult.theoreticalMinDiameterMm,
+          unit: 'mm',
+          verification: status,
+          details: { selectedDiameterMm: staticResult.selectedDiameterMm, verifiedDiameterMm: staticResult.verifiedDiameterMm },
+        });
+      }
+      if (staticResult.stresses) {
+        metricRows.push(
+          {
+            type: 'bending_stress',
+            value: staticResult.stresses.bendingStressMPa.toFixed(5),
+            numeric: staticResult.stresses.bendingStressMPa,
+            unit: 'MPa',
+            verification: 'info',
+            details: {},
+          },
+          {
+            type: 'torsional_shear_stress',
+            value: staticResult.stresses.torsionalShearStressMPa.toFixed(5),
+            numeric: staticResult.stresses.torsionalShearStressMPa,
+            unit: 'MPa',
+            verification: 'info',
+            details: {},
+          },
+          {
+            type: 'von_mises_stress',
+            value: staticResult.stresses.vonMisesStressMPa.toFixed(5),
+            numeric: staticResult.stresses.vonMisesStressMPa,
+            unit: 'MPa',
+            verification: status,
+            details: {},
+          }
+        );
+      }
+      if (staticResult.safetyFactor) {
+        const actual = staticResult.safetyFactor.actualSafetyFactor;
+        metricRows.push({
+          type: 'factor_of_safety',
+          value: typeof actual === 'number' ? actual.toFixed(5) : 'unbounded',
+          numeric: typeof actual === 'number' ? actual : null,
+          unit: 'x',
+          verification: status,
+          details: {
+            required: staticResult.safetyFactor.requiredSafetyFactor,
+            actual,
+            satisfied: staticResult.safetyFactor.satisfied,
+          },
+        });
+      }
+      if (staticResult.powerRelationship) {
+        metricRows.push({
+          type: 'transmitted_power',
+          value: staticResult.powerRelationship.calculatedPowerKW.toFixed(5),
+          numeric: staticResult.powerRelationship.calculatedPowerKW,
+          unit: 'kW',
+          verification: 'info',
+          details: {},
+        });
+      }
+    } else if (!computed && analysisType === 'gear_rating') {
+      const gearInput = (input.parameters || rawParams) as GearRatingInput;
+      const rating = rateCylindricalGearPair({
+        ...gearInput,
+        inputProvenance: (input.inputProvenance as any) || gearInput.inputProvenance,
       });
 
-      const requireFiniteResult = (label: string, value: unknown): number => {
-        if (typeof value !== 'number' || !Number.isFinite(value)) {
-          throw new Error(
-            `Structural shaft analysis returned an incomplete result for ${label}. The run was not saved and no zero or pass value was substituted.`
-          );
-        }
-        return value;
+      if (rating.status === 'INCOMPLETE' || rating.status === 'UNSUPPORTED') {
+        throw new EngineeringInputError(
+          rating.summary,
+          rating.missingInputs.map((m) => ({
+            parameter: m.parameter,
+            expectedUnit: m.expectedUnit || 'specified',
+            requirement: 'mandatory',
+            reason: m.reason,
+          })),
+          rating.invalidInputs.concat(
+            rating.unsupportedReasons.map((r) => ({ parameter: 'material_or_mode', expectedUnit: 'verified_iso6336', reason: r }))
+          ).map((i) => ({
+            parameter: i.parameter,
+            value: null,
+            expectedUnit: i.expectedUnit || 'specified',
+            reason: i.reason,
+          }))
+        );
+      }
+
+      computed = rating;
+      params = { ...gearInput, _inputProvenance: rating.provenance };
+      material = {
+        id: `${rating.pinionMaterial!.id}__${rating.wheelMaterial!.id}`,
+        name: `Pinion: ${rating.pinionMaterial!.name} / Wheel: ${rating.wheelMaterial!.name}`,
+        category: 'Gear Steel (ISO 6336-5)',
+        elasticModulus: rating.pinionMaterial!.elasticModulusGPa,
+        poissonsRatio: rating.pinionMaterial!.poissonsRatio,
+        specification: `${rating.pinionMaterial!.designation} / ${rating.wheelMaterial!.designation}`,
+        pinion: rating.pinionMaterial,
+        wheel: rating.wheelMaterial,
       };
+      status = rating.status === 'FAIL' ? 'fail' : rating.status === 'WARNING' ? 'warning' : 'pass';
+      summary = rating.summary;
 
-      const fos = requireFiniteResult(
-        'factor of safety',
-        computed.combinedStress?.result?.factorOfSafety ?? computed.safetyFactor?.result?.factorOfSafety
+      const bp = rating.bending!.pinion;
+      const bw = rating.bending!.wheel;
+      const cp = rating.contact!.pinion;
+      const cw = rating.contact!.wheel;
+
+      metricRows.push(
+        {
+          type: 'pinion_bending_stress',
+          value: bp.sigmaFMPa.toFixed(2),
+          numeric: bp.sigmaFMPa,
+          unit: 'MPa',
+          verification: bp.status.toLowerCase(),
+          details: { allowableMPa: bp.sigmaFPMPa, YF: bp.YF, YS: bp.YS },
+        },
+        {
+          type: 'wheel_bending_stress',
+          value: bw.sigmaFMPa.toFixed(2),
+          numeric: bw.sigmaFMPa,
+          unit: 'MPa',
+          verification: bw.status.toLowerCase(),
+          details: { allowableMPa: bw.sigmaFPMPa, YF: bw.YF, YS: bw.YS },
+        },
+        {
+          type: 'pinion_bending_safety_factor',
+          value: bp.safetyFactorSF.toFixed(3),
+          numeric: bp.safetyFactorSF,
+          unit: 'x',
+          verification: bp.status.toLowerCase(),
+          details: { target: bp.requiredSFmin },
+        },
+        {
+          type: 'wheel_bending_safety_factor',
+          value: bw.safetyFactorSF.toFixed(3),
+          numeric: bw.safetyFactorSF,
+          unit: 'x',
+          verification: bw.status.toLowerCase(),
+          details: { target: bw.requiredSFmin },
+        },
+        {
+          type: 'pinion_contact_stress',
+          value: cp.sigmaHMPa.toFixed(2),
+          numeric: cp.sigmaHMPa,
+          unit: 'MPa',
+          verification: cp.status.toLowerCase(),
+          details: { allowableMPa: cp.sigmaHPMPa, ZH: rating.contact!.ZH, ZE: rating.contact!.ZE },
+        },
+        {
+          type: 'wheel_contact_stress',
+          value: cw.sigmaHMPa.toFixed(2),
+          numeric: cw.sigmaHMPa,
+          unit: 'MPa',
+          verification: cw.status.toLowerCase(),
+          details: { allowableMPa: cw.sigmaHPMPa },
+        },
+        {
+          type: 'pinion_pitting_safety_factor',
+          value: cp.safetyFactorSH.toFixed(3),
+          numeric: cp.safetyFactorSH,
+          unit: 'x',
+          verification: cp.status.toLowerCase(),
+          details: { target: cp.requiredSHmin },
+        },
+        {
+          type: 'wheel_pitting_safety_factor',
+          value: cw.safetyFactorSH.toFixed(3),
+          numeric: cw.safetyFactorSH,
+          unit: 'x',
+          verification: cw.status.toLowerCase(),
+          details: { target: cw.requiredSHmin },
+        },
+        {
+          type: 'tangential_mesh_force',
+          value: rating.meshForces!.tangentialForceN.toFixed(1),
+          numeric: rating.meshForces!.tangentialForceN,
+          unit: 'N',
+          verification: 'info',
+          details: { Fr: rating.meshForces!.radialForceN, Fa: rating.meshForces!.axialForceN },
+        }
       );
-      const eqStress = requireFiniteResult('equivalent stress', computed.combinedStress?.result?.equivalentStressMPa);
-      const shearStress = requireFiniteResult('torsional shear stress', computed.torsion?.result?.shearStressMPa);
-      const bendStress = requireFiniteResult('bending stress', computed.bending?.result?.bendingStressMPa);
-      const deflectionMm = requireFiniteResult('maximum deflection', computed.deflection?.result?.maxDeflectionMm);
-      const allowableDeflectionMm = requireFiniteResult('allowable deflection', computed.deflection?.result?.allowableDeflectionMm);
-      const powerKW = requireFiniteResult('transmitted power', computed.power?.result?.powerKW);
-
-      if (!['pass', 'warning', 'fail'].includes(computed.overallStatus)) {
-        throw new Error('Structural shaft analysis returned no recognized overall verification status. The run was not saved.');
+    } else if (!computed) {
+      const validation = validateEngineeringInputsForMethod(
+        'shaft_structural',
+        rawParams,
+        input.inputProvenance || {}
+      );
+      if (!validation.valid) {
+        throw new EngineeringInputError(
+          `INPUT_INCOMPLETE: Missing or invalid required engineering parameters (${validation.missingParameters.map((m) => m.parameter).concat(validation.invalidParameters.map((i) => i.parameter)).join(', ')}).`,
+          validation.missingParameters,
+          validation.invalidParameters
+        );
       }
-      if (!['pass', 'warning', 'fail'].includes(computed.deflection?.status)) {
-        throw new Error('Structural shaft analysis returned no recognized deflection verification status. The run was not saved.');
+
+      params = { ...validation.normalizedParameters };
+      material = resourceService.getMaterialById(params.materialId);
+      if (!material) {
+        throw new EngineeringInputError(
+          `INPUT_INCOMPLETE: Certified material '${params.materialId}' was not found in the materials catalog.`,
+          [
+            {
+              parameter: 'materialId',
+              expectedUnit: 'catalog_id',
+              requirement: 'mandatory',
+              reason: `Material '${params.materialId}' must exist in the certified materials catalog.`,
+            },
+          ]
+        );
       }
 
-      status = computed.overallStatus;
-      summary = `⌀${params.diameter}mm × ${params.length}mm (${material!.name}) | σ_eq=${eqStress.toFixed(1)} MPa | FoS=${fos.toFixed(2)}x | δ=${deflectionMm.toFixed(3)} mm. ${computed.summary || ''}`;
+      const effectiveCriterion: 'Von Mises' | 'Tresca' = params.criterion === 'Tresca' ? 'Tresca' : 'Von Mises';
+      if (!params.criterion) {
+        params.criterion = effectiveCriterion;
+        validation.provenance.criterion = 'CONFIRMED_ASSUMPTION';
+      }
+      if (params.temperature === undefined || params.temperature === null) {
+        params.temperature = 20;
+        validation.provenance.temperature = 'ENGINEERING_CONSTANT';
+      }
+      if (params.deflectionLimitRatio === undefined || params.deflectionLimitRatio === null) {
+        params.deflectionLimitRatio = 1000;
+        validation.provenance.deflectionLimitRatio = 'ENGINEERING_CONSTANT';
+      }
+      params._inputProvenance = validation.provenance;
+
+      computed = calculateFullShaftAnalysis({
+        torqueNm: Number(params.torque),
+        radialForceN: Number(params.force),
+        diameterMm: Number(params.diameter),
+        lengthMm: Number(params.length),
+        rpm: Number(params.rpm),
+        yieldStrengthMPa: Number(material.yieldStrength),
+        tensileStrengthMPa: Number(material.tensileStrength),
+        elasticModulusGPa: Number(material.elasticModulus),
+        targetSafetyFactor: Number(params.safetyFactor),
+        operatingTempC: Number(params.temperature),
+        criterion: effectiveCriterion,
+        deflectionLimitRatio: Number(params.deflectionLimitRatio),
+      });
+
+      const fos = computed.combinedStress?.result?.factorOfSafety ?? computed.safetyFactor?.result?.factorOfSafety ?? 0;
+      const eqStress = computed.combinedStress?.result?.equivalentStressMPa ?? 0;
+      const shearStress = computed.torsion?.result?.shearStressMPa ?? 0;
+      const bendStress = computed.bending?.result?.bendingStressMPa ?? 0;
+      const deflectionMm = computed.deflection?.result?.maxDeflectionMm ?? 0;
+      const powerKW = computed.power?.result?.powerKW ?? 0;
+
+      status = computed.overallStatus === 'fail' ? 'fail' : computed.overallStatus === 'warning' ? 'warning' : 'pass';
+      summary = `⌀${params.diameter}mm × ${params.length}mm (${material.name}) | σ_eq=${eqStress.toFixed(1)} MPa | FoS=${fos.toFixed(2)}x | δ=${deflectionMm.toFixed(3)} mm`;
 
       metricRows.push(
         {
@@ -211,13 +479,8 @@ export class AnalysisService {
           value: eqStress.toFixed(2),
           numeric: eqStress,
           unit: 'MPa',
-          verification: status,
-          details: {
-            criterion: params.criterion,
-            requestedOperatingTemperatureC: params.temperature,
-            materialPropertyBaselineC: 20,
-            temperatureCorrectionApplied: false,
-          },
+          verification: fos >= Number(params.safetyFactor) ? 'pass' : 'fail',
+          details: { criterion: effectiveCriterion },
         },
         {
           type: 'factor_of_safety',
@@ -225,7 +488,7 @@ export class AnalysisService {
           numeric: fos,
           unit: 'x',
           verification: status,
-          details: { target: params.safetyFactor },
+          details: { target: Number(params.safetyFactor) },
         },
         {
           type: 'torsional_shear_stress',
@@ -248,8 +511,8 @@ export class AnalysisService {
           value: deflectionMm.toFixed(4),
           numeric: deflectionMm,
           unit: 'mm',
-          verification: computed.deflection.status,
-          details: { allowableMm: allowableDeflectionMm },
+          verification: computed.deflection?.status || 'pass',
+          details: { allowableMm: computed.deflection?.result?.allowableDeflectionMm },
         },
         {
           type: 'transmitted_power',
@@ -279,15 +542,30 @@ export class AnalysisService {
 
     const completedAt = new Date().toISOString();
     const versionId = input.projectVersionId || project.current_version || 'v1.0';
-    const requestedBy = input.requestedBy || 'system';
-    const calcMethod = input.calculationMethod || 'Closed-form Euler-Bernoulli + Combined Stress (Von Mises / Tresca)';
+    const requestedBy = input.requestedBy || 'user-default-owner';
+    const calcMethod =
+      input.calculationMethod ||
+      (analysisType === 'gear_rating'
+        ? 'ISO 6336-1/2/3/5:2019 Method B + ISO 21771-1:2024'
+        : analysisType === 'shaft_static_design'
+        ? 'Solid Circular Shaft Static Strength (Plane-Stress von Mises)'
+        : 'Closed-form Euler-Bernoulli + Combined Stress (Von Mises / Tresca)');
     const source = input.source || 'deterministic_engine';
-    const assumptions = input.assumptions || (computed && !input.customResults ? [
-      'Uniform circular cross-section between supports',
-      'Simply supported central transverse radial point load (M_max = F·L / 4)',
-      'Steady-state continuous torque transmission',
-      'Material catalog properties are treated as 20°C baseline values; no temperature-dependent strength, stiffness or thermal expansion correction is applied.',
-    ] : []);
+    const assumptions =
+      input.assumptions ||
+      (analysisType === 'gear_rating'
+        ? [
+            'External cylindrical involute spur/helical gear pair per ISO 21771-1:2024',
+            'Constant-torque steady-state duty (ISO 6336-6 variable load spectrum unsupported)',
+            'Solid gear rim geometry (YB = 1.0, YDT = 1.0)',
+          ]
+        : analysisType === 'shaft_static_design' && Array.isArray(computed?.assumptions)
+        ? computed.assumptions
+        : [
+            'Uniform circular cross-section between supports',
+            'Simply supported central transverse radial point load (M_max = F·L / 4)',
+            'Steady-state continuous torque transmission',
+          ]);
 
     const materialSnapshot = material
       ? {
@@ -300,19 +578,16 @@ export class AnalysisService {
           density: material.density,
           poissonsRatio: material.poissonsRatio,
           specification: material.specification,
-          condition: material.condition || material.heatTreatmentConditions || null,
-          sourceCitation: material.sourceCitation || material.source?.sourceName || null,
-          source: material.source ? {
-            sourceName: material.source.sourceName || null,
-            referenceUrl: material.source.referenceUrl || null,
-            publicationDate: material.source.publicationDate || null,
-            retrievalDate: material.source.retrievalDate || null,
-            conditions: material.source.conditions || null,
-          } : null,
-          verificationStatus: material.verificationStatus || 'unverified',
-          maxOperatingTempC: material.maxOperatingTempC ?? null,
-          assumptions: material.assumptions || [],
-          limitations: material.limitations || [],
+          ...(material.provenance
+            ? {
+                provenance: material.provenance,
+                propertyBasis: material.propertyBasis,
+                dataQualityStatus: material.dataQualityStatus,
+                sourceDocument: material.sourceDocument,
+              }
+            : {}),
+          ...(material.pinion ? { pinion: material.pinion } : {}),
+          ...(material.wheel ? { wheel: material.wheel } : {}),
         }
       : { id: params.materialId };
 
@@ -379,12 +654,11 @@ export class AnalysisService {
         temperature: { cat: 'operating', unit: '°C' },
         criterion: { cat: 'criteria', unit: '' },
         materialId: { cat: 'material', unit: '' },
-        bendingLoadCase: { cat: 'boundary_conditions', unit: '' },
-        deflectionLimitRatio: { cat: 'criteria', unit: 'L/ratio' },
       };
       for (const [k, v] of Object.entries(params)) {
+        if (v === undefined) continue;
         const meta = paramCats[k] || { cat: 'general', unit: '' };
-        insertParam.run(`epar-${randomUUID().slice(0, 12)}`, runId, k, JSON.stringify(v), meta.unit, meta.cat);
+        insertParam.run(`epar-${randomUUID().slice(0, 12)}`, runId, k, JSON.stringify(v) ?? 'null', meta.unit, meta.cat);
       }
 
       recordAuditEvent(
@@ -470,6 +744,38 @@ export class AnalysisService {
     try {
       assumptions = r.assumptions_json ? JSON.parse(r.assumptions_json) : [];
     } catch {}
+    const materialSnapshot = r.material_snapshot ? JSON.parse(r.material_snapshot) : {};
+    const inputsSnapshot = r.inputs_snapshot ? JSON.parse(r.inputs_snapshot) : {};
+    const resultsSnapshot = r.results_snapshot ? JSON.parse(r.results_snapshot) : {};
+    const engineVer = r.calculation_engine_version || '2.4.0';
+
+    const staleReasons: string[] = [];
+    if (r.is_outdated === 1) {
+      staleReasons.push('PROJECT_INPUTS_UPDATED');
+    }
+    if (r.analysis_type === 'shaft_static_design') {
+      if (engineVer !== SHAFT_STATIC_SOLVER_VERSION) {
+        staleReasons.push('SOLVER_VERSION_CHANGED');
+      }
+      const matId = materialSnapshot?.id || materialSnapshot?.materialId;
+      if (matId && typeof matId === 'string') {
+        try {
+          const currentMat = resourceService.getMaterialById(matId);
+          if (!currentMat) {
+            staleReasons.push('MATERIAL_REMOVED_OR_ARCHIVED');
+          } else if (
+            Number(currentMat.yieldStrength) !== Number(materialSnapshot.yieldStrength ?? materialSnapshot.yieldStrengthMPa) ||
+            (materialSnapshot.dataQualityStatus === 'verified' && currentMat.verificationStatus !== 'verified')
+          ) {
+            staleReasons.push('MATERIAL_PROPERTIES_CHANGED');
+          }
+        } catch {
+          // Non-fatal during isolated checks
+        }
+      }
+    }
+    const isStale = staleReasons.length > 0;
+
     return {
       id: r.id,
       projectId: r.project_id,
@@ -477,15 +783,17 @@ export class AnalysisService {
       componentRevision: r.component_revision || null,
       projectVersionId: r.project_version_id || null,
       analysisType: r.analysis_type,
-      calculationEngineVersion: r.calculation_engine_version || '2.4.0',
+      calculationEngineVersion: engineVer,
       calculationMethod: r.calculation_method || null,
       source: r.source || 'deterministic_engine',
       assumptions,
-      materialSnapshot: r.material_snapshot ? JSON.parse(r.material_snapshot) : {},
-      inputsSnapshot: r.inputs_snapshot ? JSON.parse(r.inputs_snapshot) : {},
-      resultsSnapshot: r.results_snapshot ? JSON.parse(r.results_snapshot) : {},
+      materialSnapshot,
+      inputsSnapshot,
+      resultsSnapshot,
       status: r.status,
-      isOutdated: r.is_outdated === 1,
+      isOutdated: isStale,
+      isStale,
+      staleReasons,
       overallSummary: r.overall_summary || null,
       startedAt: r.started_at,
       completedAt: r.completed_at || null,

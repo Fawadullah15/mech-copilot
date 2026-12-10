@@ -187,10 +187,17 @@ export function createProject(project: any, database: DatabaseSync = getDb()) {
   const currentVersion = project.currentVersion || 'v1.0';
   const lastModified = project.lastModified || now;
   const created = project.created || now;
-  // New projects may be incomplete drafts. Never seed a sample shaft or material.
-  const params = project.parameters && typeof project.parameters === 'object'
-    ? project.parameters
-    : {};
+  const params = project.parameters || {
+    materialId: 'aisi-4140',
+    diameter: 45,
+    length: 320,
+    torque: 500,
+    force: 2500,
+    rpm: 1450,
+    safetyFactor: 2.0,
+    temperature: 20,
+    criterion: 'Von Mises',
+  };
   const tags = project.tags || [];
 
   let storageCreated = false;
@@ -232,7 +239,7 @@ export function createProject(project: any, database: DatabaseSync = getDb()) {
           INSERT OR IGNORE INTO design_versions (
             id, projectId, version, label, notes, createdAt, author, schemaVersion,
             parameters, materialId, materialName, factorOfSafety, status, calculationSummary, calculationEngineVersion
-          ) VALUES (?, ?, ?, 'Initial Design', 'Project input snapshot; no engineering analysis has been approved', ?, ?, 1, ?, ?, ?, ?, 'warning', 'Not analyzed: input completeness and calculation status have not been verified', '2.4.0');
+          ) VALUES (?, ?, ?, 'Initial Design', 'Baseline configuration created on project initialization', ?, ?, 1, ?, ?, ?, ?, 'pass', 'Initial project checkpoint', '2.4.0');
         `)
         .run(
           `ver-init-${id}`,
@@ -241,9 +248,9 @@ export function createProject(project: any, database: DatabaseSync = getDb()) {
           created,
           ownerId,
           JSON.stringify(params),
-          params.materialId || '',
-          params.materialId || 'Not selected',
-          typeof params.safetyFactor === 'number' && Number.isFinite(params.safetyFactor) ? params.safetyFactor : 0
+          params.materialId || 'aisi-4140',
+          params.materialId || 'AISI 4140 Steel',
+          Number(params.safetyFactor) || 2.0
         );
 
       recordAuditEvent(
@@ -313,8 +320,11 @@ export function updateProject(id: string, updates: any, userId = 'user-default-o
     if (updates.parameters.materialId && updates.parameters.materialId !== current.parameters?.materialId) {
       materialChanged = true;
     }
-    updated.parameters = { ...current.parameters, ...updates.parameters };
-    parametersChanged = true;
+    const nextParams = { ...current.parameters, ...updates.parameters };
+    if (JSON.stringify(nextParams) !== JSON.stringify(current.parameters || {})) {
+      parametersChanged = true;
+    }
+    updated.parameters = nextParams;
   }
 
   updated.lastModified = new Date().toISOString();

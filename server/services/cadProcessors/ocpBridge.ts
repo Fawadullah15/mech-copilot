@@ -325,3 +325,218 @@ export function runOcpWorkerAsync(
     child.stdin.end();
   });
 }
+
+export interface ShaftSectionSpec {
+  sectionId?: string;
+  diameterMm: number;
+  lengthMm: number;
+  provenance?: 'USER_PROVIDED' | 'IMPORTED' | 'CONFIRMED_ASSUMPTION' | 'ENGINEERING_SELECTED';
+}
+
+export interface OcpShaftGenerationRequest {
+  geometryType: 'solid_shaft';
+  unit: 'mm';
+  sections: ShaftSectionSpec[];
+  features?: any[];
+  maxTriangles?: number;
+}
+
+export interface OcpShaftGenerationResponse {
+  available: boolean;
+  ok?: boolean;
+  reason?: string;
+  error?: string;
+  kernelVersion?: string;
+  geometryType?: 'solid_shaft';
+  unit?: 'mm';
+  validationStatus?: 'VALIDATED' | 'FAILED';
+  isValidBrep?: boolean;
+  validityIssues?: string[];
+  solidCount?: number;
+  shellCount?: number;
+  faceCount?: number;
+  edgeCount?: number;
+  vertexCount?: number;
+  volumeMm3?: number;
+  analyticalVolumeMm3?: number;
+  volumeRelativeError?: number;
+  surfaceAreaMm2?: number;
+  centerOfMass?: [number, number, number];
+  boundingBox?: {
+    min: [number, number, number];
+    max: [number, number, number];
+    dimensions: [number, number, number];
+    center: [number, number, number];
+  };
+  totalLengthMm?: number;
+  maxDiameterMm?: number;
+  minDiameterMm?: number;
+  sectionCount?: number;
+  featureResults?: Array<{
+    featureId: string;
+    type: string;
+    operation: string;
+    success: boolean;
+    measuredDimensions: Record<string, any>;
+  }>;
+  stepExport?: {
+    format: 'STEP';
+    unit: 'MM';
+    byteLength: number;
+    reimportVerified: boolean;
+    reimportedValidBrep: boolean;
+    reimportedSolidCount: number;
+    reimportedVolumeMm3: number;
+  };
+  stepBase64?: string;
+  tessellation?: {
+    linearDeflectionMm: number;
+    angularDeflectionRad: number;
+    triangleCount: number;
+    positions: number[];
+    faceTriangleRanges: Array<{
+      faceIndex: number;
+      surfaceType: string;
+      triangleStart: number;
+      triangleCount: number;
+    }>;
+  };
+}
+
+export function generateShaftViaOcpWorkerSync(
+  req: OcpShaftGenerationRequest,
+  options?: { timeoutMs?: number }
+): OcpShaftGenerationResponse {
+  const workerScript = path.resolve(process.cwd(), 'server', 'workers', 'cad_geometry_worker.py');
+  const pythonCmd = resolveCadWorkerPython();
+  const res = spawnSync(pythonCmd, ['-I', workerScript], {
+    input: JSON.stringify({
+      action: 'generate_shaft',
+      geometryType: req.geometryType,
+      unit: req.unit,
+      sections: req.sections.map((s) => ({
+        ...(s.sectionId ? { sectionId: s.sectionId } : {}),
+        diameterMm: s.diameterMm,
+        lengthMm: s.lengthMm,
+      })),
+      features: req.features || [],
+      maxTriangles: req.maxTriangles ?? 120000,
+    }),
+    encoding: 'utf8',
+    timeout: options?.timeoutMs ?? 30000,
+    maxBuffer: 50 * 1024 * 1024,
+    windowsHide: true,
+  });
+  if (res.error) {
+    throw res.error;
+  }
+  if (!res.stdout || !res.stdout.trim()) {
+    throw new Error(res.stderr?.trim() || `CAD generation worker exited with status ${res.status}`);
+  }
+  return JSON.parse(res.stdout.trim()) as OcpShaftGenerationResponse;
+}
+
+export function generateShaftViaOcpWorker(
+  req: OcpShaftGenerationRequest,
+  options?: { timeoutMs?: number; signal?: AbortSignal }
+): Promise<OcpShaftGenerationResponse> {
+  return new Promise((resolve, reject) => {
+    const workerScript = path.resolve(process.cwd(), 'server', 'workers', 'cad_geometry_worker.py');
+    const pythonCmd = resolveCadWorkerPython();
+    const timeoutMs = options?.timeoutMs ?? 30000;
+
+    const child = spawn(pythonCmd, ['-I', workerScript], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (options?.signal) {
+        options.signal.removeEventListener('abort', onAbort);
+      }
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      child.kill('SIGTERM');
+      reject(new Error('PROCESSING_CANCELLED: CAD generation worker aborted'));
+    };
+
+    if (options?.signal) {
+      if (options.signal.aborted) {
+        onAbort();
+        return;
+      }
+      options.signal.addEventListener('abort', onAbort);
+    }
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      child.kill('SIGTERM');
+      reject(new Error(`PROCESSING_TIMEOUT: CAD generation kernel exceeded ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString('utf8');
+      if (stdout.length > 50 * 1024 * 1024) {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          child.kill('SIGTERM');
+          reject(new Error('CAD generation worker output exceeded 50 MB buffer limit'));
+        }
+      }
+    });
+
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString('utf8');
+    });
+
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    });
+
+    child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (!stdout.trim()) {
+        reject(new Error(stderr.trim() || `CAD generation worker exited with code ${code}`));
+        return;
+      }
+      try {
+        resolve(JSON.parse(stdout.trim()) as OcpShaftGenerationResponse);
+      } catch {
+        reject(new Error(`Invalid JSON from CAD generation worker: ${stdout.slice(0, 200)}`));
+      }
+    });
+
+    child.stdin.write(
+      JSON.stringify({
+        action: 'generate_shaft',
+        geometryType: req.geometryType,
+        unit: req.unit,
+        sections: req.sections.map((s) => ({
+          ...(s.sectionId ? { sectionId: s.sectionId } : {}),
+          diameterMm: s.diameterMm,
+          lengthMm: s.lengthMm,
+        })),
+        features: req.features || [],
+        maxTriangles: req.maxTriangles ?? 120000,
+      })
+    );
+    child.stdin.end();
+  });
+}

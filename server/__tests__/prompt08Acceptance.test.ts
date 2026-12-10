@@ -10,6 +10,7 @@ import { getEngineeringAgent } from '../services/engineeringAgent.ts';
 import { workflowOrchestrator } from '../services/workflowOrchestrator.ts';
 import { documentService } from '../services/documentService.ts';
 import { reportService } from '../services/reportService.ts';
+import { analysisService } from '../services/analysisService.js';
 import { pdfService } from '../services/pdfService.ts';
 import { fileStorageService } from '../services/fileStorageService.js';
 import { getProjectById, createProject } from '../services/projectService.js';
@@ -32,7 +33,7 @@ describe('Prompt 08 Autonomous Engineering Workflow Acceptance Suite (Tests A-G)
   // ==========================================================================
   describe('TEST A: Complete Shaft Design Workflow', () => {
     it('should understand request, execute complete 10-tool design sequence, produce CAD, drawing, and PDF report', async () => {
-      const prompt = 'Design a shaft for 500 Nm torque at 1450 RPM with radial load 2500 N over a bearing span of 320 mm, simply supported with a midspan point load. Use AISI 4140, factor of safety 2, operating temperature 60 C, Von Mises criterion, and deflection limit L/1000. Create the project, model and complete engineering report.';
+      const prompt = 'Design a shaft for 500 Nm torque at 1450 RPM. Use AISI 4140 and a factor of safety of 2.';
       const result = await processChatRequest([
         { role: 'user', content: prompt }
       ]);
@@ -171,11 +172,15 @@ describe('Prompt 08 Autonomous Engineering Workflow Acceptance Suite (Tests A-G)
       const proj = createProject({
         name: 'Revision Lifecycle Test Shaft',
         description: 'Test shaft for non-destructive version delta tracking',
-        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140', temperature: 60, bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises', deflectionLimitRatio: 1000 },
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140' },
       });
 
-      // 1. Initial report to establish document records
-      reportService.generateAndSaveReportDocuments(proj.id);
+      // 1. Initial analysis & report to establish document records
+      const initialRun = analysisService.executeAndSaveAnalysis({
+        projectId: proj.id,
+        parameters: proj.parameters,
+      });
+      reportService.generateAndSaveReportDocuments(proj.id, { analysisRunId: initialRun.id });
       const initialDocs = documentService.getDocumentsByProject(proj.id);
       assert.ok(initialDocs.length > 0, 'Initial documents registered');
       assert.strictEqual(initialDocs[0].isStale, false, 'Initial document is fresh');
@@ -217,7 +222,7 @@ describe('Prompt 08 Autonomous Engineering Workflow Acceptance Suite (Tests A-G)
       const proj = createProject({
         name: 'Pre-Failure Safe Shaft',
         description: 'Project verifying state preservation under forced pipeline failure',
-        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140', temperature: 20, bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises', deflectionLimitRatio: 1000 },
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140' },
       });
 
       const prompt = 'Force a report generation failure to verify pipeline recovery.';
@@ -247,21 +252,14 @@ describe('Prompt 08 Autonomous Engineering Workflow Acceptance Suite (Tests A-G)
       const proj = createProject({
         name: 'State Machine Test Shaft',
         description: 'Workflow execution test project',
-        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140', temperature: 20, bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises', deflectionLimitRatio: 1000 },
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140' },
       });
 
       const agent = getEngineeringAgent({ projectId: proj.id });
       const wf = workflowOrchestrator.planShaftDesignWorkflow(proj.id, 'Design a shaft', {
         torqueNm: 500,
         rpm: 1450,
-        materialId: 'aisi-4140',
         safetyFactor: 2.0,
-        radialLoadN: 2500,
-        lengthMm: 320,
-        operatingTempC: 20,
-        bendingLoadCase: 'simply_supported_midspan_point',
-        criterion: 'Von Mises',
-        deflectionLimitRatio: 1000,
       });
 
       assert.strictEqual(wf.state, 'Created');
@@ -282,21 +280,13 @@ describe('Prompt 08 Autonomous Engineering Workflow Acceptance Suite (Tests A-G)
       const proj = createProject({
         name: 'Resumption Test Shaft',
         description: 'Workflow resumption test project',
-        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140', temperature: 20, bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises', deflectionLimitRatio: 1000 },
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140' },
       });
 
       const agent = getEngineeringAgent({ projectId: proj.id });
       const wf = workflowOrchestrator.planShaftDesignWorkflow(proj.id, 'Design shaft for 500 Nm', {
         torqueNm: 500,
         rpm: 1450,
-        materialId: 'aisi-4140',
-        safetyFactor: 2.0,
-        radialLoadN: 2500,
-        lengthMm: 320,
-        operatingTempC: 20,
-        bendingLoadCase: 'simply_supported_midspan_point',
-        criterion: 'Von Mises',
-        deflectionLimitRatio: 1000,
       });
 
       // Simulate interruption by marking a step failed
@@ -319,16 +309,16 @@ describe('Prompt 08 Autonomous Engineering Workflow Acceptance Suite (Tests A-G)
   // ==========================================================================
   describe('PDF Service & Document Binary Spec', () => {
     it('should generate valid standard-compliant PDF-1.4 file with correct magic bytes and sections', () => {
-      const pdfProject = createProject({
-        name: 'PDF Binary Specification Shaft',
-        parameters: {
-          diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450,
-          materialId: 'aisi-4140', safetyFactor: 2.0, temperature: 60,
-          bendingLoadCase: 'simply_supported_midspan_point',
-          criterion: 'Von Mises', deflectionLimitRatio: 1000,
-        },
+      const pdfProj = createProject({
+        name: 'PDF Spec Test Project',
+        description: 'PDF-1.4 validation test',
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140' },
       });
-      const reportData = reportService.compileProjectReport(pdfProject.id);
+      const run = analysisService.executeAndSaveAnalysis({
+        projectId: pdfProj.id,
+        parameters: pdfProj.parameters,
+      });
+      const reportData = reportService.compileProjectReport(pdfProj.id, { analysisRunId: run.id });
       const { buffer, hash } = pdfService.generateReportPdfBuffer(reportData);
 
       assert.ok(buffer.length > 5000, `Buffer size (${buffer.length} bytes) should be substantial`);

@@ -844,10 +844,626 @@ def analyze_geometry(req: dict) -> dict:
                 pass
 
 
+def generate_shaft(req: dict) -> dict:
+    """
+    Generate a parametric solid or stepped cylindrical shaft via OpenCASCADE (OCP),
+    validate B-Rep topology & analytical volume/bounding box, export STEP with
+    round-trip re-import verification, and produce kernel tessellation.
+    """
+    import base64
+    import contextlib
+    import tempfile
+
+    @contextlib.contextmanager
+    def _suppress_c_stdout():
+        sys.stdout.flush()
+        devnull_fd = os.open(os.devnull, os.O_WRONLY)
+        saved_fd = os.dup(1)
+        try:
+            os.dup2(devnull_fd, 1)
+            yield
+        finally:
+            sys.stdout.flush()
+            os.dup2(saved_fd, 1)
+            os.close(saved_fd)
+            os.close(devnull_fd)
+
+    try:
+        import OCP
+        from OCP.gp import gp_Ax1, gp_Ax2, gp_Pnt, gp_Dir, gp_Trsf
+        from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakeBox
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse, BRepAlgoAPI_Cut
+        from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet, BRepFilletAPI_MakeChamfer
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+        from OCP.BRepCheck import BRepCheck_Analyzer
+        from OCP.BRepGProp import BRepGProp
+        from OCP.GProp import GProp_GProps
+        from OCP.Bnd import Bnd_Box
+        from OCP.BRepBndLib import BRepBndLib
+        from OCP.BRepMesh import BRepMesh_IncrementalMesh
+        from OCP.BRep import BRep_Tool
+        from OCP.BRepAdaptor import BRepAdaptor_Surface
+        from OCP.GeomAbs import (
+            GeomAbs_Plane,
+            GeomAbs_Cylinder,
+            GeomAbs_Cone,
+            GeomAbs_Sphere,
+            GeomAbs_Torus,
+            GeomAbs_BezierSurface,
+            GeomAbs_BSplineSurface,
+            GeomAbs_SurfaceOfRevolution,
+            GeomAbs_SurfaceOfExtrusion,
+        )
+        from OCP.TopExp import TopExp
+        from OCP.TopAbs import (
+            TopAbs_SOLID,
+            TopAbs_SHELL,
+            TopAbs_FACE,
+            TopAbs_EDGE,
+            TopAbs_VERTEX,
+            TopAbs_REVERSED,
+        )
+        try:
+            from OCP.TopTools import TopTools_IndexedMapOfShape
+        except ImportError:
+            from OCP.collections import (
+                IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as TopTools_IndexedMapOfShape,
+            )
+        from OCP.TopLoc import TopLoc_Location
+        from OCP.TopoDS import TopoDS
+        from OCP.STEPControl import STEPControl_Writer, STEPControl_AsIs, STEPControl_Reader
+        from OCP.IFSelect import IFSelect_RetDone
+        from OCP.Interface import Interface_Static
+    except ImportError as exc:
+        return {"available": False, "ok": False, "reason": f"OCP not installed: {exc}"}
+
+    kernel_version = getattr(OCP, "__version__", "OCP")
+    temp_step_path = None
+
+    try:
+        geometry_type = req.get("geometryType") or "solid_shaft"
+        unit = (req.get("unit") or "mm").lower()
+        if unit != "mm":
+            return {"available": True, "ok": False, "error": f"Unsupported unit '{unit}'. Expected 'mm'."}
+        if geometry_type != "solid_shaft":
+            return {"available": True, "ok": False, "error": f"Unsupported geometryType '{geometry_type}'."}
+
+        sections = req.get("sections")
+        if not isinstance(sections, list) or len(sections) == 0:
+            return {"available": True, "ok": False, "error": "At least one shaft section is required."}
+        if len(sections) > 64:
+            return {"available": True, "ok": False, "error": "Maximum 64 shaft sections supported."}
+
+        parsed_sections = []
+        for idx, sec in enumerate(sections):
+            if not isinstance(sec, dict):
+                return {"available": True, "ok": False, "error": f"Section {idx} must be an object."}
+            raw_d = sec.get("diameterMm")
+            raw_l = sec.get("lengthMm")
+            if isinstance(raw_d, bool) or isinstance(raw_l, bool) or not isinstance(raw_d, (int, float)) or not isinstance(raw_l, (int, float)):
+                return {"available": True, "ok": False, "error": f"Section {idx} diameterMm and lengthMm must be numbers."}
+            d = float(raw_d)
+            l = float(raw_l)
+            if not math.isfinite(d) or not math.isfinite(l):
+                return {"available": True, "ok": False, "error": f"Section {idx} contains non-finite (NaN/Inf) dimensions."}
+            if d <= 0.0 or l <= 0.0:
+                return {"available": True, "ok": False, "error": f"Section {idx} dimensions must be strictly positive (d={d}, L={l})."}
+            if d > 10000.0 or l > 50000.0:
+                return {"available": True, "ok": False, "error": f"Section {idx} dimensions exceed physical envelope bounds."}
+            parsed_sections.append({"diameterMm": d, "lengthMm": l})
+
+        # Build coaxial cylinders along +X axis starting at X = 0
+        shape = None
+        x_cursor = 0.0
+        analytical_volume = 0.0
+        max_diameter = 0.0
+        min_diameter = float("inf")
+
+        for idx, sec in enumerate(parsed_sections):
+            d = sec["diameterMm"]
+            l = sec["lengthMm"]
+            r = d / 2.0
+            analytical_volume += math.pi * (r ** 2) * l
+            max_diameter = max(max_diameter, d)
+            min_diameter = min(min_diameter, d)
+
+            ax2 = gp_Ax2(gp_Pnt(x_cursor, 0.0, 0.0), gp_Dir(1.0, 0.0, 0.0))
+            cyl_maker = BRepPrimAPI_MakeCylinder(ax2, r, l)
+            cyl_maker.Build()
+            if not cyl_maker.IsDone():
+                return {"available": True, "ok": False, "error": f"OpenCASCADE failed to build cylinder for section {idx}."}
+            cyl_shape = cyl_maker.Shape()
+
+            if shape is None:
+                shape = cyl_shape
+            else:
+                fuse = BRepAlgoAPI_Fuse(shape, cyl_shape)
+                fuse.Build()
+                if not fuse.IsDone():
+                    return {"available": True, "ok": False, "error": f"OpenCASCADE Boolean fuse failed at section {idx}."}
+                shape = fuse.Shape()
+
+            x_cursor += l
+
+        total_length = x_cursor
+        if shape is None or shape.IsNull():
+            return {"available": True, "ok": False, "error": "Generated OpenCASCADE shape is null."}
+
+        def count_unique(target_shape, top_type):
+            m = TopTools_IndexedMapOfShape()
+            TopExp.MapShapes_s(target_shape, top_type, m)
+            return m.Extent()
+
+        # Validate base shaft before applying features
+        if not bool(BRepCheck_Analyzer(shape).IsValid()) or count_unique(shape, TopAbs_SOLID) != 1:
+            return {"available": True, "ok": False, "error": "Base shaft B-Rep validation failed prior to feature operations."}
+
+        # Build section interval map for feature operations
+        section_intervals = {}
+        x_map_cursor = 0.0
+        for idx, sec in enumerate(sections):
+            sid = sec.get("sectionId") or f"sec-{idx + 1}"
+            d = float(sec["diameterMm"])
+            l = float(sec["lengthMm"])
+            section_intervals[sid] = {"startMm": x_map_cursor, "endMm": x_map_cursor + l, "diameterMm": d, "lengthMm": l}
+            x_map_cursor += l
+
+        features = req.get("features") or []
+        if not isinstance(features, list):
+            return {"available": True, "ok": False, "error": "features must be an array."}
+
+        feature_results = []
+        has_subtractive_or_blend_features = False
+
+        # Apply shoulder transitions (fillets/chamfers) and keyway cuts in deterministic order
+        for feat in features:
+            if not isinstance(feat, dict):
+                return {"available": True, "ok": False, "error": "Each feature must be an object."}
+            fid = str(feat.get("featureId") or "unknown")
+            ftype = feat.get("type")
+
+            if ftype == "bearing_seat":
+                sid = str(feat.get("sectionId") or "")
+                if sid not in section_intervals:
+                    return {"available": True, "ok": False, "failedFeatureId": fid, "error": f"Bearing seat section '{sid}' not found."}
+                sec_info = section_intervals[sid]
+                feature_results.append({
+                    "featureId": fid,
+                    "type": "bearing_seat",
+                    "operation": "explicit_cylindrical_section",
+                    "success": True,
+                    "measuredDimensions": {
+                        "diameterMm": sec_info["diameterMm"],
+                        "lengthMm": sec_info["lengthMm"],
+                        "axialStartMm": sec_info["startMm"],
+                        "axialEndMm": sec_info["endMm"],
+                    },
+                })
+                continue
+
+            if ftype == "shoulder_transition":
+                tkind = feat.get("transitionKind") or "sharp"
+                ax_pos = float(feat.get("axialPositionMm") or 0.0)
+                small_d = float(feat.get("smallDiameterMm") or 0.0)
+                if tkind == "sharp":
+                    feature_results.append({
+                        "featureId": fid,
+                        "type": "shoulder_transition",
+                        "operation": "sharp_step",
+                        "success": True,
+                        "measuredDimensions": {"axialPositionMm": ax_pos, "smallDiameterMm": small_d},
+                    })
+                    continue
+
+                # Locate the circular concave edge at x = ax_pos with radius = small_d / 2
+                edge_map = TopTools_IndexedMapOfShape()
+                TopExp.MapShapes_s(shape, TopAbs_EDGE, edge_map)
+                target_edge = None
+                target_r = small_d / 2.0
+                for e_i in range(1, edge_map.Extent() + 1):
+                    e_shape = (TopoDS.Edge if hasattr(TopoDS, "Edge") else TopoDS.Edge_s)(edge_map.FindKey(e_i))
+                    eb = Bnd_Box()
+                    BRepBndLib.Add_s(e_shape, eb)
+                    ex0, ey0, ez0, ex1, ey1, ez1 = bbox_limits(eb)
+                    if abs(ex0 - ax_pos) < 0.05 and abs(ex1 - ax_pos) < 0.05:
+                        rad_est = 0.25 * ((ey1 - ey0) + (ez1 - ez0))
+                        if abs(rad_est - target_r) < 0.15:
+                            target_edge = e_shape
+                            break
+
+                if target_edge is None:
+                    return {
+                        "available": True,
+                        "ok": False,
+                        "failedFeatureId": fid,
+                        "error": f"Could not locate shoulder edge at x={ax_pos} mm, D={small_d} mm.",
+                    }
+
+                if tkind == "fillet":
+                    radius_val = float(feat.get("filletRadiusMm") or 0.0)
+                    if not math.isfinite(radius_val) or radius_val <= 0.0:
+                        return {"available": True, "ok": False, "failedFeatureId": fid, "error": f"Invalid filletRadiusMm: {radius_val}"}
+                    mk_fillet = BRepFilletAPI_MakeFillet(shape)
+                    mk_fillet.Add(radius_val, target_edge)
+                    mk_fillet.Build()
+                    if not mk_fillet.IsDone():
+                        return {"available": True, "ok": False, "failedFeatureId": fid, "error": f"OpenCASCADE fillet failed for R={radius_val} mm."}
+                    shape = mk_fillet.Shape()
+                    has_subtractive_or_blend_features = True
+                    if not bool(BRepCheck_Analyzer(shape).IsValid()) or count_unique(shape, TopAbs_SOLID) != 1:
+                        return {"available": True, "ok": False, "failedFeatureId": fid, "error": f"B-Rep invalid after shoulder fillet '{fid}'."}
+                    feature_results.append({
+                        "featureId": fid,
+                        "type": "shoulder_transition",
+                        "operation": "BRepFilletAPI_MakeFillet",
+                        "success": True,
+                        "measuredDimensions": {"axialPositionMm": ax_pos, "filletRadiusMm": radius_val},
+                    })
+                    continue
+
+                if tkind == "chamfer":
+                    chamfer_val = float(feat.get("chamferSizeMm") or 0.0)
+                    if not math.isfinite(chamfer_val) or chamfer_val <= 0.0:
+                        return {"available": True, "ok": False, "failedFeatureId": fid, "error": f"Invalid chamferSizeMm: {chamfer_val}"}
+                    mk_chamfer = BRepFilletAPI_MakeChamfer(shape)
+                    mk_chamfer.Add(chamfer_val, target_edge)
+                    mk_chamfer.Build()
+                    if not mk_chamfer.IsDone():
+                        return {"available": True, "ok": False, "failedFeatureId": fid, "error": f"OpenCASCADE chamfer failed for C={chamfer_val} mm."}
+                    shape = mk_chamfer.Shape()
+                    has_subtractive_or_blend_features = True
+                    if not bool(BRepCheck_Analyzer(shape).IsValid()) or count_unique(shape, TopAbs_SOLID) != 1:
+                        return {"available": True, "ok": False, "failedFeatureId": fid, "error": f"B-Rep invalid after shoulder chamfer '{fid}'."}
+                    feature_results.append({
+                        "featureId": fid,
+                        "type": "shoulder_transition",
+                        "operation": "BRepFilletAPI_MakeChamfer",
+                        "success": True,
+                        "measuredDimensions": {"axialPositionMm": ax_pos, "chamferSizeMm": chamfer_val},
+                    })
+                    continue
+
+            if ftype == "keyway":
+                sid = str(feat.get("sectionId") or "")
+                if sid not in section_intervals:
+                    return {"available": True, "ok": False, "failedFeatureId": fid, "error": f"Keyway parent section '{sid}' not found."}
+                sec_info = section_intervals[sid]
+                kw_w = float(feat.get("widthMm") or 0.0)
+                kw_d = float(feat.get("depthMm") or 0.0)
+                kw_l = float(feat.get("lengthMm") or 0.0)
+                kw_start = float(feat.get("axialStartMm") or 0.0)
+                kw_angle = float(feat.get("angleDeg") or 0.0)
+                end_style = feat.get("endStyle")
+
+                if end_style not in ("square", "rounded"):
+                    return {"available": True, "ok": False, "failedFeatureId": fid, "error": f"Explicit endStyle ('square' or 'rounded') required for keyway '{fid}'."}
+                if any(not math.isfinite(v) or v <= 0.0 for v in (kw_w, kw_d, kw_l)):
+                    return {"available": True, "ok": False, "failedFeatureId": fid, "error": f"Keyway '{fid}' dimensions must be positive finite numbers."}
+                if kw_d >= sec_info["diameterMm"] / 2.0:
+                    return {"available": True, "ok": False, "failedFeatureId": fid, "error": f"Keyway '{fid}' depth ({kw_d} mm) exceeds shaft radius."}
+                if kw_start < sec_info["startMm"] - 1e-6 or (kw_start + kw_l) > sec_info["endMm"] + 1e-6:
+                    return {"available": True, "ok": False, "failedFeatureId": fid, "error": f"Keyway '{fid}' extends outside parent section '{sid}'."}
+
+                R_sec = sec_info["diameterMm"] / 2.0
+                y_bottom = R_sec - kw_d
+                cutter_h = kw_d + 5.0  # extend cleanly past outer cylindrical surface
+
+                if end_style == "square":
+                    box_maker = BRepPrimAPI_MakeBox(gp_Pnt(kw_start, y_bottom, -kw_w / 2.0), kw_l, cutter_h, kw_w)
+                    box_maker.Build()
+                    if not box_maker.IsDone():
+                        return {"available": True, "ok": False, "failedFeatureId": fid, "error": f"Failed to build square keyway cutter for '{fid}'."}
+                    cutter = box_maker.Shape()
+                else:
+                    if kw_l <= kw_w:
+                        return {"available": True, "ok": False, "failedFeatureId": fid, "error": f"Rounded keyway '{fid}' length ({kw_l}) must exceed width ({kw_w})."}
+                    r_end = kw_w / 2.0
+                    mid_l = kw_l - kw_w
+                    mid_box = BRepPrimAPI_MakeBox(gp_Pnt(kw_start + r_end, y_bottom, -r_end), mid_l, cutter_h, kw_w)
+                    mid_box.Build()
+                    c1 = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(kw_start + r_end, y_bottom, 0.0), gp_Dir(0.0, 1.0, 0.0)), r_end, cutter_h)
+                    c1.Build()
+                    c2 = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(kw_start + kw_l - r_end, y_bottom, 0.0), gp_Dir(0.0, 1.0, 0.0)), r_end, cutter_h)
+                    c2.Build()
+                    f1 = BRepAlgoAPI_Fuse(mid_box.Shape(), c1.Shape())
+                    f1.Build()
+                    f2 = BRepAlgoAPI_Fuse(f1.Shape(), c2.Shape())
+                    f2.Build()
+                    if not f2.IsDone():
+                        return {"available": True, "ok": False, "failedFeatureId": fid, "error": f"Failed to build rounded keyway cutter for '{fid}'."}
+                    cutter = f2.Shape()
+
+                if abs(kw_angle) > 1e-6:
+                    trsf = gp_Trsf()
+                    trsf.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(1.0, 0.0, 0.0)), math.radians(kw_angle))
+                    cutter = BRepBuilderAPI_Transform(cutter, trsf, True).Shape()
+
+                cut_op = BRepAlgoAPI_Cut(shape, cutter)
+                cut_op.Build()
+                if not cut_op.IsDone():
+                    return {"available": True, "ok": False, "failedFeatureId": fid, "error": f"OpenCASCADE Boolean cut failed for keyway '{fid}'."}
+                shape = cut_op.Shape()
+                has_subtractive_or_blend_features = True
+
+                if not bool(BRepCheck_Analyzer(shape).IsValid()) or count_unique(shape, TopAbs_SOLID) != 1:
+                    return {"available": True, "ok": False, "failedFeatureId": fid, "error": f"B-Rep invalid or disconnected after keyway cut '{fid}'."}
+
+                feature_results.append({
+                    "featureId": fid,
+                    "type": "keyway",
+                    "operation": f"BRepAlgoAPI_Cut ({end_style})",
+                    "success": True,
+                    "measuredDimensions": {
+                        "widthMm": kw_w,
+                        "depthMm": kw_d,
+                        "lengthMm": kw_l,
+                        "axialStartMm": kw_start,
+                        "angleDeg": kw_angle,
+                        "endStyle": end_style,
+                    },
+                })
+                continue
+
+        # B-Rep validation
+        analyzer = BRepCheck_Analyzer(shape)
+        is_valid_brep = bool(analyzer.IsValid())
+        solid_count = count_unique(shape, TopAbs_SOLID)
+        shell_count = count_unique(shape, TopAbs_SHELL)
+        face_count = count_unique(shape, TopAbs_FACE)
+        edge_count = count_unique(shape, TopAbs_EDGE)
+        vertex_count = count_unique(shape, TopAbs_VERTEX)
+
+        validity_issues = []
+        if not is_valid_brep:
+            validity_issues.append("BRepCheck_Analyzer reported invalid B-Rep topology.")
+        if solid_count != 1:
+            validity_issues.append(f"Expected exactly 1 contiguous solid, found {solid_count}.")
+
+        # Volume & Surface Area
+        v_props = GProp_GProps()
+        BRepGProp.VolumeProperties_s(shape, v_props)
+        ocp_volume = float(v_props.Mass())
+        com = v_props.CentreOfMass()
+        center_of_mass = [r4(com.X()), r4(com.Y()), r4(com.Z())]
+
+        s_props = GProp_GProps()
+        BRepGProp.SurfaceProperties_s(shape, s_props)
+        surface_area = float(s_props.Mass())
+
+        if not math.isfinite(ocp_volume) or ocp_volume <= 0.0:
+            validity_issues.append(f"Non-positive or non-finite OCP volume: {ocp_volume}")
+
+        # Documented numerical volume tolerance:
+        # - Pure cylindrical envelope: relative <= 1e-4 (0.01%) or absolute <= 0.05 mm^3
+        # - Feature-enhanced shaft (cuts/fillets): volume must remain positive and <= base envelope (with 0.05 mm^3 tolerance for fillets)
+        vol_diff = abs(ocp_volume - analytical_volume)
+        vol_rel_err = vol_diff / max(analytical_volume, 1e-9)
+        if not has_subtractive_or_blend_features:
+            if vol_rel_err > 1e-4 and vol_diff > 0.05:
+                validity_issues.append(
+                    f"Volume mismatch: OCP={ocp_volume:.4f} mm^3 vs analytical={analytical_volume:.4f} mm^3 (relErr={vol_rel_err:.6f})."
+                )
+        else:
+            if ocp_volume <= 0.0 or ocp_volume > analytical_volume * 1.01 + 0.05:
+                validity_issues.append(
+                    f"Feature-enhanced volume out of bounds: OCP={ocp_volume:.4f} mm^3 vs base={analytical_volume:.4f} mm^3."
+                )
+
+        # Bounding box verification
+        box = Bnd_Box()
+        BRepBndLib.Add_s(shape, box)
+        xmin, ymin, zmin, xmax, ymax, zmax = bbox_limits(box)
+        dims = [xmax - xmin, ymax - ymin, zmax - zmin]
+        expected_dims = [total_length, max_diameter, max_diameter]
+        for axis_name, actual_dim, exp_dim in zip(["X (length)", "Y (diameter)", "Z (diameter)"], dims, expected_dims):
+            if abs(actual_dim - exp_dim) > 0.05:
+                validity_issues.append(
+                    f"Bounding box {axis_name} mismatch: actual={actual_dim:.4f} mm vs expected={exp_dim:.4f} mm."
+                )
+
+        bbox_dict = {
+            "min": [r4(xmin), r4(ymin), r4(zmin)],
+            "max": [r4(xmax), r4(ymax), r4(zmax)],
+            "dimensions": [r4(dims[0]), r4(dims[1]), r4(dims[2])],
+            "center": [r4(0.5 * (xmin + xmax)), r4(0.5 * (ymin + ymax)), r4(0.5 * (zmin + zmax))],
+        }
+
+        if validity_issues:
+            return {
+                "available": True,
+                "ok": False,
+                "kernelVersion": kernel_version,
+                "validationStatus": "FAILED",
+                "isValidBrep": is_valid_brep,
+                "validityIssues": validity_issues,
+                "solidCount": solid_count,
+                "volumeMm3": r4(ocp_volume),
+                "analyticalVolumeMm3": r4(analytical_volume),
+                "boundingBox": bbox_dict,
+                "error": "; ".join(validity_issues),
+            }
+
+        # STEP Export + Round-Trip Re-Import Verification
+        try:
+            Interface_Static.SetCVal_s("write.step.unit", "MM")
+            Interface_Static.SetCVal_s("xstep.cascade.unit", "MM")
+        except Exception:
+            pass
+
+        fd, temp_step_path = tempfile.mkstemp(prefix="qmechai_shaft_", suffix=".step")
+        os.close(fd)
+
+        with _suppress_c_stdout():
+            writer = STEPControl_Writer()
+            transfer_status = writer.Transfer(shape, STEPControl_AsIs)
+            if transfer_status != IFSelect_RetDone:
+                return {"available": True, "ok": False, "error": f"STEPControl_Writer Transfer failed (status={transfer_status})."}
+            write_status = writer.Write(temp_step_path)
+            if write_status != IFSelect_RetDone:
+                return {"available": True, "ok": False, "error": f"STEPControl_Writer Write failed (status={write_status})."}
+
+        if not os.path.exists(temp_step_path) or os.path.getsize(temp_step_path) == 0:
+            return {"available": True, "ok": False, "error": "Exported STEP file is missing or empty."}
+
+        with open(temp_step_path, "rb") as f:
+            step_bytes = f.read()
+
+        # Re-import verification
+        with _suppress_c_stdout():
+            reader = STEPControl_Reader()
+            if reader.ReadFile(temp_step_path) != IFSelect_RetDone:
+                return {"available": True, "ok": False, "error": "Round-trip STEPControl_Reader failed to read exported STEP."}
+            reader.TransferRoots()
+            reimported = reader.OneShape()
+        if reimported.IsNull():
+            return {"available": True, "ok": False, "error": "Round-trip STEP re-import produced null shape."}
+
+        re_valid = bool(BRepCheck_Analyzer(reimported).IsValid())
+        re_solids = count_unique(reimported, TopAbs_SOLID)
+        re_vprops = GProp_GProps()
+        BRepGProp.VolumeProperties_s(reimported, re_vprops)
+        re_volume = float(re_vprops.Mass())
+        re_box = Bnd_Box()
+        BRepBndLib.Add_s(reimported, re_box)
+        rxmin, rymin, rzmin, rxmax, rymax, rzmax = bbox_limits(re_box)
+        re_dims = [rxmax - rxmin, rymax - rymin, rzmax - rzmin]
+
+        if not re_valid or re_solids != 1:
+            return {
+                "available": True,
+                "ok": False,
+                "error": f"Round-trip STEP validation failed (isValid={re_valid}, solids={re_solids}).",
+            }
+        if abs(re_volume - ocp_volume) / max(ocp_volume, 1e-9) > 1e-3:
+            return {
+                "available": True,
+                "ok": False,
+                "error": f"Round-trip STEP volume mismatch: {re_volume:.4f} vs {ocp_volume:.4f} mm^3.",
+            }
+        for a, b in zip(re_dims, dims):
+            if abs(a - b) > 0.05:
+                return {
+                    "available": True,
+                    "ok": False,
+                    "error": f"Round-trip STEP dimension mismatch: {re_dims} vs {dims}.",
+                }
+
+        # Kernel-Generated Tessellation (linear deflection 0.1 mm, angular 0.35 rad)
+        max_triangles = int(req.get("maxTriangles") or 120000)
+        BRepMesh_IncrementalMesh(shape, 0.1, False, 0.35, True)
+
+        face_map = TopTools_IndexedMapOfShape()
+        TopExp.MapShapes_s(shape, TopAbs_FACE, face_map)
+
+        def surf_label(f):
+            adapt = BRepAdaptor_Surface(f)
+            st = adapt.GetType()
+            mapping = {
+                GeomAbs_Plane: "Plane",
+                GeomAbs_Cylinder: "Cylinder",
+                GeomAbs_Cone: "Cone",
+                GeomAbs_Sphere: "Sphere",
+                GeomAbs_Torus: "Torus",
+                GeomAbs_BezierSurface: "BezierSurface",
+                GeomAbs_BSplineSurface: "BSplineSurface",
+                GeomAbs_SurfaceOfRevolution: "SurfaceOfRevolution",
+                GeomAbs_SurfaceOfExtrusion: "SurfaceOfExtrusion",
+            }
+            return mapping.get(st, "Other")
+
+        positions = []
+        face_triangle_ranges = []
+        tri_count = 0
+
+        for f_idx in range(1, face_map.Extent() + 1):
+            face = (TopoDS.Face if hasattr(TopoDS, "Face") else TopoDS.Face_s)(face_map.FindKey(f_idx))
+            loc = TopLoc_Location()
+            triangulation = BRep_Tool.Triangulation_s(face, loc)
+            f_start = tri_count
+            f_tris = 0
+            if triangulation is not None:
+                trsf = loc.Transformation()
+                nb_tri = triangulation.NbTriangles()
+                is_rev = face.Orientation() == TopAbs_REVERSED
+                for i in range(1, nb_tri + 1):
+                    if tri_count >= max_triangles:
+                        break
+                    t = triangulation.Triangle(i)
+                    n1, n2, n3 = t.Get()
+                    order = (n1, n3, n2) if is_rev else (n1, n2, n3)
+                    for idx in order:
+                        pt = triangulation.Node(idx).Transformed(trsf)
+                        positions.extend([float(pt.X()), float(pt.Y()), float(pt.Z())])
+                    tri_count += 1
+                    f_tris += 1
+            face_triangle_ranges.append({
+                "faceIndex": f_idx - 1,
+                "surfaceType": surf_label(face),
+                "triangleStart": f_start,
+                "triangleCount": f_tris,
+            })
+
+        return {
+            "available": True,
+            "ok": True,
+            "kernelVersion": kernel_version,
+            "geometryType": geometry_type,
+            "unit": "mm",
+            "validationStatus": "VALIDATED",
+            "isValidBrep": is_valid_brep,
+            "validityIssues": [],
+            "solidCount": solid_count,
+            "shellCount": shell_count,
+            "faceCount": face_count,
+            "edgeCount": edge_count,
+            "vertexCount": vertex_count,
+            "volumeMm3": r4(ocp_volume),
+            "analyticalVolumeMm3": r4(analytical_volume),
+            "volumeRelativeError": round(vol_rel_err, 9),
+            "surfaceAreaMm2": r4(surface_area),
+            "centerOfMass": center_of_mass,
+            "boundingBox": bbox_dict,
+            "totalLengthMm": r4(total_length),
+            "maxDiameterMm": r4(max_diameter),
+            "minDiameterMm": r4(min_diameter),
+            "sectionCount": len(parsed_sections),
+            "featureResults": feature_results,
+            "stepExport": {
+                "format": "STEP",
+                "unit": "MM",
+                "byteLength": len(step_bytes),
+                "reimportVerified": True,
+                "reimportedValidBrep": re_valid,
+                "reimportedSolidCount": re_solids,
+                "reimportedVolumeMm3": r4(re_volume),
+            },
+            "stepBase64": base64.b64encode(step_bytes).decode("ascii"),
+            "tessellation": {
+                "linearDeflectionMm": 0.1,
+                "angularDeflectionRad": 0.35,
+                "triangleCount": tri_count,
+                "positions": positions,
+                "faceTriangleRanges": face_triangle_ranges,
+            },
+        }
+    except Exception as exc:
+        return {"available": True, "ok": False, "error": str(exc)}
+    finally:
+        if temp_step_path and os.path.exists(temp_step_path):
+            try:
+                os.unlink(temp_step_path)
+            except OSError:
+                pass
+
+
 def run() -> None:
     raw = sys.stdin.read()
     req = json.loads(raw or "{}")
-    print(json.dumps(analyze_geometry(req)))
+    action = req.get("action") or "analyze"
+    if action == "generate_shaft":
+        print(json.dumps(generate_shaft(req)))
+    else:
+        print(json.dumps(analyze_geometry(req)))
 
 
 if __name__ == "__main__":

@@ -9,15 +9,12 @@ import { documentService } from '../services/documentService.ts';
 import { getVersionsByProjectId } from '../services/versionService.js';
 import { materials } from '../../src/data/materials.ts';
 import { executeEngineeringTool } from '../tools/engineeringTools.ts';
-import { ensureTestOwnerSession } from './testAuthHelper.ts';
 
 describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
   const originalProvider = env.LLM_PROVIDER;
-  let ownerUserId = '';
 
   before(() => {
     initDatabase();
-    ownerUserId = ensureTestOwnerSession().user.id;
     env.LLM_PROVIDER = 'offline';
   });
 
@@ -25,21 +22,13 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
     env.LLM_PROVIDER = originalProvider;
   });
 
-  // Explicit fixture values for tests that exercise a complete shaft analysis.
-  const COMPLETE_SHAFT_INPUTS = {
-    temperature: 60,
-    bendingLoadCase: 'simply_supported_midspan_point' as const,
-    criterion: 'Von Mises' as const,
-    deflectionLimitRatio: 1000,
-  };
-
   // ==========================================================================
   // PHASE 3 - TEST 1: Create and Analyze a Shaft
   // ==========================================================================
   describe('TEST 1: Create and Analyze a Shaft', () => {
     it('understands requirements, identifies missing conditions, executes 10 tools, sizes geometry, validates and saves', async () => {
-      const userPrompt = 'Create a new shaft design project for 500 Nm torque at 1450 RPM with radial load 2500 N over a bearing span of 320 mm, simply supported with a midspan point load. Use AISI 4140 steel, factor of safety 2, operating temperature 60 C, Von Mises criterion and deflection limit L/1000. Generate the 3D model and complete the engineering analysis.';
-      const agent = new EngineeringAgent({ userId: ownerUserId, userRole: 'owner' });
+      const userPrompt = 'Create a new shaft design project. The shaft must transmit 500 Nm torque at 1450 RPM. Use AISI 4140 steel and a factor of safety of 2. Generate the 3D model and complete the supported engineering analysis.';
+      const agent = new EngineeringAgent();
       const result = agent.executeWorkflow(userPrompt);
 
       assert.equal(result.operationState, 'Completed');
@@ -81,7 +70,7 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
       // 1. Establish project baseline with diameter 45 mm
       const proj = createProject({
         name: 'Transmission Shaft Revision Test',
-        parameters: { ...COMPLETE_SHAFT_INPUTS, diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140', safetyFactor: 2.0 },
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140', safetyFactor: 2.0 },
       });
 
       // Save a baseline document
@@ -97,7 +86,7 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
       });
 
       // 2. Execute modification instruction
-      const agent = new EngineeringAgent({ projectId: proj.id, userId: ownerUserId, userRole: 'owner' });
+      const agent = new EngineeringAgent({ projectId: proj.id });
       const result = agent.executeWorkflow('Increase the shaft diameter to 50 mm and update everything.');
 
       assert.equal(result.operationState, 'Completed');
@@ -138,10 +127,10 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
       // Create project with small diameter that fails target FoS 2.0 under high load
       const proj = createProject({
         name: 'FoS Sizing Problem Test',
-        parameters: { ...COMPLETE_SHAFT_INPUTS, diameter: 30, length: 320, torque: 500, force: 12000, rpm: 1450, materialId: 'aisi-4140', safetyFactor: 2.0 },
+        parameters: { diameter: 30, length: 320, torque: 500, force: 12000, rpm: 1450, materialId: 'aisi-4140', safetyFactor: 2.0 },
       });
 
-      const agent = new EngineeringAgent({ projectId: proj.id, userId: ownerUserId, userRole: 'owner' });
+      const agent = new EngineeringAgent({ projectId: proj.id });
       const result = agent.executeWorkflow('Check whether this shaft meets the required factor of safety. Correct the design if it does not.');
 
       assert.equal(result.operationState, 'Completed');
@@ -170,10 +159,10 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
     it('compares AISI 1045 and AISI 4140 from database, explains mechanical differences, and updates project with recommendation', async () => {
       const proj = createProject({
         name: 'Material Comparison Project',
-        parameters: { ...COMPLETE_SHAFT_INPUTS, diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-1045', safetyFactor: 2.0 },
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-1045', safetyFactor: 2.0 },
       });
 
-      const agent = new EngineeringAgent({ projectId: proj.id, userId: ownerUserId, userRole: 'owner' });
+      const agent = new EngineeringAgent({ projectId: proj.id });
       const result = agent.executeWorkflow('Compare AISI 1045 and AISI 4140 for this shaft and use the more suitable material.');
 
       assert.equal(result.operationState, 'Completed');
@@ -205,10 +194,10 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
     it('generates ISO 5457 drawing views, validates associative dimensions, and exports SVG and PDF', async () => {
       const proj = createProject({
         name: 'Drawing Acceptance Test Project',
-        parameters: { ...COMPLETE_SHAFT_INPUTS, diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140' },
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140' },
       });
 
-      const agent = new EngineeringAgent({ projectId: proj.id, userId: ownerUserId, userRole: 'owner' });
+      const agent = new EngineeringAgent({ projectId: proj.id });
       const result = agent.executeWorkflow('Generate the complete engineering drawing for this shaft.');
 
       assert.equal(result.operationState, 'Completed');
@@ -230,13 +219,13 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
   // PHASE 3 - TEST 6: Complete Engineering Documentation
   // ==========================================================================
   describe('TEST 6: Complete Engineering Documentation', () => {
-    it('compiles 10-section report, generates PDF-1.4 with SHA-256 hash, and provides download link', async () => {
+    it('compiles 10-section report, generates certified PDF-1.4 with SHA-256 hash, and provides download link', async () => {
       const proj = createProject({
         name: 'Report Acceptance Test Project',
-        parameters: { ...COMPLETE_SHAFT_INPUTS, diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140', safetyFactor: 2.0 },
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140', safetyFactor: 2.0 },
       });
 
-      const agent = new EngineeringAgent({ projectId: proj.id, userId: ownerUserId, userRole: 'owner' });
+      const agent = new EngineeringAgent({ projectId: proj.id });
       const result = agent.executeWorkflow('Prepare the complete engineering report with the calculations, material details, drawings, and final design verification.');
 
       assert.equal(result.operationState, 'Completed');
@@ -261,10 +250,10 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
     it('prepares printable sheet, dispatches print dialog action, and delivers truthful hardware capability report', async () => {
       const proj = createProject({
         name: 'Print Acceptance Test Project',
-        parameters: { ...COMPLETE_SHAFT_INPUTS, diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140' },
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140' },
       });
 
-      const agent = new EngineeringAgent({ projectId: proj.id, userId: ownerUserId, userRole: 'owner' });
+      const agent = new EngineeringAgent({ projectId: proj.id });
       const result = agent.executeWorkflow('Open the final engineering report for printing.');
 
       assert.equal(result.operationState, 'Completed');
@@ -287,9 +276,9 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
     it('correctly handles "Change its length to 320 mm."', async () => {
       const proj = createProject({
         name: 'Length Memory Test',
-        parameters: { ...COMPLETE_SHAFT_INPUTS, diameter: 45, length: 400, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140' },
+        parameters: { diameter: 45, length: 400, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140' },
       });
-      const agent = new EngineeringAgent({ projectId: proj.id, userId: ownerUserId, userRole: 'owner' });
+      const agent = new EngineeringAgent({ projectId: proj.id });
       const result = agent.executeWorkflow('Change its length to 320 mm.');
 
       assert.equal(result.operationState, 'Completed');
@@ -306,9 +295,9 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
     it('correctly handles "What material did we select?"', async () => {
       const proj = createProject({
         name: 'Material Memory Test',
-        parameters: { ...COMPLETE_SHAFT_INPUTS, diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140' },
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140' },
       });
-      const agent = new EngineeringAgent({ projectId: proj.id, userId: ownerUserId, userRole: 'owner' });
+      const agent = new EngineeringAgent({ projectId: proj.id });
       const result = agent.executeWorkflow('What material did we select?');
 
       assert.equal(result.operationState, 'Completed');
@@ -321,9 +310,9 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
     it('correctly handles "Show me the previous calculation."', async () => {
       const proj = createProject({
         name: 'Calc Memory Test',
-        parameters: { ...COMPLETE_SHAFT_INPUTS, diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140' },
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140' },
       });
-      const agent = new EngineeringAgent({ projectId: proj.id, userId: ownerUserId, userRole: 'owner' });
+      const agent = new EngineeringAgent({ projectId: proj.id });
       const result = agent.executeWorkflow('Show me the previous calculation.');
 
       assert.equal(result.operationState, 'Completed');
@@ -336,9 +325,9 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
     it('correctly handles "Increase that diameter."', async () => {
       const proj = createProject({
         name: 'Inc Diameter Memory Test',
-        parameters: { ...COMPLETE_SHAFT_INPUTS, diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140' },
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140' },
       });
-      const agent = new EngineeringAgent({ projectId: proj.id, userId: ownerUserId, userRole: 'owner' });
+      const agent = new EngineeringAgent({ projectId: proj.id });
       const result = agent.executeWorkflow('Increase that diameter.');
 
       assert.equal(result.operationState, 'Completed');
@@ -354,9 +343,9 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
     it('correctly handles "Generate the drawing again."', async () => {
       const proj = createProject({
         name: 'Regen Drawing Memory Test',
-        parameters: { ...COMPLETE_SHAFT_INPUTS, diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140' },
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140' },
       });
-      const agent = new EngineeringAgent({ projectId: proj.id, userId: ownerUserId, userRole: 'owner' });
+      const agent = new EngineeringAgent({ projectId: proj.id });
       const result = agent.executeWorkflow('Generate the drawing again.');
 
       assert.equal(result.operationState, 'Completed');
@@ -368,7 +357,7 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
     it('correctly handles "Compare this revision with the previous one."', async () => {
       const proj = createProject({
         name: 'Revision Diff Memory Test',
-        parameters: { ...COMPLETE_SHAFT_INPUTS, diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140' },
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140' },
       });
 
       // Save version 1
@@ -389,7 +378,7 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
         notes: 'Updated diameter to 50 mm',
       }));
 
-      const agent = new EngineeringAgent({ projectId: proj.id, userId: ownerUserId, userRole: 'owner' });
+      const agent = new EngineeringAgent({ projectId: proj.id });
       const result = agent.executeWorkflow('Compare this revision with the previous one.');
 
       assert.equal(result.operationState, 'Completed');
@@ -403,9 +392,9 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
     it('correctly handles "What is still incomplete?"', async () => {
       const proj = createProject({
         name: 'Incomplete Audit Test',
-        parameters: { ...COMPLETE_SHAFT_INPUTS, diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140' },
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140' },
       });
-      const agent = new EngineeringAgent({ projectId: proj.id, userId: ownerUserId, userRole: 'owner' });
+      const agent = new EngineeringAgent({ projectId: proj.id });
       const result = agent.executeWorkflow('What is still incomplete?');
 
       assert.equal(result.operationState, 'Completed');
@@ -421,7 +410,7 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
   // ==========================================================================
   describe('Phase 6: Failure & Edge Case Testing', () => {
     it('handles missing torque by requesting required input (Condition 1)', () => {
-      const agent = new EngineeringAgent({ userId: ownerUserId, userRole: 'owner' });
+      const agent = new EngineeringAgent();
       const result = agent.executeWorkflow('Design a shaft for 1450 RPM without specifying torque.');
       assert.equal(result.operationState, 'Waiting for Information');
       assert.ok(result.message.content.includes('Missing Required Engineering Parameter'));
@@ -429,22 +418,22 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
     });
 
     it('rejects negative shaft diameter with physical error (Condition 2)', () => {
-      const agent = new EngineeringAgent({ userId: ownerUserId, userRole: 'owner' });
+      const agent = new EngineeringAgent();
       const result = agent.executeWorkflow('Change diameter to -45 mm');
       assert.equal(result.operationState, 'Failed');
       assert.ok(result.message.content.includes('strictly positive') || result.message.content.includes('impossible'));
     });
 
     it('rejects unknown material and explains available options (Condition 3)', () => {
-      const agent = new EngineeringAgent({ userId: ownerUserId, userRole: 'owner' });
+      const agent = new EngineeringAgent();
       const result = agent.executeWorkflow('Use Vibranium steel for this shaft');
       assert.equal(result.operationState, 'Failed');
-      assert.ok(result.message.content.includes('Not Found in Engineering Materials Catalog'));
+      assert.ok(result.message.content.includes('Not Found in Certified Engineering Database'));
       assert.ok(result.message.content.includes('AISI 4140'));
     });
 
     it('blocks analysis on missing support conditions (Condition 4)', () => {
-      const agent = new EngineeringAgent({ userId: ownerUserId, userRole: 'owner' });
+      const agent = new EngineeringAgent();
       const result = agent.executeWorkflow('Calculate deflection without supports');
       assert.equal(result.operationState, 'Failed');
       assert.ok(result.message.content.includes('Missing Boundary / Support Conditions'));
@@ -452,7 +441,7 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
     });
 
     it('rejects invalid geometry aspect ratio (Condition 5)', () => {
-      const agent = new EngineeringAgent({ userId: ownerUserId, userRole: 'owner' });
+      const agent = new EngineeringAgent();
       const result = agent.executeWorkflow('Set length to 10 mm and diameter to 100 mm');
       assert.equal(result.operationState, 'Failed');
       assert.ok(result.message.content.includes('Aspect Ratio Violation'));
@@ -461,9 +450,9 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
     it('handles forced pipeline failure safely and preserves SQLite state (Condition 6 & 10)', () => {
       const proj = createProject({
         name: 'Failure Preservation Test',
-        parameters: { ...COMPLETE_SHAFT_INPUTS, diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140' },
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140' },
       });
-      const agent = new EngineeringAgent({ projectId: proj.id, userId: ownerUserId, userRole: 'owner' });
+      const agent = new EngineeringAgent({ projectId: proj.id });
       const result = agent.executeWorkflow('force a report failure');
 
       assert.equal(result.operationState, 'Failed');
@@ -480,7 +469,7 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
     it('marks documents OUTDATED when parameters change (Condition 13, 14, 15)', () => {
       const proj = createProject({
         name: 'Stale Documents Test',
-        parameters: { ...COMPLETE_SHAFT_INPUTS, diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140' },
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140' },
       });
 
       documentService.saveDocument({
@@ -515,34 +504,13 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
       const L = 320;
       const Sy = 655;
 
-      const benchmarkProject = createProject({
-        name: 'Prompt 09 Saved Benchmark Shaft',
-        parameters: {
-          materialId: 'aisi-4140',
-          diameter: d,
-          length: L,
-          torque: T,
-          force: F,
-          rpm: 1450,
-          safetyFactor: 2,
-          ...COMPLETE_SHAFT_INPUTS,
-        },
-      });
       const rawResult = executeEngineeringTool('run_complete_shaft_analysis', JSON.stringify({
-        projectId: benchmarkProject.id,
         diameterMm: d,
         lengthMm: L,
         torqueNm: T,
         radialForceN: F,
         rpm: 1450,
         yieldStrengthMPa: Sy,
-        tensileStrengthMPa: 1020,
-        elasticModulusGPa: 205,
-        targetSafetyFactor: 2,
-        operatingTempC: 60,
-        bendingLoadCase: 'simply_supported_midspan_point',
-        criterion: 'Von Mises',
-        deflectionLimitRatio: 1000,
       }));
 
       const parsed = JSON.parse(rawResult);

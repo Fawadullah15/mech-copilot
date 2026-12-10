@@ -125,14 +125,13 @@ export interface Material {
 export interface DesignParameters {
   materialId: string;
   diameter: number;           // mm
-  length: number;             // mm, also used as bearing support span in the current simplified shaft model
+  length: number;             // mm
   torque: number;             // Nm
   force: number;              // N
   rpm: number;
   safetyFactor: number;
   temperature: number;        // °C
   criterion?: 'Von Mises' | 'Tresca';
-  bendingLoadCase?: 'simply_supported_midspan_point';
   deflectionLimitRatio?: number; // e.g. 1000 for L/1000
 }
 
@@ -143,7 +142,7 @@ export interface AnalysisResult {
   factorOfSafety: number;
   maxDeflection: number;      // mm
   torqueCapacity: number;     // Nm
-  fatigueLife?: number;       // cycles, omitted when fatigue analysis has not been performed
+  fatigueLife: number;        // cycles
   shearStress: number;        // MPa
   bendingStress: number;      // MPa
   equivalentStress?: number;  // MPa (under selected criterion)
@@ -356,10 +355,6 @@ export interface ParsedProblemRequirements {
   length?: number;
   material?: string;
   force?: number;
-  temperature?: number;
-  bendingLoadCase?: 'simply_supported_midspan_point';
-  criterion?: 'Von Mises' | 'Tresca';
-  deflectionLimitRatio?: number;
   ready: boolean;
 }
 
@@ -414,6 +409,8 @@ export interface AnalysisRunDTO {
   resultsSnapshot: Record<string, any>;
   status: 'running' | 'pass' | 'warning' | 'fail' | 'error';
   isOutdated: boolean;
+  isStale?: boolean;
+  staleReasons?: string[];
   overallSummary: string | null;
   startedAt: string;
   completedAt: string | null;

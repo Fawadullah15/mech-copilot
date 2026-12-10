@@ -32,14 +32,7 @@ describe('Prompt 14: Complete Agentic Engineering Operating System', () => {
     const venvPy = path.resolve(process.cwd(), 'server/workers/.venv/Scripts/python.exe');
     const pyBin = fs.existsSync(venvPy) ? venvPy : 'python';
     const scriptPath = path.resolve(process.cwd(), 'server/__tests__/fixtures/generateOcpFixtures.py');
-    try {
-      execFileSync(pyBin, [scriptPath, fixtureDir], { windowsHide: true, stdio: 'pipe' });
-    } catch {
-      // OpenCASCADE's Python bindings are an optional native dependency. Keep
-      // non-CAD acceptance coverage running when the bindings are unavailable.
-      fs.rmSync(fixtureDir, { recursive: true, force: true });
-      fixtureDir = '';
-    }
+    execFileSync(pyBin, [scriptPath, fixtureDir], { windowsHide: true, stdio: 'pipe' });
 
     await new Promise<void>((resolve) => {
       server = app.listen(PORT, () => resolve());
@@ -78,10 +71,7 @@ describe('Prompt 14: Complete Agentic Engineering Operating System', () => {
     otherWsToken = loginWithPassword('partner-p14@mech-copilot.local', 'PartnerPassword!123').token;
   });
 
-  it('executes complete end-to-end engineering & manufacturing lifecycle through Quantum MechAI Copilot (Workflows A-G)', async (t) => {
-    if (!fixtureDir || !fs.existsSync(path.join(fixtureDir, 'stepped_shaft.step'))) {
-      t.skip('OpenCASCADE Python bindings are not installed; STEP fixture dependent workflow is not run.');
-    }
+  it('executes complete end-to-end engineering & manufacturing lifecycle through Quantum MechAI Copilot (Workflows A-G)', async () => {
     // 1. Workflow A: Natural-language project creation identifies missing requirements
     const wfARes = await fetch(`${BASE_URL}/api/chat`, {
       method: 'POST',

@@ -6,6 +6,7 @@ import { qualityAndNcrService } from '../services/production/qualityAndNcrServic
 import { actualPerformanceCostService } from '../services/production/actualPerformanceCostService.js';
 import { maintenanceAndToolingService } from '../services/production/maintenanceAndToolingService.js';
 import { productionDocumentService } from '../services/production/productionDocumentService.js';
+import { manufacturingHandoffPacketService } from '../services/production/manufacturingHandoffPacketService.js';
 
 export const productionRouter = Router();
 
@@ -160,4 +161,57 @@ productionRouter.post('/documents', requireEngineerPlus, wrap((req, res) => {
 productionRouter.post('/documents/:documentId/approve', requireEngineerPlus, wrap((req, res) => {
   const status = (req.body?.status === 'FINAL' ? 'FINAL' : 'APPROVED') as 'APPROVED' | 'FINAL';
   res.json(productionDocumentService.approveDocument(String(req.params.documentId), status, getActor(req)));
+}));
+
+// ── Manufacturing Handoff Packets (Prompt 23) ────────────────────────────────
+productionRouter.get('/handoff-packets', wrap((req, res) => {
+  const projectId = typeof req.query.projectId === 'string' ? req.query.projectId : '';
+  if (!projectId) {
+    res.status(400).json({ error: 'projectId query parameter is required' });
+    return;
+  }
+  const packets = manufacturingHandoffPacketService.listPacketsForProject(projectId, getActor(req));
+  res.json({ success: true, packets });
+}));
+
+productionRouter.get('/handoff-packets/:packetId', wrap((req, res) => {
+  const packet = manufacturingHandoffPacketService.getPacketById(String(req.params.packetId), getActor(req));
+  if (!packet) {
+    res.status(404).json({ error: 'Manufacturing handoff packet not found' });
+    return;
+  }
+  res.json({ success: true, packet });
+}));
+
+productionRouter.post('/handoff-packets', requireEngineerPlus, wrap((req, res) => {
+  const { projectId } = req.body || {};
+  if (!projectId) {
+    res.status(400).json({ error: 'projectId is required' });
+    return;
+  }
+  const packet = manufacturingHandoffPacketService.createHandoffPacket(req.body, getActor(req));
+  res.status(201).json({ success: true, packet });
+}));
+
+productionRouter.post('/handoff-packets/:packetId/approve', requireEngineerPlus, wrap((req, res) => {
+  const packet = manufacturingHandoffPacketService.approvePacket(
+    String(req.params.packetId),
+    getActor(req),
+    req.body?.notes
+  );
+  res.json({ success: true, packet });
+}));
+
+productionRouter.post('/handoff-packets/:packetId/report', wrap((req, res) => {
+  const packet = manufacturingHandoffPacketService.generatePacketReport(String(req.params.packetId), getActor(req));
+  res.json({ success: true, packet });
+}));
+
+productionRouter.post('/handoff-packets/project/:projectId/invalidate', requireEngineerPlus, wrap((req, res) => {
+  const updatedCount = manufacturingHandoffPacketService.invalidatePacketsForProjectChange(
+    String(req.params.projectId),
+    req.body?.reason || 'Engineering requirement or CAD revision changed.',
+    getActor(req)
+  );
+  res.json({ success: true, updatedCount });
 }));

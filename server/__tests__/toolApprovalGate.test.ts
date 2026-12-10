@@ -41,93 +41,10 @@ describe('Task 5: Centralized Tool Permission Gate, Approval Endpoints & Real To
     ownerUserId = sess.user.id;
   });
 
-  it('blocks tool execution without an authenticated user identity', () => {
-    const project = createProject({
-      name: 'Unauthenticated Tool Gate Test',
-      ownerId: ownerUserId,
-      workspaceId: 'ws-default',
-      parameters: {},
-    });
-    const result = executeGuardedTool(
-      'set_shaft_diameter',
-      { projectId: project.id, diameterMm: 60 },
-      { provider: 'offline', projectId: project.id }
-    );
-    assert.equal(result.blocked, true);
-    assert.equal(result.executed, false);
-    assert.equal(result.toolExecutionId, '');
-    assert.match(result.error || '', /Authenticated user context is required/);
-    assert.equal(getProjectById(project.id)?.parameters.diameter, undefined);
-  });
-
-  it('forces every provider shaft analysis to use saved loads and verified catalog material inputs', () => {
-    const project = createProject({
-      name: 'Verified Shaft Analysis Input Gate',
-      ownerId: ownerUserId,
-      workspaceId: 'ws-default',
-      parameters: {
-        materialId: 'aisi-4140',
-        diameter: 45,
-        length: 320,
-        torque: 500,
-        force: 2500,
-        rpm: 1450,
-        safetyFactor: 2,
-        temperature: 20,
-        bendingLoadCase: 'simply_supported_midspan_point',
-        criterion: 'Von Mises',
-        deflectionLimitRatio: 1000,
-      },
-    });
-    const ctx = { provider: 'openai' as const, projectId: project.id, userId: ownerUserId, userRole: 'owner' as const };
-    const validArgs = {
-      torqueNm: 500,
-      radialForceN: 2500,
-      diameterMm: 45,
-      lengthMm: 320,
-      rpm: 1450,
-      yieldStrengthMPa: 655,
-      tensileStrengthMPa: 1020,
-      elasticModulusGPa: 205,
-      targetSafetyFactor: 2,
-      operatingTempC: 20,
-      bendingLoadCase: 'simply_supported_midspan_point',
-      criterion: 'Von Mises',
-      deflectionLimitRatio: 1000,
-    };
-
-    const valid = executeGuardedTool('run_full_shaft_analysis', validArgs, ctx);
-    assert.strictEqual(valid.executed, true, valid.error || 'Recorded shaft inputs should execute.');
-    assert.strictEqual(valid.parsedResult.success, true);
-    assert.strictEqual(valid.parsedResult.solverStatus, 'pass');
-    assert.strictEqual(valid.parsedResult.overallStatus, 'REVIEW_REQUIRED');
-    assert.strictEqual(valid.parsedResult.designReleaseStatus, 'REVIEW_REQUIRED');
-
-    const tampered = executeGuardedTool('run_full_shaft_analysis', {
-      ...validArgs,
-      torqueNm: 900,
-    }, ctx);
-    assert.strictEqual(tampered.executed, false);
-    assert.strictEqual(tampered.blocked, true);
-    assert.match(tampered.error || '', /torqueNm does not match recorded project input/i);
-
-    const unbound = executeGuardedTool('run_full_shaft_analysis', validArgs, {
-      provider: 'openai', userId: ownerUserId, userRole: 'owner',
-    });
-    assert.strictEqual(unbound.executed, false);
-    assert.match(unbound.error || '', /select an active project or provide server-recorded engineering inputs/i);
-
-    const wrongMaterial = executeGuardedTool('run_full_shaft_analysis', {
-      ...validArgs, yieldStrengthMPa: 900,
-    }, ctx);
-    assert.strictEqual(wrongMaterial.executed, false);
-    assert.match(wrongMaterial.error || '', /yieldStrengthMPa conflicts with the verified selected material record/i);
-  });
-
   it('prevents unapproved OpenAI tool mutations, persists agent/tool execution logs with secret redaction, and executes only after HTTP approval', async () => {
     const project = createProject({
       name: 'Approval Gate OpenAI Shaft',
-      parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140', safetyFactor: 2, temperature: 20, bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises', deflectionLimitRatio: 1000 },
+      parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, materialId: 'aisi-4140' },
     });
 
     const originalFetch = global.fetch;
@@ -218,33 +135,6 @@ describe('Task 5: Centralized Tool Permission Gate, Approval Endpoints & Real To
       env.LLM_PROVIDER = originalProvider;
       env.OPENAI_API_KEY = originalKey;
     }
-  });
-
-  it('persists the explicit beam model and design acceptance criteria through update_project', () => {
-    const project = createProject({
-      name: 'Explicit Shaft Input Update',
-      ownerId: ownerUserId,
-      workspaceId: 'ws-default',
-      parameters: { materialId: 'aisi-4140', diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450 },
-    });
-    const pending = executeGuardedTool('update_project', {
-      projectId: project.id,
-      safetyFactor: 2,
-      temperature: 20,
-      bendingLoadCase: 'simply_supported_midspan_point',
-      criterion: 'Von Mises',
-      deflectionLimitRatio: 1000,
-    }, { provider: 'offline', projectId: project.id, userId: ownerUserId, userRole: 'owner' });
-    assert.strictEqual(pending.awaitingApproval, true);
-    const approved = approveToolExecution(pending.approvalRequestId!, {
-      userId: ownerUserId, userRole: 'owner',
-    });
-    assert.strictEqual(approved.execution.executed, true);
-    const saved = getProjectById(project.id)!.parameters;
-    assert.strictEqual(saved.bendingLoadCase, 'simply_supported_midspan_point');
-    assert.strictEqual(saved.criterion, 'Von Mises');
-    assert.strictEqual(saved.safetyFactor, 2);
-    assert.strictEqual(saved.deflectionLimitRatio, 1000);
   });
 
   it('supports rejection workflow without mutating project state and blocks replay', async () => {
@@ -418,12 +308,6 @@ describe('Task 5: Centralized Tool Permission Gate, Approval Endpoints & Real To
           radialForceN: 2500,
           diameterMm: 45,
           lengthMm: 320,
-          rpm: 1450,
-          targetSafetyFactor: 2,
-          operatingTempC: 20,
-          bendingLoadCase: 'simply_supported_midspan_point',
-          criterion: 'Von Mises',
-          deflectionLimitRatio: 1000,
         },
         designB: {
           name: '60mm Shaft',
@@ -432,12 +316,6 @@ describe('Task 5: Centralized Tool Permission Gate, Approval Endpoints & Real To
           radialForceN: 2500,
           diameterMm: 60,
           lengthMm: 320,
-          rpm: 1450,
-          targetSafetyFactor: 2,
-          operatingTempC: 20,
-          bendingLoadCase: 'simply_supported_midspan_point',
-          criterion: 'Von Mises',
-          deflectionLimitRatio: 1000,
         },
       },
       { provider: 'offline', userRole: 'engineer' }

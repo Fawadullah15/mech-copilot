@@ -55,7 +55,6 @@ export interface TorsionResultData {
 }
 
 export interface BendingCalculationInputs {
-  loadCase?: ShaftBendingLoadCase;
   bendingMoment?: ValueWithUnit<TorqueUnit> | number; // N·m
   force?: ValueWithUnit<ForceUnit> | number; // N (if computing from central point load)
   length?: ValueWithUnit<LengthUnit> | number; // mm (if computing from central point load)
@@ -78,8 +77,8 @@ export interface CombinedStressInputs {
   bendingStressMPa: number;
   shearStressMPa: number;
   yieldStrengthMPa: number;
-  criterion: YieldCriterion;
-  targetSafetyFactor: number;
+  criterion?: YieldCriterion;
+  targetSafetyFactor?: number;
 }
 
 export interface CombinedStressResultData {
@@ -128,8 +127,8 @@ export interface DeflectionInputs {
   length: ValueWithUnit<LengthUnit> | number; // mm
   diameter: ValueWithUnit<LengthUnit> | number; // mm
   elasticModulus: ValueWithUnit<StressUnit> | number; // GPa
-  loadModel?: ShaftBendingLoadCase;
-  deflectionLimitRatio?: number; // Optional acceptance limit; no implicit ratio is applied
+  loadModel?: string;
+  deflectionLimitRatio?: number; // Configurable ratio, default 1000 for L/1000
 }
 
 export interface DeflectionResultData {
@@ -145,7 +144,6 @@ export interface DeflectionResultData {
 export interface CompositeShaftAnalysisInputs {
   torqueNm: number;
   radialForceN: number;
-  bendingLoadCase: ShaftBendingLoadCase;
   diameterMm: number;
   lengthMm: number;
   rpm: number;
@@ -154,8 +152,8 @@ export interface CompositeShaftAnalysisInputs {
   elasticModulusGPa: number;
   targetSafetyFactor: number;
   operatingTempC: number;
-  criterion: YieldCriterion;
-  deflectionLimitRatio: number;
+  criterion?: YieldCriterion;
+  deflectionLimitRatio?: number;
 }
 
 export interface CompositeShaftAnalysisResult {
@@ -175,17 +173,14 @@ export interface CompositeShaftAnalysisResult {
   bisectionIterations?: number;
 }
 
-export type ShaftBendingLoadCase = 'simply_supported_midspan_point';
-
 export interface SolveMinimumDiameterInputs {
   torqueNm: number;
   radialForceN?: number;
   lengthMm?: number;
   bendingMomentNm?: number;
-  bendingLoadCase?: ShaftBendingLoadCase;
   yieldStrengthMPa: number;
-  targetSafetyFactor: number;
-  criterion: YieldCriterion;
+  targetSafetyFactor?: number;
+  criterion?: YieldCriterion;
   elasticModulusGPa?: number;
   deflectionLimitRatio?: number;
 }
@@ -203,5 +198,4 @@ export interface CombinedDiameterSolution {
   peakBendingMomentNm: number;
   formula: string;
   assumptions: string[];
-  notEvaluatedChecks: string[];
 }

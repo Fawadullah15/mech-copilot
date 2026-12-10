@@ -21,6 +21,10 @@ import { migration020_industrial_production_operations } from './migration020.js
 import { migration021_supply_chain_and_fulfillment } from './migration021.js';
 import { migration022_industrial_pilot_onboarding_and_intake } from './migration022.js';
 import { migration023_cad_assembly_kinematics } from './migration023.js';
+import { migration024_manufacturing_handoff_packets } from './migration024.js';
+import { migration025_parametric_cad_models } from './migration025.js';
+import { migration026_mvp_agent_drafts } from './migration026.js';
+import { migration027_phase6_material_provenance_audit } from './migration027.js';
 
 export interface Migration {
   version: number;
@@ -861,6 +865,10 @@ export const migrations: Migration[] = [
   { version: 21, name: '021_supply_chain_and_fulfillment', up: migration021_supply_chain_and_fulfillment },
   { version: 22, name: '022_industrial_pilot_onboarding_and_intake', up: migration022_industrial_pilot_onboarding_and_intake },
   { version: 23, name: '023_cad_assembly_kinematics', up: migration023_cad_assembly_kinematics },
+  { version: 24, name: '024_manufacturing_handoff_packets', up: migration024_manufacturing_handoff_packets },
+  { version: 25, name: '025_parametric_cad_models', up: migration025_parametric_cad_models },
+  { version: 26, name: '026_mvp_agent_drafts', up: migration026_mvp_agent_drafts },
+  { version: 27, name: '027_phase6_material_provenance_audit', up: migration027_phase6_material_provenance_audit },
 ];
 
 export function ensureMigrationTable(database: DatabaseSync): void {

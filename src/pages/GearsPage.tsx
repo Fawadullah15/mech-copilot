@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Cog,
   CheckCircle2,
@@ -25,11 +25,19 @@ import {
   calculateGearKinematics,
   calculateMeshForces,
   integrateGearWithShaft,
+  rateCylindricalGearPair,
+  GEAR_CERTIFIED_MATERIALS,
   type GearType,
   type HelixHand,
   type RotationDirection,
-  type CylindricalGearInput
+  type CylindricalGearInput,
+  type GearRatingResult,
 } from '../engineering/gears';
+import {
+  fetchProjectAnalysesApi,
+  runProjectAnalysisApi,
+} from '../services/projectApi';
+import type { AnalysisRunDTO } from '../types';
 
 export default function GearsPage() {
   const { designParams, selectedMaterial, activeProject, setActivePage } = useApp();
@@ -65,6 +73,39 @@ export default function GearsPage() {
   const [gearStationMm, setGearStationMm] = useState<number>(150);
   const [dynamicCapacityA, setDynamicCapacityA] = useState<number>(28000); // N (6207)
   const [dynamicCapacityB, setDynamicCapacityB] = useState<number>(28000);
+
+  // ─── ISO 6336 Strength Rating State ────────────────────────────────────────
+  const [pinionMaterialId, setPinionMaterialId] = useState<string>('gear-42crmo4-qt');
+  const [wheelMaterialId, setWheelMaterialId] = useState<string>('gear-42crmo4-qt');
+  const [applicationFactorKA, setApplicationFactorKA] = useState<number>(1.25);
+  const [isoAccuracyGrade, setIsoAccuracyGrade] = useState<number>(7);
+  const [faceLoadFactorKHbeta, setFaceLoadFactorKHbeta] = useState<number>(1.15);
+  const [requiredLifeHours, setRequiredLifeHours] = useState<number>(15000);
+  const [minBendingSafetyFactorSFmin, setMinBendingSafetyFactorSFmin] = useState<number>(1.4);
+  const [minPittingSafetyFactorSHmin, setMinPittingSafetyFactorSHmin] = useState<number>(1.1);
+  const [savedGearRuns, setSavedGearRuns] = useState<AnalysisRunDTO[]>([]);
+  const [isSavingRating, setIsSavingRating] = useState<boolean>(false);
+  const [ratingApiError, setRatingApiError] = useState<string | null>(null);
+  const [lastPersistedRunId, setLastPersistedRunId] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    if (!activeProject?.id) {
+      setSavedGearRuns([]);
+      return;
+    }
+    fetchProjectAnalysesApi(activeProject.id)
+      .then((runs) => {
+        if (!active) return;
+        setSavedGearRuns(runs.filter((r) => r.analysisType === 'gear_rating'));
+      })
+      .catch(() => {
+        // Non-blocking in offline/unauthenticated preview
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeProject?.id]);
 
   // ─── Preset Handlers ───────────────────────────────────────────────────────
   const applyPreset = (preset: 'standard_spur' | 'helical_drive' | 'speed_reducer') => {
@@ -257,6 +298,103 @@ export default function GearsPage() {
     dynamicCapacityB,
     pinionSpeedRpm
   ]);
+
+  const gearRatingInput = useMemo(() => {
+    const pInput: CylindricalGearInput = {
+      id: 'pinion',
+      type: gearType,
+      teeth: pinionTeeth,
+      normalModule,
+      normalPressureAngleDeg: pressureAngleDeg,
+      helixAngleDeg: gearType === 'helical' ? helixAngleDeg : 0,
+      helixHand: gearType === 'helical' ? pinionHelixHand : 'none',
+      faceWidth: pinionFaceWidth,
+      profileShiftCoefficient: pinionProfileShift,
+    };
+    const wInput: CylindricalGearInput = {
+      id: 'wheel',
+      type: gearType,
+      teeth: wheelTeeth,
+      normalModule,
+      normalPressureAngleDeg: pressureAngleDeg,
+      helixAngleDeg: gearType === 'helical' ? helixAngleDeg : 0,
+      helixHand: gearType === 'helical' ? (pinionHelixHand === 'left' ? 'right' : 'left') : 'none',
+      faceWidth: wheelFaceWidth,
+      profileShiftCoefficient: wheelProfileShift,
+    };
+    return {
+      pinion: pInput,
+      wheel: wInput,
+      pinionSpeedRpm,
+      transmittedPowerKw,
+      efficiency,
+      pinionRotationDirection: pinionRotation,
+      meshOrientationAngleDeg: meshOrientationDeg,
+      pinionMaterial: { materialId: pinionMaterialId },
+      wheelMaterial: { materialId: wheelMaterialId },
+      loadFactors: {
+        applicationFactorKA,
+        isoAccuracyGrade,
+        faceLoadFactorKHbeta,
+      },
+      serviceConditions: {
+        requiredLifeHours,
+        minBendingSafetyFactorSFmin,
+        minPittingSafetyFactorSHmin,
+        loadSpectrumMode: 'constant' as const,
+      },
+    };
+  }, [
+    gearType,
+    pinionTeeth,
+    wheelTeeth,
+    normalModule,
+    pressureAngleDeg,
+    helixAngleDeg,
+    pinionHelixHand,
+    pinionFaceWidth,
+    wheelFaceWidth,
+    pinionProfileShift,
+    wheelProfileShift,
+    pinionSpeedRpm,
+    transmittedPowerKw,
+    efficiency,
+    pinionRotation,
+    meshOrientationDeg,
+    pinionMaterialId,
+    wheelMaterialId,
+    applicationFactorKA,
+    isoAccuracyGrade,
+    faceLoadFactorKHbeta,
+    requiredLifeHours,
+    minBendingSafetyFactorSFmin,
+    minPittingSafetyFactorSHmin,
+  ]);
+
+  const gearRating: GearRatingResult = useMemo(() => {
+    return rateCylindricalGearPair(gearRatingInput);
+  }, [gearRatingInput]);
+
+  const handlePersistGearRating = async () => {
+    if (!activeProject?.id) {
+      setRatingApiError('Select or create an active project first to persist ISO 6336 rating runs.');
+      return;
+    }
+    setIsSavingRating(true);
+    setRatingApiError(null);
+    try {
+      const saved = await runProjectAnalysisApi(activeProject.id, {
+        analysisType: 'gear_rating',
+        parameters: gearRatingInput,
+      });
+      setLastPersistedRunId(saved.id);
+      setSavedGearRuns((prev) => [saved, ...prev.filter((r) => r.id !== saved.id)]);
+    } catch (err: any) {
+      setRatingApiError(err?.message || 'Failed to execute and persist ISO 6336 gear rating.');
+    } finally {
+      setIsSavingRating(false);
+    }
+  };
 
   // ─── Markdown Report Generator ─────────────────────────────────────────────
   const generateMarkdownReport = () => {
@@ -707,6 +845,132 @@ ${
                   </div>
                 </div>
               </div>
+
+              {/* ISO 6336 Material & Load Factors Card */}
+              <div className="bg-[#191C1F] border border-[#34393F] rounded-[4px] p-4 space-y-4">
+                <div className="flex items-center justify-between border-b border-[#34393F] pb-2">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck size={14} className="text-[#64D6C5]" />
+                    <h2 className="text-xs font-semibold uppercase tracking-wider text-white">
+                      ISO 6336 Materials & Load Factors
+                    </h2>
+                  </div>
+                  <span className="text-[10px] text-gray-400 font-mono">ISO 6336-1/5</span>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 text-xs">
+                  <div>
+                    <label className="text-gray-400 block mb-1">Pinion Material (ISO 6336-5)</label>
+                    <select
+                      value={pinionMaterialId}
+                      onChange={(e) => setPinionMaterialId(e.target.value)}
+                      className="w-full bg-[#111315] border border-[#34393F] rounded-[3px] px-2 py-1.5 text-white font-mono focus:border-[#64D6C5] outline-hidden"
+                    >
+                      {Object.values(GEAR_CERTIFIED_MATERIALS).map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name} (σFlim={m.sigmaFlimMPa}, σHlim={m.sigmaHlimMPa})
+                        </option>
+                      ))}
+                      <option value="aisi-4140">AISI 4140 Steel (Through-Hardened, 302 HB)</option>
+                      <option value="aisi-4340">AISI 4340 Steel (Through-Hardened, 321 HB)</option>
+                      <option value="aisi-1045">AISI 1045 Carbon Steel (179 HB)</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="text-gray-400 block mb-1">Wheel Material (ISO 6336-5)</label>
+                    <select
+                      value={wheelMaterialId}
+                      onChange={(e) => setWheelMaterialId(e.target.value)}
+                      className="w-full bg-[#111315] border border-[#34393F] rounded-[3px] px-2 py-1.5 text-white font-mono focus:border-[#64D6C5] outline-hidden"
+                    >
+                      {Object.values(GEAR_CERTIFIED_MATERIALS).map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name} (σFlim={m.sigmaFlimMPa}, σHlim={m.sigmaHlimMPa})
+                        </option>
+                      ))}
+                      <option value="aisi-4140">AISI 4140 Steel (Through-Hardened, 302 HB)</option>
+                      <option value="aisi-4340">AISI 4340 Steel (Through-Hardened, 321 HB)</option>
+                      <option value="aisi-1045">AISI 1045 Carbon Steel (179 HB)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 text-xs">
+                  <div>
+                    <label className="text-gray-400 block mb-1">App. Factor KA</label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="1.0"
+                      max="5.0"
+                      value={applicationFactorKA}
+                      onChange={(e) => setApplicationFactorKA(parseFloat(e.target.value) || 1.0)}
+                      className="w-full bg-[#111315] border border-[#34393F] rounded-[3px] px-2 py-1.5 text-white font-mono focus:border-[#64D6C5] outline-hidden"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-gray-400 block mb-1">ISO 1328 Grade</label>
+                    <input
+                      type="number"
+                      step="1"
+                      min="4"
+                      max="11"
+                      value={isoAccuracyGrade}
+                      onChange={(e) => setIsoAccuracyGrade(parseInt(e.target.value, 10) || 7)}
+                      className="w-full bg-[#111315] border border-[#34393F] rounded-[3px] px-2 py-1.5 text-white font-mono focus:border-[#64D6C5] outline-hidden"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-gray-400 block mb-1">Face Factor KHβ</label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="1.0"
+                      max="5.0"
+                      value={faceLoadFactorKHbeta}
+                      onChange={(e) => setFaceLoadFactorKHbeta(parseFloat(e.target.value) || 1.0)}
+                      className="w-full bg-[#111315] border border-[#34393F] rounded-[3px] px-2 py-1.5 text-white font-mono focus:border-[#64D6C5] outline-hidden"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 text-xs">
+                  <div>
+                    <label className="text-gray-400 block mb-1">Life (hours)</label>
+                    <input
+                      type="number"
+                      step="1000"
+                      min="100"
+                      value={requiredLifeHours}
+                      onChange={(e) => setRequiredLifeHours(parseFloat(e.target.value) || 10000)}
+                      className="w-full bg-[#111315] border border-[#34393F] rounded-[3px] px-2 py-1.5 text-white font-mono focus:border-[#64D6C5] outline-hidden"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-gray-400 block mb-1">Target SF,min</label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="1.0"
+                      value={minBendingSafetyFactorSFmin}
+                      onChange={(e) => setMinBendingSafetyFactorSFmin(parseFloat(e.target.value) || 1.4)}
+                      className="w-full bg-[#111315] border border-[#34393F] rounded-[3px] px-2 py-1.5 text-white font-mono focus:border-[#64D6C5] outline-hidden"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-gray-400 block mb-1">Target SH,min</label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="1.0"
+                      value={minPittingSafetyFactorSHmin}
+                      onChange={(e) => setMinPittingSafetyFactorSHmin(parseFloat(e.target.value) || 1.1)}
+                      className="w-full bg-[#111315] border border-[#34393F] rounded-[3px] px-2 py-1.5 text-white font-mono focus:border-[#64D6C5] outline-hidden"
+                    />
+                  </div>
+                </div>
+              </div>
             </div>
 
             {/* Right 7 Columns: Visualization, Output Gauges & Mesh Loads */}
@@ -927,6 +1191,119 @@ ${
                   )}
                 </div>
               )}
+
+              {/* ISO 6336 Tooth Bending & Surface Durability Rating */}
+              <div className="bg-[#191C1F] border border-[#34393F] rounded-[4px] p-4 space-y-3">
+                <div className="flex items-center justify-between border-b border-[#34393F] pb-2">
+                  <div>
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-white">
+                      ISO 6336 Tooth Strength & Pitting Rating
+                    </h3>
+                    <p className="text-[10px] text-gray-400">
+                      ISO 6336-1/2/3/5 • Constant-load rating • Scuffing/micropitting/ISO 6336-6 disclosed as NOT_CHECKED/UNSUPPORTED
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`text-[10px] px-2 py-0.5 rounded-[3px] font-mono font-semibold border ${
+                        gearRating.status === 'PASS'
+                          ? 'bg-emerald-950/50 border-emerald-700/50 text-emerald-400'
+                          : gearRating.status === 'WARNING'
+                          ? 'bg-amber-950/50 border-amber-700/50 text-amber-300'
+                          : 'bg-red-950/50 border-red-700/50 text-red-400'
+                      }`}
+                    >
+                      {gearRating.status}
+                    </span>
+                    <button
+                      onClick={handlePersistGearRating}
+                      disabled={isSavingRating || !activeProject?.id}
+                      className="text-[11px] px-2.5 py-1 rounded-[3px] bg-[#64D6C5] text-[#111315] font-semibold hover:bg-[#52c2b1] disabled:opacity-50 transition-colors"
+                    >
+                      {isSavingRating ? 'Saving...' : 'Run & Persist Rating'}
+                    </button>
+                  </div>
+                </div>
+
+                {ratingApiError && (
+                  <div className="p-2 rounded-[3px] bg-red-950/40 border border-red-800/50 text-[11px] text-red-300">
+                    {ratingApiError}
+                  </div>
+                )}
+
+                {lastPersistedRunId && (
+                  <div className="p-2 rounded-[3px] bg-emerald-950/30 border border-emerald-800/40 text-[11px] text-emerald-300 font-mono">
+                    Persisted immutable analysis snapshot: {lastPersistedRunId}
+                  </div>
+                )}
+
+                {gearRating.bending && gearRating.contact ? (
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs font-mono">
+                    <div className="bg-[#111315] p-2.5 rounded-[3px] border border-[#34393F]">
+                      <span className="text-gray-400 block text-[10px]">Pinion Bending SF1</span>
+                      <span className="text-sm font-bold text-white">
+                        {gearRating.bending.pinion.safetyFactorSF.toFixed(2)}x
+                      </span>
+                      <span className="text-[10px] text-gray-500 block">
+                        σF1={gearRating.bending.pinion.sigmaFMPa} / {gearRating.bending.pinion.sigmaFPMPa} MPa
+                      </span>
+                    </div>
+
+                    <div className="bg-[#111315] p-2.5 rounded-[3px] border border-[#34393F]">
+                      <span className="text-gray-400 block text-[10px]">Wheel Bending SF2</span>
+                      <span className="text-sm font-bold text-white">
+                        {gearRating.bending.wheel.safetyFactorSF.toFixed(2)}x
+                      </span>
+                      <span className="text-[10px] text-gray-500 block">
+                        σF2={gearRating.bending.wheel.sigmaFMPa} / {gearRating.bending.wheel.sigmaFPMPa} MPa
+                      </span>
+                    </div>
+
+                    <div className="bg-[#111315] p-2.5 rounded-[3px] border border-[#34393F]">
+                      <span className="text-gray-400 block text-[10px]">Pinion Pitting SH1</span>
+                      <span className="text-sm font-bold text-[#64D6C5]">
+                        {gearRating.contact.pinion.safetyFactorSH.toFixed(2)}x
+                      </span>
+                      <span className="text-[10px] text-gray-500 block">
+                        σH1={gearRating.contact.pinion.sigmaHMPa} / {gearRating.contact.pinion.sigmaHPMPa} MPa
+                      </span>
+                    </div>
+
+                    <div className="bg-[#111315] p-2.5 rounded-[3px] border border-[#34393F]">
+                      <span className="text-gray-400 block text-[10px]">Wheel Pitting SH2</span>
+                      <span className="text-sm font-bold text-[#64D6C5]">
+                        {gearRating.contact.wheel.safetyFactorSH.toFixed(2)}x
+                      </span>
+                      <span className="text-[10px] text-gray-500 block">
+                        σH2={gearRating.contact.wheel.sigmaHMPa} / {gearRating.contact.wheel.sigmaHPMPa} MPa
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-2.5 rounded-[3px] bg-amber-950/30 border border-amber-800/40 text-[11px] text-amber-200">
+                    {gearRating.summary}
+                  </div>
+                )}
+
+                {savedGearRuns.length > 0 && (
+                  <div className="pt-2 border-t border-[#34393F]">
+                    <p className="text-[10px] text-gray-400 uppercase tracking-wider mb-1.5">
+                      Saved Project Gear Rating Runs ({savedGearRuns.length})
+                    </p>
+                    <div className="space-y-1 max-h-28 overflow-y-auto">
+                      {savedGearRuns.slice(0, 5).map((run) => (
+                        <div
+                          key={run.id}
+                          className="flex items-center justify-between text-[11px] font-mono bg-[#111315] px-2.5 py-1 rounded-[3px] border border-[#34393F]"
+                        >
+                          <span className="text-gray-300 truncate max-w-[70%]">{run.id} — {run.overallSummary}</span>
+                          <span className="text-[#64D6C5] uppercase">{run.status}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}

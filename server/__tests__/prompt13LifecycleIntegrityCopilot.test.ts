@@ -77,7 +77,7 @@ describe('Prompt 13: Project Lifecycle, Database Integrity & Copilot Foundation'
       progress: 15,
       lastModified: nowIso,
       created: nowIso,
-      parameters: { materialId: 'aisi-4140', diameter: 48, length: 340, torque: 650, force: 3200, rpm: 1200, safetyFactor: 2.2, temperature: 60, bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises', deflectionLimitRatio: 1000 },
+      parameters: { materialId: 'aisi-4140', diameter: 48, length: 340, torque: 650, force: 3200, rpm: 1200, safetyFactor: 2.2 },
       tags: ['gearbox', 'industrial'],
     };
 

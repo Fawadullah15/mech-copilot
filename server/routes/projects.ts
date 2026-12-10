@@ -19,7 +19,7 @@ import {
   ProjectConflictError,
 } from '../services/projectService.js';
 import { componentService } from '../services/componentService.js';
-import { analysisService } from '../services/analysisService.js';
+import { analysisService, UnsupportedEngineeringError } from '../services/analysisService.js';
 import { projectHistoryService } from '../services/projectHistoryService.js';
 import { getConversationsByProjectId, createConversation, getMessagesByConversationId } from '../services/conversationService.js';
 import {
@@ -29,15 +29,17 @@ import {
   restoreDesignVersion,
   deleteDesignVersion,
 } from '../services/versionService.js';
-import { reportService } from '../services/reportService.ts';
+import { reportService, ReportNotFoundError, ReportInputError } from '../services/reportService.ts';
 import { pdfService } from '../services/pdfService.ts';
 import { documentService } from '../services/documentService.ts';
 import { fileStorageService } from '../services/fileStorageService.js';
 import { cadIngestionService } from '../services/cadIngestionService.js';
+import { cadGenerationService, CadGenerationError } from '../services/cadGenerationService.js';
 import { exportProjectDrawing } from '../services/drawingExportService.js';
 import { workflowOrchestrator } from '../services/workflowOrchestrator.ts';
 import { projectMemoryService } from '../services/projectMemoryService.js';
 import { authorizeProjectAccess, requireRole } from '../middleware/auth.js';
+import { EngineeringInputError } from '../../src/engineering/index.ts';
 
 export const router = Router();
 
@@ -88,7 +90,7 @@ const updateProjectSchema = z.object({
   status: z.string().max(50).optional(),
   progress: z.number().min(0).max(100).optional(),
   currentVersion: z.string().max(50).optional(),
-  parameters: designParametersSchema.optional(),
+  parameters: z.record(z.string(), z.any()).optional(),
   tags: z.array(z.string().max(50)).max(20).optional(),
   expectedVersion: z.number().int().positive().optional(),
 });
@@ -476,9 +478,12 @@ router.get('/:id/report', validateProjectIdParam, authorizeProjectAccess('read')
   if (!project) return res.status(404).json({ error: 'Project not found' });
 
   try {
-    const reportData = reportService.compileProjectReport(String(req.params.id));
+    const analysisRunId = typeof req.query.analysisRunId === 'string' ? req.query.analysisRunId : undefined;
+    const reportData = reportService.compileProjectReport(String(req.params.id), { analysisRunId });
     res.json(reportData);
   } catch (err: any) {
+    if (err instanceof ReportNotFoundError) return res.status(404).json({ error: err.message });
+    if (err instanceof ReportInputError) return res.status(400).json({ error: err.message, code: err.code });
     res.status(500).json({ error: err.message || 'Failed to compile report' });
   }
 });
@@ -492,38 +497,50 @@ router.get('/:id/reports', validateProjectIdParam, authorizeProjectAccess('read'
 // Generate, store via fileStorageService, and persist a formal report + PDF
 router.post('/:id/reports', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
   try {
+    const analysisRunId =
+      typeof req.body?.analysisRunId === 'string'
+        ? req.body.analysisRunId
+        : typeof req.query.analysisRunId === 'string'
+        ? req.query.analysisRunId
+        : undefined;
     const saved = reportService.generateAndSaveReportDocuments(String(req.params.id), {
+      analysisRunId,
       generatedBy: req.authUser!.id,
     });
     res.status(201).json({
       ...saved.report,
       downloadUrl: saved.pdfDownloadUrl,
+      jsonDownloadUrl: `${saved.pdfDownloadUrl}?format=json`,
       reportData: saved.reportData,
       pdfFileId: saved.pdfFileId,
       jsonFileId: saved.jsonFileId,
     });
   } catch (err: any) {
+    if (err instanceof ReportNotFoundError) return res.status(404).json({ error: err.message });
+    if (err instanceof ReportInputError) return res.status(400).json({ error: err.message, code: err.code });
     res.status(500).json({ error: err.message || 'Failed to generate and store report' });
   }
 });
 
-// Stream a stored report PDF with SHA-256 integrity verification
+// Stream a stored report PDF or JSON with SHA-256 integrity verification
 router.get('/:id/reports/:reportId/download', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
   const projectId = String(req.params.id);
+  const format = String(req.query.format || 'pdf').toLowerCase();
   const report = reportService.getReportById(String(req.params.reportId));
-  if (!report || report.projectId !== projectId || !report.fileId) {
-    return res.status(404).json({ error: 'Report or PDF artifact not found for this project' });
+  const targetFileId = format === 'json' ? report?.jsonFileId : report?.fileId;
+  if (!report || report.projectId !== projectId || !targetFileId) {
+    return res.status(404).json({ error: `Report or ${format.toUpperCase()} artifact not found for this project` });
   }
 
   try {
-    const { file, buffer } = fileStorageService.readVerifiedFile(report.fileId);
-    res.setHeader('Content-Type', 'application/pdf');
+    const { file, buffer } = fileStorageService.readVerifiedFile(targetFileId);
+    res.setHeader('Content-Type', format === 'json' ? 'application/json; charset=utf-8' : 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${file.originalFilename}"`);
     res.setHeader('Content-Length', buffer.length);
     res.setHeader('X-Content-Checksum', file.checksum);
     res.send(buffer);
   } catch (err: any) {
-    res.status(404).json({ error: err.message || 'Failed to read verified report PDF' });
+    res.status(404).json({ error: err.message || `Failed to read verified report ${format.toUpperCase()}` });
   }
 });
 
@@ -533,7 +550,8 @@ router.get('/:id/report/pdf', validateProjectIdParam, authorizeProjectAccess('re
   if (!project) return res.status(404).json({ error: 'Project not found' });
 
   try {
-    const reportData = reportService.compileProjectReport(String(req.params.id));
+    const analysisRunId = typeof req.query.analysisRunId === 'string' ? req.query.analysisRunId : undefined;
+    const reportData = reportService.compileProjectReport(String(req.params.id), { analysisRunId });
     const { buffer } = pdfService.generateReportPdfBuffer(reportData);
     const filename = `Engineering-Report-${project.id}-${reportData.revision}.pdf`;
 
@@ -542,6 +560,8 @@ router.get('/:id/report/pdf', validateProjectIdParam, authorizeProjectAccess('re
     res.setHeader('Content-Length', buffer.length);
     res.send(buffer);
   } catch (err: any) {
+    if (err instanceof ReportNotFoundError) return res.status(404).json({ error: err.message });
+    if (err instanceof ReportInputError) return res.status(400).json({ error: err.message, code: err.code });
     res.status(500).json({ error: err.message || 'Failed to generate PDF' });
   }
 });
@@ -721,7 +741,8 @@ const executeAnalysisSchema = z.object({
   calculationMethod: z.string().max(240).optional(),
   source: z.string().max(120).optional(),
   assumptions: z.array(z.string().max(300)).max(20).optional(),
-  parameters: designParametersSchema.optional(),
+  parameters: z.record(z.string(), z.any()).optional(),
+  inputProvenance: z.record(z.string(), z.enum(['USER_PROVIDED', 'IMPORTED', 'CONFIRMED_ASSUMPTION', 'ENGINEERING_CONSTANT', 'MISSING'])).optional(),
 });
 
 // List components for project
@@ -849,10 +870,17 @@ router.post('/:id/analyses', validateProjectIdParam, authorizeProjectAccess('wri
       source: parsed.data.source,
       assumptions: parsed.data.assumptions,
       parameters: parsed.data.parameters,
+      inputProvenance: parsed.data.inputProvenance,
       requestedBy: req.authUser!.id,
     });
     res.status(201).json(run);
   } catch (err: any) {
+    if (err instanceof UnsupportedEngineeringError || err?.code === 'UNSUPPORTED_MODEL') {
+      return res.status(422).json(typeof err.toJSON === 'function' ? err.toJSON() : { error: err.message, code: 'UNSUPPORTED_MODEL' });
+    }
+    if (err instanceof EngineeringInputError || err?.code === 'INPUT_INCOMPLETE') {
+      return res.status(400).json(typeof err.toJSON === 'function' ? err.toJSON() : { error: err.message, code: 'INPUT_INCOMPLETE' });
+    }
     if (err.message?.includes('not found')) return res.status(404).json({ error: err.message });
     res.status(400).json({ error: err?.message || 'Failed to execute and save analysis' });
   }
@@ -899,5 +927,94 @@ router.post('/:id/memory', validateProjectIdParam, authorizeProjectAccess('write
     updated = projectMemoryService.recordRequirement(projectId, { text, key, value, unit, source, componentId, recordedBy: actorId });
   }
   res.status(201).json(updated);
+});
+
+// --------------------------------------------------------------------------
+// PROMPT 03: Parametric OpenCASCADE CAD Generation & STEP Export Endpoints
+// --------------------------------------------------------------------------
+
+const generateCadSchema = z.object({
+  analysisRunId: z.string().min(1).max(100),
+  componentId: z.string().max(100).nullable().optional(),
+  geometrySpec: z.object({
+    schemaVersion: z.number().int().positive().optional(),
+    geometryType: z.literal('solid_shaft'),
+    axis: z.literal('X').optional(),
+    unit: z.literal('mm').default('mm'),
+    sections: z.array(
+      z.object({
+        sectionId: z.string().max(64).optional(),
+        role: z.enum(['bearing_seat', 'main_body', 'gear_seat', 'journal', 'overhang']).optional(),
+        diameterMm: z.number(),
+        lengthMm: z.number(),
+        provenance: z.enum(['USER_PROVIDED', 'IMPORTED', 'CONFIRMED_ASSUMPTION', 'ENGINEERING_SELECTED']),
+      })
+    ).min(1).max(64),
+    features: z.array(z.record(z.string(), z.any())).max(100).optional(),
+    engineeringReferences: z.object({
+      keyAnalysisIds: z.array(z.string()).optional(),
+      bearingReferences: z.array(z.string()).optional(),
+      toleranceReferences: z.array(z.string()).optional(),
+      fitAnalysisIds: z.array(z.string()).optional(),
+    }).optional(),
+    sourceAnalysisRunId: z.string().optional(),
+  }),
+});
+
+router.post('/:id/cad/generate', validateProjectIdParam, authorizeProjectAccess('write'), async (req, res) => {
+  const parsed = generateCadSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: 'Invalid CAD generation request',
+      code: 'INPUT_INCOMPLETE',
+      details: parsed.error.format(),
+    });
+  }
+  try {
+    const model = await cadGenerationService.generateShaftCadModel({
+      projectId: String(req.params.id),
+      analysisRunId: parsed.data.analysisRunId,
+      componentId: parsed.data.componentId ?? null,
+      geometrySpec: {
+        ...parsed.data.geometrySpec,
+        features: parsed.data.geometrySpec.features as any,
+        sourceAnalysisRunId: parsed.data.analysisRunId,
+      },
+      requestedBy: req.authUser!.id,
+    });
+    res.status(201).json(model);
+  } catch (err: any) {
+    if (err instanceof CadGenerationError) {
+      return res.status(err.statusCode).json(err.toJSON());
+    }
+    res.status(500).json({ error: err?.message || 'Failed to generate parametric CAD model' });
+  }
+});
+
+router.get('/:id/cad-models', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  const models = cadGenerationService.listCadModelsByProject(String(req.params.id));
+  res.json({ count: models.length, models });
+});
+
+router.get('/:id/cad-models/:modelId', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  const model = cadGenerationService.getCadModelById(String(req.params.id), String(req.params.modelId), true);
+  if (!model) {
+    return res.status(404).json({ error: 'CAD model not found for this project' });
+  }
+  res.json(model);
+});
+
+router.get('/:id/cad-models/:modelId/step', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  try {
+    const { file, buffer } = cadGenerationService.getCadModelStepFile(String(req.params.id), String(req.params.modelId));
+    res.setHeader('Content-Type', 'application/step');
+    res.setHeader('Content-Disposition', `attachment; filename="${file.originalFilename}"`);
+    res.setHeader('Content-Length', buffer.length);
+    res.setHeader('X-Content-Checksum', file.checksum);
+    res.send(buffer);
+  } catch (err: any) {
+    const status = err instanceof CadGenerationError ? err.statusCode : 404;
+    res.status(status).json({ error: err?.message || 'STEP artifact not found' });
+  }
 });
 

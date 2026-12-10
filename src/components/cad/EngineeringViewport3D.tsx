@@ -30,7 +30,7 @@ interface EngineeringViewport3DProps {
   isPass: boolean;
   isWarning: boolean;
   equivalentStress: number;
-  criterion?: 'Von Mises' | 'Tresca';
+  criterion: 'Von Mises' | 'Tresca';
   theme?: 'light' | 'dark';
   shadingModeOverride?: ShadingMode | null;
 }
@@ -344,7 +344,7 @@ export const EngineeringViewport3D: React.FC<EngineeringViewport3DProps> = ({
                 Diameter: `⌀${designParams.diameter.toFixed(1)} mm`,
                 Length: `${designParams.length.toFixed(1)} mm`,
                 Material: selectedMaterial.name,
-                [criterion ? `${criterion} Stress` : 'Stress (not evaluated)']: criterion ? `${equivalentStress.toFixed(1)} MPa` : 'Not evaluated',
+                [criterion === 'Tresca' ? 'Tresca Stress' : 'Von Mises Stress']: `${equivalentStress.toFixed(1)} MPa`,
               },
               suggestedPrompt: `Check stress and deflection for ${designParams.diameter}mm shaft body`,
             });
@@ -1456,8 +1456,8 @@ export const EngineeringViewport3D: React.FC<EngineeringViewport3DProps> = ({
           {effectiveShadingMode === 'stress' && (
             <div className="absolute bottom-3 left-3 z-20 px-3 py-2 rounded-[8px] bg-white/95 dark:bg-[#101A2B]/95 border border-[#E2E8F0] dark:border-[#1E2D45] shadow-xs font-mono text-[10px]">
               <div className="font-bold text-[#172033] dark:text-white mb-1 flex items-center justify-between gap-4">
-                <span>{criterion ? `${criterion} Stress` : 'Stress not evaluated'}</span>
-                <span className="text-[#2563EB] tabular-nums">{criterion && selectedMaterial.yieldStrength > 0 ? `${equivalentStress.toFixed(1)} MPa (${stressRatioPct}% Sy)` : 'Not evaluated'}</span>
+                <span>{criterion} Stress</span>
+                <span className="text-[#2563EB] tabular-nums">{equivalentStress.toFixed(1)} MPa ({stressRatioPct}% Sy)</span>
               </div>
               <div className="w-44 h-2 rounded-full bg-gradient-to-r from-[#2563EB] via-[#D97706] to-[#DC2626] mb-1" />
               <div className="flex justify-between text-[#64748B] text-[9px] tabular-nums">

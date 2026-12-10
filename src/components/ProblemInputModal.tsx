@@ -16,45 +16,29 @@ const EXAMPLE_PROBLEMS = [
 ];
 
 export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModalProps) {
-  const { createNewProject, applyRecommendation, sendCopilotMessage, setActivePage, setCopilotOpen, allMaterials } = useApp();
+  const { createNewProject, applyRecommendation, runAnalysis, sendCopilotMessage, setActivePage, setCopilotOpen, updateDesignParam } = useApp();
   const [projectName, setProjectName] = useState('');
   const [engineeringPurpose, setEngineeringPurpose] = useState('');
-  const [inputProblem, setInputProblem] = useState('');
+  const [inputProblem, setInputProblem] = useState(
+    'Design a shaft for 500 Nm torque at 1500 RPM with a safety factor of 2.'
+  );
   const [isEditing, setIsEditing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [bendingLoadCase, setBendingLoadCase] = useState<'simply_supported_midspan_point' | ''>('');
-  const [inputError, setInputError] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
   const parsed = parseEngineeringProblem(inputProblem);
 
   const handleApplyAndAnalyze = async () => {
-    const selectedBendingLoadCase = bendingLoadCase || parsed.bendingLoadCase;
-    if (!selectedBendingLoadCase) {
-      setInputError('Specify or select the shaft support and transverse load arrangement before continuing.');
-      return;
-    }
-    setInputError(null);
     setSubmitting(true);
     try {
-      const patch: Record<string, any> = { bendingLoadCase: selectedBendingLoadCase };
-      if (parsed.torque !== undefined) patch.torque = parsed.torque;
-      if (parsed.rpm !== undefined) patch.rpm = parsed.rpm;
-      if (parsed.safetyFactor !== undefined) patch.safetyFactor = parsed.safetyFactor;
-      if (parsed.diameter !== undefined) patch.diameter = parsed.diameter;
-      if (parsed.length !== undefined) patch.length = parsed.length;
-      if (parsed.force !== undefined) patch.force = parsed.force;
-      if (parsed.temperature !== undefined) patch.temperature = parsed.temperature;
-      if (parsed.criterion) patch.criterion = parsed.criterion;
-      if (parsed.deflectionLimitRatio !== undefined) patch.deflectionLimitRatio = parsed.deflectionLimitRatio;
-      const matchedMaterial = parsed.material
-        ? allMaterials.find((material) =>
-            material.name.toLowerCase().includes(parsed.material!.toLowerCase()) ||
-            parsed.material!.toLowerCase().includes(material.name.toLowerCase())
-          )
-        : undefined;
-      if (matchedMaterial) patch.materialId = matchedMaterial.id;
+      const patch: Record<string, any> = {};
+      if (parsed.torque) patch.torque = parsed.torque;
+      if (parsed.rpm) patch.rpm = parsed.rpm;
+      if (parsed.safetyFactor) patch.safetyFactor = parsed.safetyFactor;
+      if (parsed.diameter) patch.diameter = parsed.diameter;
+      if (parsed.length) patch.length = parsed.length;
+      if (parsed.material) patch.material = parsed.material;
 
       if (projectName.trim()) {
         await createNewProject({
@@ -62,17 +46,11 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
           description: engineeringPurpose.trim() || inputProblem.trim(),
           type: projectName.toLowerCase().includes('gear') ? 'Gearbox Design' : 'Shaft Design',
           parameters: {
-            ...(parsed.torque !== undefined ? { torque: parsed.torque } : {}),
-            ...(parsed.rpm !== undefined ? { rpm: parsed.rpm } : {}),
-            ...(parsed.safetyFactor !== undefined ? { safetyFactor: parsed.safetyFactor } : {}),
-            ...(parsed.diameter !== undefined ? { diameter: parsed.diameter } : {}),
-            ...(parsed.length !== undefined ? { length: parsed.length } : {}),
-            ...(parsed.force !== undefined ? { force: parsed.force } : {}),
-            ...(matchedMaterial ? { materialId: matchedMaterial.id } : {}),
-            ...(parsed.temperature !== undefined ? { temperature: parsed.temperature } : {}),
-            ...(parsed.criterion ? { criterion: parsed.criterion } : {}),
-            ...(parsed.deflectionLimitRatio !== undefined ? { deflectionLimitRatio: parsed.deflectionLimitRatio } : {}),
-            bendingLoadCase: selectedBendingLoadCase,
+            ...(parsed.torque ? { torque: parsed.torque } : {}),
+            ...(parsed.rpm ? { rpm: parsed.rpm } : {}),
+            ...(parsed.safetyFactor ? { safetyFactor: parsed.safetyFactor } : {}),
+            ...(parsed.diameter ? { diameter: parsed.diameter } : {}),
+            ...(parsed.length ? { length: parsed.length } : {}),
           },
         });
       } else if (Object.keys(patch).length > 0) {
@@ -85,6 +63,7 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
         sendCopilotMessage(inputProblem);
       }
       onClose();
+      runAnalysis();
     } finally {
       setSubmitting(false);
     }
@@ -147,24 +126,6 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
             </div>
           </div>
 
-          <div className="space-y-1.5">
-            <label className="text-[10px] font-mono font-semibold text-[#64748B] dark:text-[#94A3B8] uppercase tracking-wider">
-              Shaft Supports and Transverse Load
-            </label>
-            <select
-              value={bendingLoadCase}
-              onChange={(e) => { setBendingLoadCase(e.target.value as 'simply_supported_midspan_point' | ''); setInputError(null); }}
-              className="w-full px-3 py-2 rounded-lg text-xs bg-[#F8FAFC] dark:bg-[#162236] border border-[#CBD5E1] dark:border-[#334155] text-[#172033] dark:text-white"
-            >
-              <option value="">Select the actual arrangement</option>
-              <option value="simply_supported_midspan_point">Simply supported, one point load at midspan</option>
-            </select>
-            <p className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">
-              Only this load case is currently supported for bending and deflection. If your actual support spacing differs from the modeled shaft span, this simplified model is not sufficient.
-            </p>
-            {inputError && <p role="alert" className="text-xs text-red-600 dark:text-red-400">{inputError}</p>}
-          </div>
-
           {/* Textarea */}
           <div className="space-y-1.5">
             <div className="flex justify-between items-center">
@@ -218,24 +179,24 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
               <div className="p-2.5 bg-white dark:bg-[#101A2B] rounded-[6px] border border-[#E2E8F0] dark:border-[#24344F]">
                 <span className="text-[10px] font-mono text-[#64748B] block">Torque (T)</span>
                 <span className="text-sm font-mono font-bold text-[#2563EB]">
-                  {parsed.torque ? `${parsed.torque} N·m` : 'Not set'}
+                  {parsed.torque ? `${parsed.torque} N·m` : '500 N·m (Default)'}
                 </span>
               </div>
               <div className="p-2.5 bg-white dark:bg-[#101A2B] rounded-[6px] border border-[#E2E8F0] dark:border-[#24344F]">
                 <span className="text-[10px] font-mono text-[#64748B] block">Speed (n)</span>
                 <span className="text-sm font-mono font-bold text-[#172033] dark:text-white">
-                  {parsed.rpm ? `${parsed.rpm} RPM` : 'Not set'}
+                  {parsed.rpm ? `${parsed.rpm} RPM` : '1500 RPM (Default)'}
                 </span>
               </div>
               <div className="p-2.5 bg-white dark:bg-[#101A2B] rounded-[6px] border border-[#E2E8F0] dark:border-[#24344F]">
                 <span className="text-[10px] font-mono text-[#64748B] block">Safety Factor</span>
                 <span className="text-sm font-mono font-bold text-[#16A34A]">
-                  {parsed.safetyFactor ? `${parsed.safetyFactor.toFixed(1)}x` : 'Not set'}
+                  {parsed.safetyFactor ? `${parsed.safetyFactor.toFixed(1)}x` : '2.0x (Target)'}
                 </span>
               </div>
             </div>
 
-            {(parsed.diameter || parsed.length || parsed.material || parsed.force !== undefined || parsed.temperature !== undefined || parsed.criterion || parsed.deflectionLimitRatio !== undefined) && (
+            {(parsed.diameter || parsed.length || parsed.material) && (
               <div className="pt-2 border-t border-[#E2E8F0] dark:border-[#24344F] flex flex-wrap gap-3 text-[11px] font-mono text-[#64748B]">
                 {parsed.diameter && (
                   <span>
@@ -244,7 +205,7 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
                 )}
                 {parsed.length && (
                   <span>
-                    Bearing support span: <strong className="text-[#172033] dark:text-white">{parsed.length} mm</strong>
+                    Length: <strong className="text-[#172033] dark:text-white">{parsed.length} mm</strong>
                   </span>
                 )}
                 {parsed.material && (
@@ -252,11 +213,6 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
                     Material: <strong className="text-[#2563EB]">{parsed.material}</strong>
                   </span>
                 )}
-                {parsed.force !== undefined && <span>Radial force: <strong>{parsed.force} N</strong></span>}
-                {parsed.temperature !== undefined && <span>Temperature: <strong>{parsed.temperature} °C</strong></span>}
-                {parsed.bendingLoadCase && <span>Load case: <strong>Simply supported, midspan point load</strong></span>}
-                {parsed.criterion && <span>Criterion: <strong>{parsed.criterion}</strong></span>}
-                {parsed.deflectionLimitRatio !== undefined && <span>Deflection limit: <strong>L/{parsed.deflectionLimitRatio}</strong></span>}
               </div>
             )}
           </div>
@@ -272,8 +228,8 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
                   <label className="text-[10px] font-mono text-[#64748B] block mb-0.5">Torque (N·m)</label>
                   <input
                     type="number"
-                    defaultValue={parsed.torque ?? ''}
-                    onChange={(e) => applyRecommendation({ torque: Number(e.target.value) })}
+                    defaultValue={parsed.torque || 500}
+                    onChange={(e) => updateDesignParam('torque', Number(e.target.value))}
                     className="w-full bg-white dark:bg-[#101A2B] border border-[#E2E8F0] dark:border-[#334155] rounded-[6px] px-2 py-1 text-xs text-[#172033] dark:text-white font-mono"
                   />
                 </div>
@@ -281,8 +237,8 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
                   <label className="text-[10px] font-mono text-[#64748B] block mb-0.5">RPM</label>
                   <input
                     type="number"
-                    defaultValue={parsed.rpm ?? ''}
-                    onChange={(e) => applyRecommendation({ rpm: Number(e.target.value) })}
+                    defaultValue={parsed.rpm || 1500}
+                    onChange={(e) => updateDesignParam('rpm', Number(e.target.value))}
                     className="w-full bg-white dark:bg-[#101A2B] border border-[#E2E8F0] dark:border-[#334155] rounded-[6px] px-2 py-1 text-xs text-[#172033] dark:text-white font-mono"
                   />
                 </div>
@@ -290,10 +246,9 @@ export default function ProblemInputModal({ isOpen, onClose }: ProblemInputModal
                   <label className="text-[10px] font-mono text-[#64748B] block mb-0.5">Safety Factor</label>
                   <input
                     type="number"
-                    min={1}
                     step={0.1}
-                    defaultValue={parsed.safetyFactor ?? ''}
-                    onChange={(e) => applyRecommendation({ safetyFactor: Number(e.target.value) })}
+                    defaultValue={parsed.safetyFactor || 2.0}
+                    onChange={(e) => updateDesignParam('safetyFactor', Number(e.target.value))}
                     className="w-full bg-white dark:bg-[#101A2B] border border-[#E2E8F0] dark:border-[#334155] rounded-[6px] px-2 py-1 text-xs text-[#172033] dark:text-white font-mono"
                   />
                 </div>

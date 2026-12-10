@@ -34,7 +34,7 @@ describe('Material Intelligence & Metallurgy Verification Tests', () => {
       assert.ok(mat.condition, `${id} must have condition/heat treat specified`);
       assert.ok(mat.specification, `${id} must have standard ASTM/AMS specification`);
       assert.ok(mat.sourceCitation, `${id} must have bibliographic source citation`);
-      assert.equal(mat.verificationStatus, 'verified', `${id} must be verified against standards`);
+      assert.equal(mat.verificationStatus, 'unverified', `${id} must remain unverified until mill-cert/section-size basis is attached`);
       assert.ok(mat.maxOperatingTempC && mat.maxOperatingTempC > 0, `${id} must have max operating temp`);
       assert.ok(mat.machinabilityPercent && mat.machinabilityPercent > 0, `${id} must have machinability`);
       assert.ok(mat.assumptions && mat.assumptions.length > 0, `${id} must state engineering assumptions`);

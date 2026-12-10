@@ -189,3 +189,93 @@ export async function rejectToolProposal(approvalId: string, reason?: string): P
   }
   return data;
 }
+
+// ============================================================================
+// Phase 4: MVP Gemini Shaft Copilot Client API
+// ============================================================================
+
+export interface MvpCopilotTurnResponse {
+  conversationId: string;
+  projectId: string;
+  workflowState: string;
+  assistantMessage: string;
+  toolsExecuted: Array<{
+    tool: string;
+    ok: boolean;
+    errorCode?: string;
+    dataSummary?: any;
+  }>;
+  activeRequirementDraft: any | null;
+  activeCalculationResult: any | null;
+  savedAnalysisRunId: string | null;
+  generatedReport: {
+    reportId: string;
+    analysisRunId: string;
+    reportNumber: string;
+    pdfDownloadUrl: string;
+    jsonDownloadUrl: string;
+    overallStatus: string;
+  } | null;
+  usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number };
+  model: string;
+}
+
+export async function sendMvpCopilotMessage(payload: {
+  projectId: string;
+  conversationId?: string;
+  message: string;
+}): Promise<MvpCopilotTurnResponse> {
+  const res = await authorizedFetch(`${API_BASE_URL}/api/chat/mvp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `MVP Copilot error (HTTP ${res.status})`);
+  }
+  return data as MvpCopilotTurnResponse;
+}
+
+export async function confirmMvpRequirementDraft(payload: {
+  draftId: string;
+  projectId: string;
+  fingerprint: string;
+  autoExecute?: boolean;
+}): Promise<{ confirmed: any; turn?: MvpCopilotTurnResponse }> {
+  const res = await authorizedFetch(
+    `${API_BASE_URL}/api/chat/shaft-drafts/${encodeURIComponent(payload.draftId)}/confirm`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        projectId: payload.projectId,
+        fingerprint: payload.fingerprint,
+        autoExecute: payload.autoExecute ?? true,
+      }),
+    }
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Draft confirmation failed (HTTP ${res.status})`);
+  }
+  return data;
+}
+
+export async function fetchMvpConversationState(conversationId: string): Promise<{
+  conversation: any;
+  workflowState: string;
+  activeRequirementDraft: any | null;
+  activeCalculationDraftId: string | null;
+  lastError: string | null;
+  messages: any[];
+}> {
+  const res = await authorizedFetch(
+    `${API_BASE_URL}/api/chat/conversations/${encodeURIComponent(conversationId)}/state`
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Failed to load conversation state (HTTP ${res.status})`);
+  }
+  return data;
+}

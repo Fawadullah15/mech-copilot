@@ -188,7 +188,7 @@ export class ResourceService {
       archivedBy: r.archived_by || null,
       sourceId: r.source_id || null,
       sourceType: r.source_type || (r.resource_origin === 'system' ? 'standard_derived' : 'engineer_entered'),
-      verificationStatus: r.verification_status || fullProps.verificationStatus || 'verified',
+      verificationStatus: r.verification_status || fullProps.verificationStatus || 'unverified',
       resourceOrigin: r.resource_origin || 'system',
       createdBy: r.created_by || 'system',
       createdAt: r.created_at,
@@ -295,7 +295,8 @@ export class ResourceService {
       machinabilityMethod: input.machinabilityMethod ?? null,
       suitableProcesses: input.suitableProcesses ?? [],
       costCategory: input.costCategory || 'Medium',
-      verificationStatus: input.verificationStatus || (input.sourceId ? 'verified' : 'unverified'),
+      // Never trust client-supplied 'verified' flag without a server-verified source record
+      verificationStatus: input.sourceId ? 'verified' : 'unverified',
       description: input.description || 'User-defined engineering material saved in persistent catalog.',
       resourceOrigin: 'user',
     };

@@ -96,24 +96,15 @@ export default function DashboardPage() {
     const fosStatus: 'pass' | 'warning' | 'critical' =
       res.factorOfSafety >= designParams.safetyFactor ? 'pass' : res.factorOfSafety >= 1.0 ? 'warning' : 'critical';
 
-    const hasDeflectionLimit = typeof designParams.deflectionLimitRatio === 'number' &&
-      Number.isFinite(designParams.deflectionLimitRatio) && designParams.deflectionLimitRatio > 0;
-    const deflLimit = hasDeflectionLimit ? designParams.length / designParams.deflectionLimitRatio! : null;
-    const deflPct = deflLimit !== null
-      ? Math.round(Math.max(0, Math.min(100, (1 - res.maxDeflection / (deflLimit * 1.5)) * 100)))
-      : null;
-    const deflStatus: 'pass' | 'warning' | 'critical' = deflLimit === null
-      ? 'warning'
-      : res.maxDeflection <= deflLimit ? 'pass' : res.maxDeflection <= deflLimit * 1.2 ? 'warning' : 'critical';
+    const deflLimit = designParams.length / (designParams.deflectionLimitRatio || 1000);
+    const deflPct = Math.round(Math.max(0, Math.min(100, (1 - res.maxDeflection / (deflLimit * 1.5)) * 100)));
+    const deflStatus: 'pass' | 'warning' | 'critical' =
+      res.maxDeflection <= deflLimit ? 'pass' : res.maxDeflection <= deflLimit * 1.2 ? 'warning' : 'critical';
 
     const fatigueCycles = res.fatigueLife;
-    const hasFatigueResult = typeof fatigueCycles === 'number' && Number.isFinite(fatigueCycles) && fatigueCycles > 0;
-    const fatiguePct = hasFatigueResult
-      ? fatigueCycles! >= 1e7 ? 100 : Math.round(Math.max(5, Math.min(95, (Math.log10(Math.max(1, fatigueCycles!)) / 7) * 100)))
-      : null;
-    const fatigueStatus: 'pass' | 'warning' | 'critical' = !hasFatigueResult
-      ? 'warning'
-      : fatigueCycles! >= 1e6 ? 'pass' : fatigueCycles! >= 1e5 ? 'warning' : 'critical';
+    const fatiguePct = fatigueCycles >= 1e7 ? 100 : Math.round(Math.max(5, Math.min(95, (Math.log10(Math.max(1, fatigueCycles)) / 7) * 100)));
+    const fatigueStatus: 'pass' | 'warning' | 'critical' =
+      fatigueCycles >= 1e6 ? 'pass' : fatigueCycles >= 1e5 ? 'warning' : 'critical';
 
     const radiusM = (designParams.diameter / 1000) / 2;
     const lengthM = designParams.length / 1000;
@@ -144,17 +135,15 @@ export default function DashboardPage() {
         name: 'Shaft Deflection',
         score: deflPct,
         status: deflStatus,
-        badge: hasDeflectionLimit ? deflStatus : 'not evaluated',
-        label: hasDeflectionLimit ? `${res.maxDeflection.toFixed(4)} / ${deflLimit!.toFixed(3)} mm` : 'Not evaluated, explicit deflection limit required',
+        badge: deflStatus,
+        label: `${res.maxDeflection.toFixed(4)} / ${deflLimit.toFixed(3)} mm`,
       },
       {
         name: 'Fatigue Endurance',
         score: fatiguePct,
         status: fatigueStatus,
-        badge: hasFatigueResult ? fatigueStatus : 'not evaluated',
-        label: hasFatigueResult
-          ? fatigueCycles! >= 1e7 ? 'Infinite (>= 1e7 cycles)' : `${fatigueCycles!.toExponential(1)} cycles`
-          : 'Not evaluated, no fatigue analysis result',
+        badge: fatigueStatus,
+        label: fatigueCycles >= 1e7 ? 'Infinite (>= 1e7 cycles)' : `${fatigueCycles.toExponential(1)} cycles`,
       },
       {
         name: 'Mass & Utilization',

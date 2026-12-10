@@ -278,7 +278,11 @@ export async function runProjectAnalysisApi(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       ...payload,
-      parameters: payload.parameters ? sanitizeParametersForApi(payload.parameters) : undefined,
+      parameters: payload.parameters
+        ? (payload.analysisType && payload.analysisType !== 'shaft_structural'
+            ? payload.parameters
+            : sanitizeParametersForApi(payload.parameters))
+        : undefined,
     }),
   });
   return parseJsonResponse<AnalysisRunDTO>(res, 'Failed to save engineering analysis');

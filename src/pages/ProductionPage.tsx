@@ -29,6 +29,31 @@ export default function ProductionPage() {
   const [execSetupMin, setExecSetupMin] = useState(20);
   const [execCycleMin, setExecCycleMin] = useState(15);
   const [execDocMarkdown, setExecDocMarkdown] = useState<string | null>(null);
+  const [handoffPackets, setHandoffPackets] = useState<any[]>([]);
+  const [selectedPacket, setSelectedPacket] = useState<any | null>(null);
+  const [isPacketBusy, setIsPacketBusy] = useState(false);
+
+  const loadHandoffPackets = async (projectId?: string) => {
+    const pid = projectId || activeProject?.id;
+    if (!pid) {
+      setHandoffPackets([]);
+      setSelectedPacket(null);
+      return;
+    }
+    try {
+      const res = await productionApi.listHandoffPackets(pid);
+      setHandoffPackets(res.packets || []);
+      setSelectedPacket((prev: any) => {
+        if (prev) {
+          const match = (res.packets || []).find((p: any) => p.id === prev.id);
+          if (match) return match;
+        }
+        return (res.packets || [])[0] || null;
+      });
+    } catch {
+      // ignore if project has no packets yet
+    }
+  };
 
   const loadJobs = async () => {
     setLoading(true);
@@ -66,6 +91,10 @@ export default function ProductionPage() {
   useEffect(() => {
     loadJobs();
   }, []);
+
+  useEffect(() => {
+    loadHandoffPackets(activeProject?.id);
+  }, [activeProject?.id]);
 
   const handleCreateJob = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -439,6 +468,165 @@ export default function ProductionPage() {
             </div>
           )}
         </div>
+      </div>
+
+      {/* Prompt 23: Project-Level Manufacturing Handoff Packet */}
+      <div className="bg-white rounded border border-slate-200 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              Manufacturing Handoff Packets {activeProject ? `· ${activeProject.name}` : ''}
+            </h2>
+            <p className="text-xs text-slate-500">
+              Links engineering calculations, CAD/CAM & kinematics, manufacturing resources, process plan, production job, quality & cost evidence.
+            </p>
+          </div>
+          {canEdit && activeProject && (
+            <button
+              type="button"
+              disabled={isPacketBusy}
+              onClick={async () => {
+                setIsPacketBusy(true);
+                setError(null);
+                try {
+                  const res = await productionApi.createHandoffPacket({
+                    projectId: activeProject.id,
+                    jobId: selectedJob?.id,
+                  });
+                  setFeedback(`Created ${res.packet.packetNumber} (${res.packet.status}).`);
+                  await loadHandoffPackets(activeProject.id);
+                  setSelectedPacket(res.packet);
+                } catch (err: any) {
+                  setError(err?.message || 'Failed to create handoff packet');
+                } finally {
+                  setIsPacketBusy(false);
+                }
+              }}
+              className="px-3 py-1.5 rounded bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-medium flex items-center gap-1.5"
+            >
+              <Plus size={14} /> Create Handoff Packet
+            </button>
+          )}
+        </div>
+
+        {!activeProject ? (
+          <div className="text-xs text-slate-500">Select an engineering project to inspect or create its Manufacturing Handoff Packet.</div>
+        ) : handoffPackets.length === 0 ? (
+          <div className="text-xs text-slate-500">No manufacturing handoff packets created for this project yet.</div>
+        ) : (
+          <div className="space-y-3">
+            <div className="flex flex-wrap gap-2">
+              {handoffPackets.map((pkt) => (
+                <button
+                  key={pkt.id}
+                  type="button"
+                  onClick={() => setSelectedPacket(pkt)}
+                  className={`px-3 py-1.5 rounded border text-xs font-mono ${
+                    selectedPacket?.id === pkt.id
+                      ? 'border-indigo-600 bg-indigo-50 text-indigo-800 font-semibold'
+                      : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {pkt.packetNumber} · {pkt.status}
+                </button>
+              ))}
+            </div>
+
+            {selectedPacket && (
+              <div className="p-3 rounded border border-slate-200 bg-slate-50 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-bold text-slate-900">{selectedPacket.title}</span>
+                    <span className="ml-2 text-slate-500">
+                      Project Rev {selectedPacket.projectRevision} · Packet Rev {selectedPacket.packetRevision}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <StatusPill status={selectedPacket.status} />
+                    {canEdit && selectedPacket.status === 'READY_FOR_REVIEW' && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setError(null);
+                          try {
+                            const res = await productionApi.approveHandoffPacket(selectedPacket.id);
+                            setSelectedPacket(res.packet);
+                            setFeedback(`Approved ${res.packet.packetNumber}.`);
+                            await loadHandoffPackets(activeProject.id);
+                          } catch (err: any) {
+                            setError(err?.message || 'Approval blocked');
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded bg-emerald-600 text-white font-medium"
+                      >
+                        Approve Packet
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setError(null);
+                        try {
+                          const res = await productionApi.generateHandoffPacketReport(selectedPacket.id);
+                          setSelectedPacket(res.packet);
+                        } catch (err: any) {
+                          setError(err?.message || 'Failed to generate packet report');
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded border border-slate-300 bg-white text-slate-700 font-medium"
+                    >
+                      Generate Report
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 font-mono text-[11px]">
+                  <div className="p-2 rounded bg-white border border-slate-200">
+                    <div className="text-slate-400">Engineering</div>
+                    <div className="font-semibold">{selectedPacket.engineeringEvidence?.reviewStatus || 'MISSING'}</div>
+                  </div>
+                  <div className="p-2 rounded bg-white border border-slate-200">
+                    <div className="text-slate-400">CAD/CAM</div>
+                    <div className="font-semibold">{selectedPacket.cadCamEvidence?.parsingStatus || 'MISSING'}</div>
+                  </div>
+                  <div className="p-2 rounded bg-white border border-slate-200">
+                    <div className="text-slate-400">Resources</div>
+                    <div className="font-semibold">
+                      {selectedPacket.resourcesEvidence?.machine ? 'Machine OK' : 'No Machine'}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded bg-white border border-slate-200">
+                    <div className="text-slate-400">Process Plan</div>
+                    <div className="font-semibold">{selectedPacket.processPlanEvidence?.status || 'MISSING'}</div>
+                  </div>
+                  <div className="p-2 rounded bg-white border border-slate-200">
+                    <div className="text-slate-400">Production Job</div>
+                    <div className="font-semibold">{selectedPacket.productionEvidence?.status || 'NONE'}</div>
+                  </div>
+                  <div className="p-2 rounded bg-white border border-slate-200">
+                    <div className="text-slate-400">Cost Basis</div>
+                    <div className="font-semibold">{selectedPacket.costEvidence?.incomplete ? 'INCOMPLETE' : 'COMPLETE'}</div>
+                  </div>
+                </div>
+
+                {selectedPacket.blockers?.length > 0 && (
+                  <div className="p-2 rounded bg-rose-50 border border-rose-200 text-rose-700 space-y-0.5">
+                    <div className="font-bold">Mandatory Blockers ({selectedPacket.blockers.length})</div>
+                    {selectedPacket.blockers.map((b: string, i: number) => (
+                      <div key={i}>• {b}</div>
+                    ))}
+                  </div>
+                )}
+
+                {selectedPacket.reportMarkdown && (
+                  <pre className="p-3 rounded border border-slate-200 bg-white text-[11px] font-mono whitespace-pre-wrap max-h-64 overflow-y-auto">
+                    {selectedPacket.reportMarkdown}
+                  </pre>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

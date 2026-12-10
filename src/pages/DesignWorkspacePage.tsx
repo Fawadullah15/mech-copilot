@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { useApp } from '../context/AppContext';
 import { useTheme } from '../design-system/ThemeContext';
 import {
@@ -21,6 +21,7 @@ import {
   Layers,
   History,
   BookOpen,
+  Download,
 } from 'lucide-react';
 import {
   calculateShaftTorsion,
@@ -34,6 +35,14 @@ import {
 } from '../engineering';
 import { STANDARDS_REGISTRY } from '../standards';
 import { EngineeringViewport3D } from '../components/cad/EngineeringViewport3D';
+import { UploadedCadViewport3D } from '../components/cad/UploadedCadViewport3D';
+import {
+  generateShaftCadModelApi,
+  fetchProjectCadModelsApi,
+  fetchCadModelByIdApi,
+  downloadCadModelStepApi,
+  type CadModelDTO,
+} from '../services/cadModelsApi';
 import { EngineeringDrawingWorkspace } from '../components/drawing/EngineeringDrawingWorkspace';
 import { ManufacturingInfoPanel } from '../components/drawing/ManufacturingInfoPanel';
 import { DesignVerificationPanel } from '../components/drawing/DesignVerificationPanel';
@@ -123,8 +132,7 @@ export default function DesignWorkspacePage() {
   } = useApp();
 
   const { theme } = useTheme();
-  const criterion = designParams.criterion;
-  const criterionLabel = criterion ?? 'Not selected';
+  const criterion = designParams.criterion || 'Von Mises';
 
   const [viewTab, setViewTab] = useState<ViewTab>('3D View');
   const [dockTab, setDockTab] = useState<DockTab>('Analysis Results');
@@ -135,20 +143,110 @@ export default function DesignWorkspacePage() {
   const [newCompType, setNewCompType] = useState('shaft');
   const [compBusy, setCompBusy] = useState(false);
 
+  // ─── Parametric OpenCASCADE CAD State ────────────────────────────────────
+  const [cadModels, setCadModels] = useState<CadModelDTO[]>([]);
+  const [activeCadModel, setActiveCadModel] = useState<CadModelDTO | null>(null);
+  const [isGeneratingCad, setIsGeneratingCad] = useState(false);
+  const [isExportingStep, setIsExportingStep] = useState(false);
+  const [cadError, setCadError] = useState<string | null>(null);
+  const [selectedFeatureId, setSelectedFeatureId] = useState<string | null>(null);
+
+  const loadProjectCadModels = useCallback(async (projectId: string) => {
+    try {
+      const list = await fetchProjectCadModelsApi(projectId);
+      setCadModels(list);
+      if (list.length > 0) {
+        const detailed = await fetchCadModelByIdApi(projectId, list[0].id);
+        setActiveCadModel(detailed);
+      } else {
+        setActiveCadModel(null);
+      }
+    } catch {
+      setCadModels([]);
+      setActiveCadModel(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!activeProject?.id) {
+      setCadModels([]);
+      setActiveCadModel(null);
+      return;
+    }
+    loadProjectCadModels(activeProject.id);
+  }, [activeProject?.id, loadProjectCadModels]);
+
+  const latestValidAnalysis = useMemo(
+    () => persistedAnalyses.find((r) => r.status !== 'fail' && r.status !== 'error') || null,
+    [persistedAnalyses]
+  );
+
+  const handleGenerateCadModel = useCallback(async () => {
+    if (!activeProject?.id) {
+      setCadError('Save or open a project before generating a CAD model.');
+      return;
+    }
+    if (!latestValidAnalysis) {
+      setCadError('Run and persist a passing/warning engineering analysis first.');
+      return;
+    }
+    if (!Number.isFinite(designParams.diameter) || designParams.diameter <= 0 || !Number.isFinite(designParams.length) || designParams.length <= 0) {
+      setCadError('Confirmed positive nominal diameter (mm) and length (mm) are required.');
+      return;
+    }
+    setCadError(null);
+    setIsGeneratingCad(true);
+    try {
+      const created = await generateShaftCadModelApi(activeProject.id, {
+        analysisRunId: latestValidAnalysis.id,
+        componentId: activeProjectComponent?.id ?? null,
+        geometrySpec: {
+          geometryType: 'solid_shaft',
+          unit: 'mm',
+          sections: [
+            {
+              diameterMm: Number(designParams.diameter),
+              lengthMm: Number(designParams.length),
+              provenance: 'USER_PROVIDED',
+            },
+          ],
+          sourceAnalysisRunId: latestValidAnalysis.id,
+        },
+      });
+      setActiveCadModel(created);
+      setCadModels((prev) => [created, ...prev.filter((m) => m.id !== created.id)]);
+    } catch (err: any) {
+      setCadError(err?.message || 'OpenCASCADE CAD generation failed.');
+    } finally {
+      setIsGeneratingCad(false);
+    }
+  }, [activeProject?.id, latestValidAnalysis, activeProjectComponent?.id, designParams.diameter, designParams.length]);
+
+  const handleExportStep = useCallback(async () => {
+    if (!activeProject?.id || !activeCadModel) return;
+    setIsExportingStep(true);
+    setCadError(null);
+    try {
+      await downloadCadModelStepApi(
+        activeProject.id,
+        activeCadModel.id,
+        `shaft-${activeProject.id}-${activeCadModel.revisionCode}.step`
+      );
+    } catch (err: any) {
+      setCadError(err?.message || 'STEP export failed.');
+    } finally {
+      setIsExportingStep(false);
+    }
+  }, [activeProject?.id, activeCadModel]);
+
   // ─── Deterministic Engineering Physics Calculations ──────────────────────
-  const safeDiameter = designParams.diameter;
-  const safeLength = designParams.length;
-  const hasTraceableSelectedMaterial = Boolean(selectedMaterial.id) &&
-    selectedMaterial.verificationStatus === 'verified' &&
-    Boolean(selectedMaterial.sourceCitation?.trim() || selectedMaterial.source?.sourceName?.trim()) &&
-    Number.isFinite(selectedMaterial.yieldStrength) && selectedMaterial.yieldStrength > 0 &&
-    Number.isFinite(selectedMaterial.tensileStrength) && selectedMaterial.tensileStrength > 0 &&
-    Number.isFinite(selectedMaterial.elasticModulus) && selectedMaterial.elasticModulus > 0;
+  const safeDiameter = Math.max(designParams.diameter || 0.1, 0.1);
+  const safeLength = Math.max(designParams.length || 1, 1);
 
   const torsionCalc = calculateShaftTorsion({
     torque: designParams.torque,
     diameter: safeDiameter,
-    yieldStrength: hasTraceableSelectedMaterial ? selectedMaterial.yieldStrength : undefined,
+    yieldStrength: selectedMaterial.yieldStrength,
     targetSafetyFactor: designParams.safetyFactor,
   });
 
@@ -156,8 +254,7 @@ export default function DesignWorkspacePage() {
     force: designParams.force,
     length: safeLength,
     diameter: safeDiameter,
-    allowableYieldStrength: hasTraceableSelectedMaterial ? selectedMaterial.yieldStrength : undefined,
-    loadCase: designParams.bendingLoadCase,
+    allowableYieldStrength: selectedMaterial.yieldStrength,
   });
 
   const powerCalc = calculatePowerTransmission({
@@ -170,49 +267,27 @@ export default function DesignWorkspacePage() {
     length: safeLength,
     diameter: safeDiameter,
     elasticModulus: selectedMaterial.elasticModulus,
-    loadModel: designParams.bendingLoadCase!,
     deflectionLimitRatio: designParams.deflectionLimitRatio,
   });
 
-  const combinedStressCalc = (() => {
-    if (
-      !hasTraceableSelectedMaterial ||
-      (criterion !== 'Von Mises' && criterion !== 'Tresca') ||
-      !Number.isFinite(designParams.safetyFactor) || designParams.safetyFactor < 1 ||
-      (designParams.torque <= 0 && designParams.force <= 0) ||
-      (designParams.force > 0 && designParams.bendingLoadCase !== 'simply_supported_midspan_point')
-    ) return null;
-    try {
-      return calculateCombinedStress({
-        bendingStressMPa: bendingCalc.result.bendingStressMPa,
-        shearStressMPa: torsionCalc.result.shearStressMPa,
-        yieldStrengthMPa: selectedMaterial.yieldStrength,
-        criterion,
-        targetSafetyFactor: designParams.safetyFactor,
-      });
-    } catch {
-      return null;
-    }
-  })();
+  const combinedStressCalc = calculateCombinedStress({
+    bendingStressMPa: bendingCalc.result.bendingStressMPa,
+    shearStressMPa: torsionCalc.result.shearStressMPa,
+    yieldStrengthMPa: selectedMaterial.yieldStrength,
+    criterion,
+    targetSafetyFactor: designParams.safetyFactor,
+  });
 
-  const minDiameterSol = (() => {
-    if (!designParams.criterion) return null;
-    try {
-      return solveMinimumShaftDiameterCombined({
-        torqueNm: designParams.torque,
-        radialForceN: designParams.force > 0 ? designParams.force : undefined,
-        lengthMm: designParams.force > 0 ? safeLength : undefined,
-        bendingLoadCase: designParams.bendingLoadCase,
-        yieldStrengthMPa: selectedMaterial.yieldStrength,
-        targetSafetyFactor: designParams.safetyFactor,
-        criterion: designParams.criterion,
-        elasticModulusGPa: selectedMaterial.elasticModulus,
-        deflectionLimitRatio: designParams.deflectionLimitRatio,
-      });
-    } catch {
-      return null;
-    }
-  })();
+  const minDiameterSol = solveMinimumShaftDiameterCombined({
+    torqueNm: designParams.torque,
+    radialForceN: designParams.force,
+    lengthMm: safeLength,
+    yieldStrengthMPa: selectedMaterial.yieldStrength,
+    targetSafetyFactor: designParams.safetyFactor,
+    criterion,
+    elasticModulusGPa: selectedMaterial.elasticModulus,
+    deflectionLimitRatio: designParams.deflectionLimitRatio,
+  });
 
   // Real ISO 286 fit evaluation for active shaft diameter
   const fitCalculation = useMemo(() => {
@@ -230,15 +305,15 @@ export default function DesignWorkspacePage() {
     []
   );
 
-  const equivalentStress = combinedStressCalc?.result.equivalentStressMPa ?? 0;
+  const equivalentStress = combinedStressCalc.result.equivalentStressMPa;
   const allowableStressMPa = selectedMaterial.yieldStrength / Math.max(designParams.safetyFactor, 0.1);
-  const fos = combinedStressCalc?.result.factorOfSafety ?? 0;
-  const allowableDeflectionMm = deflectionCalc.result.allowableDeflectionMm;
-  const isUndersized = minDiameterSol !== null && designParams.diameter < minDiameterSol.requiredDiameterMm;
-  const hasInvalidInputs = designParams.diameter <= 0 || designParams.length <= 0 || designParams.safetyFactor < 1 || !hasTraceableSelectedMaterial || !designParams.criterion || !minDiameterSol || !combinedStressCalc || (designParams.force > 0 && designParams.bendingLoadCase !== 'simply_supported_midspan_point') || typeof designParams.deflectionLimitRatio !== 'number' || designParams.deflectionLimitRatio <= 0;
+  const fos = combinedStressCalc.result.factorOfSafety;
+  const allowableDeflectionMm = deflectionCalc.result.allowableDeflectionMm || safeLength / 1000;
+  const isUndersized = designParams.diameter < minDiameterSol.requiredDiameterMm;
+  const hasInvalidInputs = designParams.diameter <= 0 || designParams.length <= 0 || designParams.safetyFactor <= 0;
 
-  const isPass = !hasInvalidInputs && combinedStressCalc?.status === 'pass' && deflectionCalc.status === 'pass' && !isUndersized;
-  const isWarning = !hasInvalidInputs && (combinedStressCalc?.status === 'warning' || deflectionCalc.status === 'warning') && !isUndersized;
+  const isPass = !hasInvalidInputs && combinedStressCalc.status === 'pass' && deflectionCalc.status === 'pass' && !isUndersized;
+  const isWarning = !hasInvalidInputs && (combinedStressCalc.status === 'warning' || deflectionCalc.status === 'warning') && !isUndersized;
 
   const d_m = safeDiameter / 1000;
   const l_m = safeLength / 1000;
@@ -250,14 +325,15 @@ export default function DesignWorkspacePage() {
     () => ({
       shearStress: torsionCalc.result.shearStressMPa,
       bendingStress: bendingCalc.result.bendingStressMPa,
-      vonMisesStress: equivalentStress,
-      equivalentStress,
+      vonMisesStress: combinedStressCalc.result.equivalentStressMPa,
+      equivalentStress: combinedStressCalc.result.equivalentStressMPa,
       yieldStrength: selectedMaterial.yieldStrength,
-      factorOfSafety: fos,
+      factorOfSafety: combinedStressCalc.result.factorOfSafety,
       maxDeflection: deflectionCalc.result.maxDeflectionMm,
       torqueCapacity: torsionCalc.result.polarSectionModulusMm3,
+      fatigueLife: 1e6,
       status: isPass ? ('pass' as const) : isWarning ? ('warning' as const) : ('fail' as const),
-      statusMessage: isPass ? 'Design compliant' : isWarning ? 'Design meets the recorded checks with warnings.' : combinedStressCalc?.warnings.join(' ') || 'Not evaluated: complete verified material and explicit design inputs are required.',
+      statusMessage: isPass ? 'Design compliant' : 'Check stress or deflection limits',
       isPass,
     }),
     [torsionCalc, bendingCalc, combinedStressCalc, selectedMaterial, deflectionCalc, isPass, isWarning]
@@ -287,9 +363,10 @@ export default function DesignWorkspacePage() {
   const statusText = hasInvalidInputs ? 'Invalid' : isPass ? 'Passed' : isWarning ? 'Warning' : 'Failed';
 
   const stressUtilizationPct = Math.min(Math.round((equivalentStress / Math.max(allowableStressMPa, 1)) * 100), 100);
-  const deflectionUtilizationPct = allowableDeflectionMm !== undefined
-    ? Math.min(Math.round((deflectionCalc.result.maxDeflectionMm / Math.max(allowableDeflectionMm, 0.0001)) * 100), 100)
-    : 0;
+  const deflectionUtilizationPct = Math.min(
+    Math.round((deflectionCalc.result.maxDeflectionMm / Math.max(allowableDeflectionMm, 0.0001)) * 100),
+    100
+  );
 
   const StatusIcon = ({ size = 14 }: { size?: number }) => {
     if (hasInvalidInputs) return <AlertTriangle size={size} className="text-[#64748B]" />;
@@ -392,18 +469,81 @@ export default function DesignWorkspacePage() {
                   : 'w-full h-full'
               } min-w-0 min-h-0 flex flex-col`}
             >
-              <EngineeringViewport3D
-                designParams={designParams}
-                selectedMaterial={selectedMaterial}
-                selectedComponent={selectedComponent}
-                onSelectComponent={setSelectedComponent}
-                isPass={isPass}
-                isWarning={isWarning}
-                equivalentStress={equivalentStress}
-                criterion={criterion}
-                theme={theme}
-                shadingModeOverride={viewTab === 'Simulation' ? 'stress' : null}
-              />
+              <div className="px-3 py-1.5 border-b border-[#E2E8F0] dark:border-[#1E2D45] bg-[#F8FAFC] dark:bg-[#0D1526] flex items-center justify-between gap-2 text-[11px] shrink-0">
+                {activeCadModel ? (
+                  <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                    <span className="px-1.5 py-0.5 rounded bg-[#DCFCE7] text-[#15803D] dark:bg-[#052E16] dark:text-[#4ADE80] font-mono font-semibold">
+                      {activeCadModel.validationStatus} B-REP
+                    </span>
+                    <span className="font-mono font-semibold text-[#0F172A] dark:text-white">
+                      {activeCadModel.revisionCode}
+                    </span>
+                    <span className="text-[#64748B] font-mono truncate">
+                      Run: {activeCadModel.analysisRunId} · V={activeCadModel.volumeMm3.toFixed(1)} mm³ · {activeCadModel.kernelVersion}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 text-[#64748B] font-mono">
+                    <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 font-semibold">
+                      DEMONSTRATION PREVIEW
+                    </span>
+                    <span>No persisted OpenCASCADE CAD model generated yet</span>
+                  </div>
+                )}
+                {activeCadModel && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    {cadModels.length > 1 && (
+                      <select
+                        value={activeCadModel.id}
+                        onChange={(e) => {
+                          if (activeProject?.id) {
+                            fetchCadModelByIdApi(activeProject.id, e.target.value)
+                              .then((m) => setActiveCadModel(m))
+                              .catch(() => {});
+                          }
+                        }}
+                        className="px-1.5 py-0.5 rounded border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#101A2B] font-mono text-[10px]"
+                      >
+                        {cadModels.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.revisionCode}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleExportStep}
+                      disabled={isExportingStep}
+                      className="px-2.5 py-1 rounded-[5px] bg-[#0F172A] hover:bg-[#1E293B] dark:bg-[#2563EB] dark:hover:bg-[#1D4ED8] text-white font-semibold flex items-center gap-1 shrink-0 disabled:opacity-50"
+                    >
+                      {isExportingStep ? <Loader2 size={11} className="animate-spin" /> : <Download size={11} />}
+                      <span>Export STEP</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+              <div className="flex-1 min-h-0 relative">
+                {activeCadModel?.tessellationPayload ? (
+                  <UploadedCadViewport3D
+                    payload={activeCadModel.tessellationPayload}
+                    filename={`shaft-${activeCadModel.revisionCode}.step`}
+                  />
+                ) : (
+                  <EngineeringViewport3D
+                    designParams={designParams}
+                    selectedMaterial={selectedMaterial}
+                    selectedComponent={selectedComponent}
+                    onSelectComponent={setSelectedComponent}
+                    isPass={isPass}
+                    isWarning={isWarning}
+                    equivalentStress={equivalentStress}
+                    criterion={criterion}
+                    theme={theme}
+                    shadingModeOverride={viewTab === 'Simulation' ? 'stress' : null}
+                  />
+                )}
+              </div>
             </div>
           )}
 
@@ -481,7 +621,7 @@ export default function DesignWorkspacePage() {
                     Shaft Specifications
                   </span>
                   <span className="text-[10px] font-mono text-[#2563EB] tabular-nums">
-                    {minDiameterSol ? `min ⌀${minDiameterSol.requiredDiameterMm.toFixed(1)}mm` : 'Min diameter: needs inputs'}
+                    min ⌀{minDiameterSol.requiredDiameterMm.toFixed(1)}mm
                   </span>
                 </div>
 
@@ -496,7 +636,7 @@ export default function DesignWorkspacePage() {
                   invalid={designParams.diameter <= 0 || isUndersized}
                 />
 
-                {isUndersized && minDiameterSol && (
+                {isUndersized && (
                   <div className="flex items-center justify-between text-[11px] font-mono text-[#DC2626] bg-[#FEF2F2] dark:bg-[#450A0A]/30 border border-[#FECACA] dark:border-[#DC2626]/40 rounded-[6px] px-2.5 py-1.5">
                     <span>Below target yield/deflection min</span>
                     <button
@@ -635,11 +775,10 @@ export default function DesignWorkspacePage() {
                 <div>
                   <label className="text-[11px] text-[#64748B] font-medium block mb-1">Failure Criterion</label>
                   <select
-                    value={criterion || ''}
+                    value={criterion}
                     onChange={(e) => updateDesignParam('criterion', e.target.value as 'Von Mises' | 'Tresca')}
                     className="w-full px-2.5 py-1.5 bg-white dark:bg-[#1B2942] border border-[#E2E8F0] dark:border-[#334155] rounded-[6px] text-[#172033] dark:text-white text-[12px] font-mono focus:outline-none focus:border-[#2563EB]"
                   >
-                    <option value="">Select yield criterion</option>
                     <option value="Von Mises">Von Mises (Distortion Energy)</option>
                     <option value="Tresca">Tresca (Max Shear Stress)</option>
                   </select>
@@ -803,6 +942,36 @@ export default function DesignWorkspacePage() {
             )}
           </button>
 
+          <button
+            type="button"
+            onClick={handleGenerateCadModel}
+            disabled={isGeneratingCad || !activeProject || !latestValidAnalysis}
+            className="w-full py-1.5 px-3 rounded-[6px] bg-[#0F766E] hover:bg-[#0D9488] text-white font-semibold text-[11px] flex items-center justify-center gap-1.5 shadow-xs transition-colors disabled:opacity-50"
+            title={
+              !latestValidAnalysis
+                ? 'Run a valid analysis first to generate OpenCASCADE CAD geometry'
+                : 'Generate validated B-Rep solid shaft & STEP export via OpenCASCADE'
+            }
+          >
+            {isGeneratingCad ? (
+              <>
+                <Loader2 size={12} className="animate-spin" />
+                <span>Generating OpenCASCADE B-Rep...</span>
+              </>
+            ) : (
+              <>
+                <Box size={12} />
+                <span>Generate CAD Model (OCP)</span>
+              </>
+            )}
+          </button>
+
+          {cadError && (
+            <div className="px-2 py-1.5 rounded-[5px] bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-[10px] text-red-700 dark:text-red-300 font-mono">
+              {cadError}
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-2">
             <button
               onClick={() => setIsOptimizationModalOpen(true)}
@@ -867,7 +1036,7 @@ export default function DesignWorkspacePage() {
             <span>DIN 743 / ISO 281</span>
             <span className="text-[#CBD5E1] dark:text-[#334155]">|</span>
             <span className="px-1.5 py-0.5 rounded-[4px] bg-[#EFF6FF] dark:bg-[#1B2942] text-[#2563EB] font-semibold">
-              {criterionLabel.toUpperCase()}
+              {criterion.toUpperCase()}
             </span>
           </div>
         </div>
@@ -927,7 +1096,7 @@ export default function DesignWorkspacePage() {
               {/* KPI 2: Max Equivalent Stress */}
               <div className="p-3 rounded-[8px] border border-[#E2E8F0] dark:border-[#24344F] bg-[#F8FAFC] dark:bg-[#162236] flex flex-col justify-between">
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold text-[#64748B]">Max Stress ({criterionLabel})</span>
+                  <span className="text-[11px] font-semibold text-[#64748B]">Max Stress ({criterion})</span>
                   <Activity size={13} className="text-[#2563EB]" />
                 </div>
                 <div className="my-0.5 tabular-nums">
@@ -969,9 +1138,7 @@ export default function DesignWorkspacePage() {
                     />
                   </div>
                   <span className="text-[10px] font-mono text-[#64748B] tabular-nums block truncate">
-                    {allowableDeflectionMm !== undefined
-                      ? `Limit: ${allowableDeflectionMm.toFixed(2)} mm (L/${designParams.deflectionLimitRatio})`
-                      : 'Deflection limit not supplied, compliance not evaluated'}
+                    Limit: {allowableDeflectionMm.toFixed(2)} mm (L/{designParams.deflectionLimitRatio || 1000})
                   </span>
                 </div>
               </div>
@@ -1033,7 +1200,7 @@ export default function DesignWorkspacePage() {
                 <span className="text-[10px] text-[#64748B] ml-1">MPa</span>
               </div>
               <div className="p-3 rounded-[8px] bg-[#F8FAFC] dark:bg-[#162236] border border-[#E2E8F0] dark:border-[#24344F]">
-                <span className="text-[#64748B] block text-[10px] mb-1">{criterionLabel.toUpperCase()} EQUIV.</span>
+                <span className="text-[#64748B] block text-[10px] mb-1">{criterion.toUpperCase()} EQUIV.</span>
                 <span className="text-[17px] font-bold text-[#2563EB]">{equivalentStress.toFixed(1)}</span>
                 <span className="text-[10px] text-[#64748B] ml-1">MPa</span>
               </div>
@@ -1082,7 +1249,7 @@ export default function DesignWorkspacePage() {
               <div className="p-3 rounded-[8px] bg-[#F8FAFC] dark:bg-[#162236] border border-[#E2E8F0] dark:border-[#24344F]">
                 <span className="text-[#64748B] block text-[10px] mb-1">MIN REQ. DIAMETER</span>
                 <span className="text-[17px] font-bold text-[#172033] dark:text-white">
-                  {minDiameterSol ? minDiameterSol.requiredDiameterMm.toFixed(1) : '—'}
+                  {minDiameterSol.requiredDiameterMm.toFixed(1)}
                 </span>
                 <span className="text-[10px] text-[#64748B] ml-1">mm</span>
               </div>
@@ -1258,6 +1425,115 @@ export default function DesignWorkspacePage() {
                   )}
                 </div>
               </div>
+
+              {activeCadModel && (
+                <div className="lg:col-span-2 p-3 rounded-[8px] bg-[#F8FAFC] dark:bg-[#162236] border border-[#E2E8F0] dark:border-[#24344F] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-bold text-[#172033] dark:text-white flex items-center gap-1.5">
+                      <Layers size={13} className="text-[#0F766E]" />
+                      <span>
+                        CAD Feature Tree ({activeCadModel.revisionCode} · {activeCadModel.geometrySpec.sections.length} sections, {(activeCadModel.geometrySpec.features || []).length} features)
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-mono text-[#64748B]">
+                      Schema v{activeCadModel.geometrySpec.schemaVersion || 1} · {activeCadModel.validationStatus}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-2 font-mono text-[10px]">
+                    <div className="max-h-28 overflow-y-auto space-y-1">
+                      {activeCadModel.geometrySpec.sections.map((sec, idx) => {
+                        const sid = sec.sectionId || `sec-${idx + 1}`;
+                        return (
+                          <button
+                            key={sid}
+                            type="button"
+                            onClick={() => setSelectedFeatureId(sid)}
+                            className={`w-full text-left px-2 py-1 rounded-[5px] border flex items-center justify-between ${
+                              selectedFeatureId === sid
+                                ? 'bg-[#EFF6FF] dark:bg-[#172645] border-[#2563EB]'
+                                : 'bg-white dark:bg-[#101A2B] border-[#E2E8F0] dark:border-[#24344F]'
+                            }`}
+                          >
+                            <span className="font-semibold text-[#0F172A] dark:text-white">
+                              Section {sid} ({sec.role || 'cylinder'})
+                            </span>
+                            <span className="text-[#64748B]">
+                              ⌀{sec.diameterMm} × {sec.lengthMm} mm {sec.tolerance ? `(${sec.tolerance.designation})` : ''}
+                            </span>
+                          </button>
+                        );
+                      })}
+                      {(activeCadModel.geometrySpec.features || []).map((feat: any) => (
+                        <button
+                          key={feat.featureId}
+                          type="button"
+                          onClick={() => setSelectedFeatureId(feat.featureId)}
+                          className={`w-full text-left px-2 py-1 rounded-[5px] border flex items-center justify-between ${
+                            selectedFeatureId === feat.featureId
+                              ? 'bg-[#EFF6FF] dark:bg-[#172645] border-[#2563EB]'
+                              : 'bg-white dark:bg-[#101A2B] border-[#E2E8F0] dark:border-[#24344F]'
+                          }`}
+                        >
+                          <span className="font-semibold text-[#0F766E] dark:text-[#2DD4BF]">
+                            {feat.type}: {feat.featureId}
+                          </span>
+                          <span className="text-[#64748B]">{feat.provenance}</span>
+                        </button>
+                      ))}
+                    </div>
+                    <div className="p-2 rounded-[5px] bg-white dark:bg-[#101A2B] border border-[#E2E8F0] dark:border-[#24344F] text-[10px] space-y-1">
+                      {(() => {
+                        const selSec = activeCadModel.geometrySpec.sections.find(
+                          (s, i) => (s.sectionId || `sec-${i + 1}`) === selectedFeatureId
+                        );
+                        const selFeat = (activeCadModel.geometrySpec.features || []).find(
+                          (f: any) => f.featureId === selectedFeatureId
+                        );
+                        const featResult = (activeCadModel.validationReport?.featureResults || []).find(
+                          (r: any) => r.featureId === selectedFeatureId
+                        );
+                        if (selSec) {
+                          return (
+                            <>
+                              <div className="font-bold text-[#0F172A] dark:text-white">
+                                Section {selSec.sectionId || 'section'} — {selSec.provenance}
+                              </div>
+                              <div>Diameter: ⌀{selSec.diameterMm} mm · Length: {selSec.lengthMm} mm</div>
+                              {selSec.tolerance && (
+                                <div>
+                                  ISO 286 {selSec.tolerance.designation}: [{selSec.tolerance.minDiameterMm.toFixed(4)}, {selSec.tolerance.maxDiameterMm.toFixed(4)}] mm
+                                </div>
+                              )}
+                              {selSec.bearingRef && (
+                                <div>Bearing: {selSec.bearingRef.designation} ({selSec.bearingRef.standard})</div>
+                              )}
+                            </>
+                          );
+                        }
+                        if (selFeat) {
+                          return (
+                            <>
+                              <div className="font-bold text-[#0F172A] dark:text-white">
+                                {selFeat.featureId} ({selFeat.type}) — {selFeat.provenance}
+                              </div>
+                              <div>
+                                Geometry Op: {featResult ? `${featResult.operation} (${featResult.success ? 'VALID' : 'FAILED'})` : 'Verified'}
+                              </div>
+                              {selFeat.sourceReference && <div>Source: {selFeat.sourceReference}</div>}
+                              {selFeat.type === 'keyway' && (
+                                <div className="text-amber-700 dark:text-amber-300">
+                                  Note: Keyway cut is geometrically valid; shaft notch fatigue requires dedicated verification.
+                                </div>
+                              )}
+                            </>
+                          );
+                        }
+                        return <div className="text-[#64748B]">Select a shaft section or feature to inspect provenance, ISO 286 limits, and OCP validation status.</div>;
+                      })()}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

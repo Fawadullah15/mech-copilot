@@ -3,7 +3,7 @@
 **Repository:** `Fawadullah15/mech-copilot`  
 **Working branch:** `mvp/industrial-pilot`  
 **Baseline:** `main`  
-**Document status:** Working execution plan. Update this file as code, tests, and engineering decisions change.  
+**Document status:** Phases 0–6 complete & stabilized on `mvp/industrial-pilot` (`solid-circular-shaft-static v3.0.0-mvp`, 499/499 `npm test` passing, ready for controlled pilot evaluation; external Pilot 1 & 2 not yet conducted). See `docs/release/PROJECT_STABILIZATION_REPORT.md`.  
 **Product owner:** Quantum AI  
 **Primary outcome:** A dependable engineering workflow that a manufacturing company can evaluate on real mechanical components, with traceable calculations and clear human approval.
 

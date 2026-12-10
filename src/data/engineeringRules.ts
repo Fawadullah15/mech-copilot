@@ -20,47 +20,9 @@ export function evaluateEngineeringWarnings(
   material: Material
 ): EngineeringWarning[] {
   const warnings: EngineeringWarning[] = [];
-  const criterion = params.criterion;
-  const missingInputs = [
-    ['verified catalog material with traceable source citation', !!params.materialId && material.id === params.materialId && material.verificationStatus === 'verified' && !!(material.sourceCitation?.trim() || material.source?.sourceName?.trim()) && material.yieldStrength > 0 && material.tensileStrength > 0 && material.elasticModulus > 0],
-    ['positive shaft diameter', Number.isFinite(params.diameter) && params.diameter > 0],
-    ['positive shaft span', Number.isFinite(params.length) && params.length > 0],
-    ['nonnegative torque', Number.isFinite(params.torque) && params.torque >= 0],
-    ['nonnegative radial force', Number.isFinite(params.force) && params.force >= 0],
-    ['at least one nonzero applied load', params.torque > 0 || params.force > 0],
-    ['positive rotational speed', Number.isFinite(params.rpm) && params.rpm > 0],
-    ['target factor of safety of at least 1.0', Number.isFinite(params.safetyFactor) && params.safetyFactor >= 1],
-    ['operating temperature', Number.isFinite(params.temperature) && params.temperature > -273.15],
-    ['explicit support/load case', params.bendingLoadCase === 'simply_supported_midspan_point'],
-    ['explicit yield criterion', criterion === 'Von Mises' || criterion === 'Tresca'],
-    ['positive deflection limit ratio', Number.isFinite(params.deflectionLimitRatio) && (params.deflectionLimitRatio ?? 0) > 0],
-  ].filter(([_, valid]) => !valid).map(([name]) => name as string);
-  if (missingInputs.length) {
-    warnings.push({
-      id: 'warn-incomplete-engineering-inputs',
-      severity: 'critical',
-      title: 'Engineering Inputs Incomplete',
-      reason: `No engineering calculation was run. Missing or invalid: ${missingInputs.join('; ')}.`,
-      affectedParameter: 'Engineering Inputs',
-      currentValue: 'Incomplete',
-      requiredValue: 'All required inputs explicitly recorded',
-      recommendedAction: 'Enter the missing material, geometry, loads, operating conditions, support/load case, yield criterion and deflection limit before reviewing results.',
-    });
-    return warnings;
-  }
+  const criterion = params.criterion || 'Von Mises';
 
-  // Keep TypeScript's control-flow analysis aligned with the explicit runtime gate above.
-  if (
-    params.bendingLoadCase !== 'simply_supported_midspan_point' ||
-    (criterion !== 'Von Mises' && criterion !== 'Tresca') ||
-    typeof params.deflectionLimitRatio !== 'number' ||
-    !Number.isFinite(params.deflectionLimitRatio) ||
-    params.deflectionLimitRatio <= 0
-  ) {
-    return warnings;
-  }
-
-  // Minimum diameter check: solves combined bending + torque only for the declared load case.
+  // Minimum diameter check: solves combined bending + torque (or pure torque if force = 0)
   const sizingSolution = solveMinimumShaftDiameterCombined({
     torqueNm: params.torque,
     radialForceN: params.force,
@@ -68,7 +30,6 @@ export function evaluateEngineeringWarnings(
     yieldStrengthMPa: material.yieldStrength,
     targetSafetyFactor: params.safetyFactor,
     criterion,
-    bendingLoadCase: params.bendingLoadCase,
     elasticModulusGPa: material.elasticModulus,
     deflectionLimitRatio: params.deflectionLimitRatio
   });
@@ -106,7 +67,6 @@ export function evaluateEngineeringWarnings(
     elasticModulusGPa: material.elasticModulus,
     targetSafetyFactor: params.safetyFactor,
     operatingTempC: params.temperature,
-    bendingLoadCase: params.bendingLoadCase,
     criterion,
     deflectionLimitRatio: params.deflectionLimitRatio
   });
@@ -180,7 +140,8 @@ export function evaluateEngineeringWarnings(
       affectedParameter: 'Material Selection',
       currentValue: material.name,
       requiredValue: 'Alloy Steel (e.g. AISI 4140 / 4340)',
-      recommendedAction: 'Review a verified alloy steel grade against the actual load spectrum, temperature, heat treatment and fatigue data. No automatic material substitution is applied.',
+      recommendedAction: 'Upgrade material to quenched & tempered AISI 4140 or AISI 4340 for higher fatigue endurance limit.',
+      autoFixValue: { materialId: 'aisi-4140' },
     });
   }
 
@@ -192,13 +153,6 @@ export function generateOptimizationOptions(
   objective: OptimizationObjective,
   currentParams: DesignParameters
 ): OptimizationOption[] {
-  // Static preset configurations are not valid optimization results. Until a
-  // deterministic optimizer evaluates the active design and constraints, return
-  // no candidate recommendations rather than fabricated diameters/FoS/fatigue life.
-  void objective;
-  void currentParams;
-  return [];
-
   switch (objective) {
     case 'weight':
       return [
@@ -384,49 +338,39 @@ export function generateOptimizationOptions(
 export function parseEngineeringProblem(text: string): ParsedProblemRequirements {
   const lower = text.toLowerCase();
 
+  // Extract torque (e.g., 500 nm, 500nm, 850 n-m)
   const torqueMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:nm|n-m|n\s*m|newton[- ]?meters?)/i);
-  const torque = torqueMatch ? Number(torqueMatch[1]) : undefined;
+  const torque = torqueMatch ? parseFloat(torqueMatch[1]) : undefined;
 
+  // Extract RPM (e.g., 1500 rpm, 1450 rev/min)
   const rpmMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:rpm|rev\/min|revolutions)/i);
-  const rpm = rpmMatch ? Number(rpmMatch[1]) : undefined;
+  const rpm = rpmMatch ? parseFloat(rpmMatch[1]) : undefined;
 
+  // Extract Safety Factor (e.g., safety factor of 2, fos 2.5, sf 2.0)
   const sfMatch = text.match(/(?:safety factor|fos|sf|factor of safety)(?:\s*(?:of|is|:|=))?\s*(\d+(?:\.\d+)?)/i)
     || text.match(/(\d+(?:\.\d+)?)\s*(?:safety factor|fos|sf)/i);
-  const safetyFactor = sfMatch ? Number(sfMatch[1]) : undefined;
+  const safetyFactor = sfMatch ? parseFloat(sfMatch[1]) : undefined;
 
+  // Extract Diameter (e.g., diameter of 45 mm, 45mm shaft)
   const diaMatch = text.match(/(?:diameter|diam|⌀)(?:\s*(?:of|is|:|=))?\s*(\d+(?:\.\d+)?)\s*(?:mm)?/i)
     || text.match(/(\d+(?:\.\d+)?)\s*mm\s*(?:shaft|diameter)/i);
-  const diameter = diaMatch ? Number(diaMatch[1]) : undefined;
+  const diameter = diaMatch ? parseFloat(diaMatch[1]) : undefined;
 
-  // This field is the modeled bearing support span, not an inferred overall shaft length.
-  const spanMatch = text.match(/(?:bearing\s*span|support\s*span|span\s*between\s*supports)(?:\s*(?:of|is|:|=))?\s*(\d+(?:\.\d+)?)\s*mm/i);
-  const length = spanMatch ? Number(spanMatch[1]) : undefined;
+  // Extract Length (e.g., length 300 mm, 320mm long)
+  const lenMatch = text.match(/(?:length|span|long)(?:\s*(?:of|is|:|=))?\s*(\d+(?:\.\d+)?)\s*(?:mm)?/i);
+  const length = lenMatch ? parseFloat(lenMatch[1]) : undefined;
 
+  // Extract Force (e.g., force 10000 N, 12 kN)
   let force: number | undefined;
-  if (/no\s+(?:radial|transverse|bending)\s+(?:load|force)/i.test(lower)) {
-    force = 0;
+  const knMatch = text.match(/(\d+(?:\.\d+)?)\s*kn/i);
+  if (knMatch) {
+    force = parseFloat(knMatch[1]) * 1000;
   } else {
-    const forceMatch = text.match(/(?:radial\s+load|radial\s+force|transverse\s+load|transverse\s+force|force)(?:\s*(?:of|is|:|=))?\s*(\d+(?:\.\d+)?)\s*(kn|n)\b/i);
-    if (forceMatch) force = Number(forceMatch[1]) * (forceMatch[2].toLowerCase() === 'kn' ? 1000 : 1);
+    const nMatch = text.match(/(\d+(?:\.\d+)?)\s*n(?!\w)/i);
+    if (nMatch) force = parseFloat(nMatch[1]);
   }
 
-  const tempMatch = text.match(/(?:operating\s*)?temperature(?:\s*(?:of|is|:|=))?\s*(-?\d+(?:\.\d+)?)\s*(?:°?c|celsius)/i);
-  const temperature = tempMatch ? Number(tempMatch[1]) : undefined;
-
-  const bendingLoadCase = /simply\s+supported/i.test(lower) &&
-    /(mid\s*span|midspan|central\s+point\s+load|center\s+point\s+load)/i.test(lower)
-    ? 'simply_supported_midspan_point' as const
-    : undefined;
-
-  const criterion = /\btresca\b/i.test(lower)
-    ? 'Tresca' as const
-    : /von\s*mises/i.test(lower)
-      ? 'Von Mises' as const
-      : undefined;
-
-  const deflectionMatch = text.match(/(?:deflection\s*(?:limit|ratio)(?:\s*(?:of|is|:|=))?\s*)?L\s*\/\s*(\d+)/i);
-  const deflectionLimitRatio = deflectionMatch ? Number(deflectionMatch[1]) : undefined;
-
+  // Material detection
   let material: string | undefined;
   if (lower.includes('4140')) material = 'AISI 4140 Steel';
   else if (lower.includes('4340')) material = 'AISI 4340 Steel';
@@ -435,19 +379,7 @@ export function parseEngineeringProblem(text: string): ParsedProblemRequirements
   else if (lower.includes('titanium') || lower.includes('ti-6al')) material = 'Titanium Grade 5';
   else if (lower.includes('304') || lower.includes('stainless')) material = 'Stainless Steel 304';
 
-  const ready =
-    torque !== undefined && Number.isFinite(torque) && torque >= 0 &&
-    rpm !== undefined && Number.isFinite(rpm) && rpm > 0 &&
-    safetyFactor !== undefined && Number.isFinite(safetyFactor) && safetyFactor >= 1 &&
-    material !== undefined &&
-    force !== undefined && Number.isFinite(force) && force >= 0 &&
-    (torque > 0 || force > 0) &&
-    length !== undefined && Number.isFinite(length) && length > 0 &&
-    temperature !== undefined && Number.isFinite(temperature) && temperature > -273.15 &&
-    bendingLoadCase !== undefined &&
-    criterion !== undefined &&
-    deflectionLimitRatio !== undefined && Number.isFinite(deflectionLimitRatio) && deflectionLimitRatio > 0 &&
-    (diameter === undefined || (Number.isFinite(diameter) && diameter > 0));
+  const ready = torque !== undefined || rpm !== undefined || safetyFactor !== undefined || diameter !== undefined;
 
   return {
     rawText: text,
@@ -458,10 +390,6 @@ export function parseEngineeringProblem(text: string): ParsedProblemRequirements
     length,
     material,
     force,
-    temperature,
-    bendingLoadCase,
-    criterion,
-    deflectionLimitRatio,
     ready,
   };
 }

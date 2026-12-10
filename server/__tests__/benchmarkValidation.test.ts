@@ -29,13 +29,7 @@ describe('Prompt 11: Five-Component Industrial Benchmark & Engineering Accuracy 
     const venvPy = path.resolve(process.cwd(), 'server/workers/.venv/Scripts/python.exe');
     const pyBin = fs.existsSync(venvPy) ? venvPy : 'python';
     const scriptPath = path.resolve(process.cwd(), 'server/__tests__/fixtures/generateOcpFixtures.py');
-    try {
-      execFileSync(pyBin, [scriptPath, fixtureDir], { windowsHide: true, stdio: 'pipe' });
-    } catch {
-      // Native OpenCASCADE bindings are optional in the Node-only CI image.
-      fs.rmSync(fixtureDir, { recursive: true, force: true });
-      fixtureDir = '';
-    }
+    execFileSync(pyBin, [scriptPath, fixtureDir], { windowsHide: true, stdio: 'pipe' });
 
     await new Promise<void>((resolve) => {
       server = app.listen(0, () => {
@@ -191,11 +185,7 @@ describe('Prompt 11: Five-Component Industrial Benchmark & Engineering Accuracy 
 
   // ── 2. Five-Component Campaign, Evidence, Analysis, Discrepancy & Reports ────
   describe('2. Full Five-Component Campaign Workflow (With Real OCP Fixtures & Incomplete States)', () => {
-    it('supports campaign creation, 5-component tracking, immutable reference ingestion, multi-domain validation, corrective actions, and 21-section report', async (t) => {
-      if (!fixtureDir || !fs.existsSync(path.join(fixtureDir, 'stepped_shaft.step'))) {
-        t.skip('OpenCASCADE Python bindings are not installed; native STEP fixture campaign is not run.');
-        return;
-      }
+    it('supports campaign creation, 5-component tracking, immutable reference ingestion, multi-domain validation, corrective actions, and 21-section report', async () => {
       const { owner, engineer, workspaceId } = setupCompanyWorkspace('alpha');
       const projectId = await createProject(owner.token, workspaceId, '5-Component Benchmark Project');
 

@@ -10,8 +10,7 @@ import {
   DeflectionResultData,
   PowerResultData,
   SafetyFactorResultData,
-  CompositeShaftAnalysisResult,
-  ShaftBendingLoadCase
+  CompositeShaftAnalysisResult
 } from '../types/engineering';
 import {
   calculateShaftTorsion,
@@ -30,7 +29,7 @@ export interface ShaftStressToolInput {
   diameterUnit?: LengthUnit;
   yieldStrength?: number;
   yieldStrengthUnit?: StressUnit;
-  targetSafetyFactor: number;
+  targetSafetyFactor?: number;
 }
 
 export interface RequiredDiameterToolInput {
@@ -40,11 +39,10 @@ export interface RequiredDiameterToolInput {
   allowableShearStressUnit?: StressUnit;
   yieldStrength?: number;
   yieldStrengthUnit?: StressUnit;
-  safetyFactor: number;
+  safetyFactor?: number;
 }
 
 export interface BendingStressToolInput {
-  loadCase?: ShaftBendingLoadCase;
   force?: number;
   forceUnit?: ForceUnit;
   length?: number;
@@ -64,7 +62,6 @@ export interface PowerToolInput {
 }
 
 export interface DeflectionToolInput {
-  loadModel: ShaftBendingLoadCase;
   force: number;
   forceUnit?: ForceUnit;
   length: number;
@@ -73,7 +70,6 @@ export interface DeflectionToolInput {
   diameterUnit?: LengthUnit;
   elasticModulus: number;
   elasticModulusUnit?: StressUnit;
-  deflectionLimitRatio?: number;
 }
 
 export interface FactorOfSafetyToolInput {
@@ -86,7 +82,6 @@ export interface FactorOfSafetyToolInput {
 export interface FullShaftAnalysisToolInput {
   torqueNm: number;
   radialForceN: number;
-  bendingLoadCase: ShaftBendingLoadCase;
   diameterMm: number;
   lengthMm: number;
   rpm: number;
@@ -94,9 +89,8 @@ export interface FullShaftAnalysisToolInput {
   tensileStrengthMPa: number;
   elasticModulusGPa: number;
   targetSafetyFactor: number;
-  operatingTempC: number;
-  criterion: YieldCriterion;
-  deflectionLimitRatio: number;
+  operatingTempC?: number;
+  criterion?: YieldCriterion;
 }
 
 /**
@@ -132,7 +126,7 @@ export function calculateRequiredShaftDiameter(
     input.torqueUnit || 'N·m',
     input.allowableShearStress,
     input.yieldStrength,
-    input.safetyFactor
+    input.safetyFactor || 2.0
   );
 }
 
@@ -143,7 +137,6 @@ export function calculateBendingStress(
   input: BendingStressToolInput
 ): EngineeringCalculationResult<BendingResultData> {
   return calculateShaftBending({
-    loadCase: input.loadCase,
     bendingMoment: input.bendingMoment !== undefined
       ? { value: input.bendingMoment, unit: input.bendingMomentUnit || 'N·m' }
       : undefined,
@@ -179,12 +172,10 @@ export function calculateDeflection(
   input: DeflectionToolInput
 ): EngineeringCalculationResult<DeflectionResultData> {
   return calculateShaftDeflection({
-    loadModel: input.loadModel,
     force: { value: input.force, unit: input.forceUnit || 'N' },
     length: { value: input.length, unit: input.lengthUnit || 'mm' },
     diameter: { value: input.diameter, unit: input.diameterUnit || 'mm' },
-    elasticModulus: { value: input.elasticModulus, unit: input.elasticModulusUnit || 'GPa' },
-    deflectionLimitRatio: input.deflectionLimitRatio
+    elasticModulus: { value: input.elasticModulus, unit: input.elasticModulusUnit || 'GPa' }
   });
 }
 
@@ -211,7 +202,6 @@ export function runFullShaftAnalysis(
   return calculateFullShaftAnalysis({
     torqueNm: input.torqueNm,
     radialForceN: input.radialForceN,
-    bendingLoadCase: input.bendingLoadCase,
     diameterMm: input.diameterMm,
     lengthMm: input.lengthMm,
     rpm: input.rpm,
@@ -219,8 +209,7 @@ export function runFullShaftAnalysis(
     tensileStrengthMPa: input.tensileStrengthMPa,
     elasticModulusGPa: input.elasticModulusGPa,
     targetSafetyFactor: input.targetSafetyFactor,
-    operatingTempC: input.operatingTempC,
-    criterion: input.criterion,
-    deflectionLimitRatio: input.deflectionLimitRatio
+    operatingTempC: input.operatingTempC || 20,
+    criterion: input.criterion || 'Von Mises'
   });
 }

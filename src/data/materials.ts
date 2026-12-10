@@ -20,7 +20,7 @@ export const materials: Material[] = [
     maxOperatingTempC: 425,
     machinabilityPercent: 65,
     costCategory: 'Medium',
-    verificationStatus: 'verified',
+    verificationStatus: 'unverified',
     sourceCitation: 'ASM Handbook Vol. 1: Properties and Selection: Irons, Steels, and High-Performance Alloys; ASTM A322 Standard Specification for Alloy Steel Bars',
     assumptions: [
       'Isotropic linear elastic behavior at room temperature (20°C)',
@@ -52,7 +52,7 @@ export const materials: Material[] = [
     maxOperatingTempC: 300,
     machinabilityPercent: 64,
     costCategory: 'Low',
-    verificationStatus: 'verified',
+    verificationStatus: 'unverified',
     sourceCitation: 'ASM Handbook Vol. 1: Properties and Selection; ASTM A108 Standard Specification for Steel Bar, Carbon and Alloy, Cold-Finished',
     assumptions: [
       'Tested at 20°C room temperature in longitudinal rolling direction',
@@ -84,7 +84,7 @@ export const materials: Material[] = [
     maxOperatingTempC: 150,
     machinabilityPercent: 90,
     costCategory: 'Medium',
-    verificationStatus: 'verified',
+    verificationStatus: 'unverified',
     sourceCitation: 'MMPDS-14 (Metallic Materials Properties Development and Standardization), Section 3; ASTM B221',
     assumptions: [
       'T6 precipitation aged temper state',
@@ -116,7 +116,7 @@ export const materials: Material[] = [
     maxOperatingTempC: 800,
     machinabilityPercent: 45,
     costCategory: 'Medium',
-    verificationStatus: 'verified',
+    verificationStatus: 'unverified',
     sourceCitation: 'ASM Handbook Vol. 13A: Corrosion: Fundamentals, Testing, and Protection; ASTM A276 Standard Specification for Stainless Steel Bars',
     assumptions: [
       'Fully austenitic microstructure (non-magnetic)',
@@ -149,7 +149,7 @@ export const materials: Material[] = [
     maxOperatingTempC: 400,
     machinabilityPercent: 22,
     costCategory: 'Very High',
-    verificationStatus: 'verified',
+    verificationStatus: 'unverified',
     sourceCitation: 'MMPDS-14 Section 5; ASTM B348 Standard Specification for Titanium and Titanium Alloy Bars and Billets',
     assumptions: [
       'Alpha-beta dual phase annealed state',
@@ -182,7 +182,7 @@ export const materials: Material[] = [
     maxOperatingTempC: 400,
     machinabilityPercent: 50,
     costCategory: 'Medium',
-    verificationStatus: 'verified',
+    verificationStatus: 'unverified',
     sourceCitation: 'ASM Specialty Handbook: Carbon and Alloy Steels; ASTM A322; MIL-HDBK-5J',
     assumptions: [
       'Deep through-hardened tempered martensite microstructure',
@@ -215,7 +215,7 @@ export const materials: Material[] = [
     maxOperatingTempC: 650,
     machinabilityPercent: 12,
     costCategory: 'Very High',
-    verificationStatus: 'verified',
+    verificationStatus: 'unverified',
     sourceCitation: 'Special Metals Corporation Inconel Alloy 718 Technical Bulletin; AMS 5662; MMPDS-14 Section 6',
     assumptions: [
       'Full precipitation hardening gamma-prime and gamma-double-prime phases',
@@ -246,7 +246,7 @@ export const materials: Material[] = [
     maxOperatingTempC: 230,
     machinabilityPercent: 70,
     costCategory: 'Medium',
-    verificationStatus: 'verified',
+    verificationStatus: 'unverified',
     sourceCitation: 'Copper Development Association (CDA) Alloy C93200 Technical Data; ASTM B505',
     assumptions: [
       'Uniform distribution of lead phase for lubricity',
@@ -277,7 +277,7 @@ export const materials: Material[] = [
     maxOperatingTempC: 800,
     machinabilityPercent: 40,
     costCategory: 'High',
-    verificationStatus: 'verified',
+    verificationStatus: 'unverified',
     sourceCitation: 'ASM Handbook Vol. 13B: Corrosion: Materials; ASTM A276; EN 10088-3',
     assumptions: [
       'Molybdenum-stabilized austenitic matrix (2.0-3.0% Mo)',
@@ -308,7 +308,7 @@ export const materials: Material[] = [
     maxOperatingTempC: 100,
     machinabilityPercent: 70,
     costCategory: 'High',
-    verificationStatus: 'verified',
+    verificationStatus: 'unverified',
     sourceCitation: 'MMPDS-14 Section 3; ASTM B221; Aluminum Association Standards and Data',
     assumptions: [
       'T651 temper state with uniform zinc/magnesium/copper precipitate distribution',

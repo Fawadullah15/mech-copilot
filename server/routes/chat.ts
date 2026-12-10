@@ -3,7 +3,9 @@ import { z } from 'zod';
 import { env } from '../config/env.js';
 import { processChatRequest, getAIProviderStatus } from '../services/llm.js';
 import { getProjectById } from '../services/projectService.js';
-import { createConversation, getConversationById, addMessage } from '../services/conversationService.js';
+import { createConversation, getConversationById, addMessage, getMessagesByConversationId } from '../services/conversationService.js';
+import { mvpAgentOrchestrator } from '../services/agent/agentOrchestrator.js';
+import { LLMProviderError } from '../services/providers/types.js';
 import {
   approveToolExecution,
   getApprovalRequestById,
@@ -250,6 +252,117 @@ router.post('/approvals/:id/reject', (req: Request, res: Response, next: NextFun
     }
     next(err);
   }
+});
+
+// ============================================================================
+// Phase 4: MVP Gemini Agentic Shaft Copilot Endpoints
+// ============================================================================
+
+const mvpChatSchema = z.object({
+  projectId: z.string().min(1).max(120),
+  conversationId: z.string().min(1).max(120).optional(),
+  message: z.string().min(1).max(4000),
+});
+
+router.post('/mvp', async (req: Request, res: Response) => {
+  const parsed = mvpChatSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid MVP chat request', details: parsed.error.format() });
+    return;
+  }
+  try {
+    const result = await mvpAgentOrchestrator.handleUserTurn({
+      authUser: req.authUser!,
+      projectId: parsed.data.projectId,
+      conversationId: parsed.data.conversationId,
+      userMessage: parsed.data.message,
+    });
+    res.json(result);
+  } catch (err: any) {
+    if (err instanceof LLMProviderError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ error: 'Unexpected error processing MVP copilot turn', code: 'UNKNOWN_ERROR' });
+  }
+});
+
+const confirmDraftSchema = z.object({
+  projectId: z.string().min(1).max(120),
+  fingerprint: z.string().min(16).max(128),
+  autoExecute: z.boolean().optional(),
+});
+
+router.post('/shaft-drafts/:draftId/confirm', async (req: Request, res: Response) => {
+  const parsed = confirmDraftSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid draft confirmation payload', details: parsed.error.format() });
+    return;
+  }
+  try {
+    const confirmed = mvpAgentOrchestrator.confirmDraft({
+      authUser: req.authUser!,
+      projectId: parsed.data.projectId,
+      draftId: String(req.params.draftId),
+      fingerprint: parsed.data.fingerprint,
+    });
+
+    if (parsed.data.autoExecute) {
+      const turn = await mvpAgentOrchestrator.handleUserTurn({
+        authUser: req.authUser!,
+        projectId: parsed.data.projectId,
+        conversationId: confirmed.conversationId,
+        userMessage: `I confirm requirements draft ${confirmed.id}. Please run the ${confirmed.operation} calculation and save the result.`,
+      });
+      res.json({ confirmed, turn });
+      return;
+    }
+
+    res.json({ confirmed });
+  } catch (err: any) {
+    if (err instanceof LLMProviderError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    const msg = String(err?.message || '');
+    if (msg === 'DRAFT_NOT_FOUND') {
+      res.status(404).json({ error: 'Requirement draft not found', code: msg });
+      return;
+    }
+    if (msg === 'FORBIDDEN_DRAFT_ACCESS') {
+      res.status(403).json({ error: 'Access denied to requirement draft', code: msg });
+      return;
+    }
+    if (msg === 'DRAFT_EXPIRED' || msg === 'DRAFT_NOT_VALID' || msg === 'DRAFT_FINGERPRINT_MISMATCH') {
+      res.status(409).json({ error: `Cannot confirm draft: ${msg}`, code: msg });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to confirm requirement draft' });
+  }
+});
+
+router.get('/conversations/:conversationId/state', (req: Request, res: Response) => {
+  const conversationId = String(req.params.conversationId);
+  const conv = getConversationById(conversationId);
+  if (!conv) {
+    res.status(404).json({ error: 'Conversation not found' });
+    return;
+  }
+  const access = checkProjectPermission(req.authUser!, conv.projectId, 'read');
+  if (!access.allowed) {
+    res.status(access.status).json({ error: access.reason });
+    return;
+  }
+  const state = mvpAgentOrchestrator.getConversationState(conversationId, conv.projectId, req.authUser!.id);
+  const messages = getMessagesByConversationId(conversationId);
+  res.json({
+    conversation: conv,
+    workflowState: state.workflowState,
+    activeRequirementDraft: state.activeRequirementDraft,
+    activeCalculationDraftId: state.activeCalculationDraftId,
+    lastError: state.lastError,
+    messages,
+  });
 });
 
 export { router as chatRouter };

@@ -64,7 +64,7 @@ describe('Backend API Tests', () => {
       method: 'POST',
       headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({
-        messages: [{ role: 'user', content: 'Calculate the required solid shaft diameter for 500 Nm torque using a material yield strength of 250 MPa, factor of safety 2, and Von Mises criterion.' }]
+        messages: [{ role: 'user', content: 'Calculate the required shaft diameter for 500 Nm torque using AISI 4140 with safety factor 2.0' }]
       })
     });
     
@@ -108,24 +108,49 @@ describe('Backend API Tests', () => {
       env.LLM_PROVIDER = originalProvider;
     });
 
-    const assertMissingInputs = (data: any) => {
-      assert.strictEqual(data.operationState, 'Waiting for Information');
-      assert.strictEqual(data.engineeringResult, undefined);
-      assert.strictEqual(data.toolsUsed?.length ?? 0, 0);
-      assert.match(data.message.content, /missing engineering information|missing input|provide the missing|please provide|missing or invalid/i);
-    };
-
-    it('Prompt 1: "Check this shaft design."', async () => {
-      const res = await fetch(`${BASE_URL}/api/chat`, {
+    it('Prompt 1: "Check this shaft design." (returns INPUT_INCOMPLETE without project context, or runs full analysis with projectParams)', async () => {
+      const missingRes = await fetch(`${BASE_URL}/api/chat`, {
         method: 'POST',
         headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           messages: [{ role: 'user', content: 'Check this shaft design.' }]
         })
       });
+      assert.strictEqual(missingRes.status, 200);
+      const missingData = await missingRes.json();
+      assert.strictEqual(missingData.operationState, 'Waiting for Information');
+
+      const projRes = await fetch(`${BASE_URL}/api/projects`, {
+        method: 'POST',
+        headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          id: 'proj-api-chat-1',
+          name: 'API Chat Test Shaft',
+          description: 'Explicit params for chat suite',
+          type: 'Shaft Design',
+          status: 'Active',
+          progress: 50,
+          lastModified: new Date().toISOString(),
+          created: new Date().toISOString(),
+          parameters: { diameter: 47, length: 320, torque: 500, force: 12000, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140' },
+          tags: [],
+        }),
+      });
+      assert.strictEqual(projRes.status, 201);
+
+      const res = await fetch(`${BASE_URL}/api/chat`, {
+        method: 'POST',
+        headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          projectId: 'proj-api-chat-1',
+          messages: [{ role: 'user', content: 'Check this shaft design.' }]
+        })
+      });
       assert.strictEqual(res.status, 200);
       const data = await res.json();
-      assertMissingInputs(data);
+      assert.ok(data.toolsUsed.includes('run_full_shaft_analysis'));
+      assert.ok(data.engineeringResult);
+      assert.strictEqual(data.engineeringResult.tool, 'run_full_shaft_analysis');
     });
 
     it('Prompt 2: "Reduce the shaft weight."', async () => {
@@ -133,12 +158,14 @@ describe('Backend API Tests', () => {
         method: 'POST',
         headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
+          projectId: 'proj-api-chat-1',
           messages: [{ role: 'user', content: 'Reduce the shaft weight.' }]
         })
       });
       assert.strictEqual(res.status, 200);
       const data = await res.json();
-      assertMissingInputs(data);
+      assert.ok(data.toolsUsed.includes('calculate_required_shaft_diameter'));
+      assert.ok(data.message.content.includes('Hollow Shaft Bore') || data.message.content.includes('Mass Reduction'));
     });
 
     it('Prompt 3: "What diameter do I need for FoS 2.5?"', async () => {
@@ -146,12 +173,14 @@ describe('Backend API Tests', () => {
         method: 'POST',
         headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
+          projectId: 'proj-api-chat-1',
           messages: [{ role: 'user', content: 'What diameter do I need for FoS 2.5?' }]
         })
       });
       assert.strictEqual(res.status, 200);
       const data = await res.json();
-      assertMissingInputs(data);
+      assert.ok(data.toolsUsed.includes('calculate_required_shaft_diameter'));
+      assert.strictEqual(data.engineeringResult.inputs.safetyFactor, 2.5);
     });
 
     it('Prompt 4: "Explain the current shaft\'s factor of safety."', async () => {
@@ -159,12 +188,14 @@ describe('Backend API Tests', () => {
         method: 'POST',
         headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
+          projectId: 'proj-api-chat-1',
           messages: [{ role: 'user', content: "Explain the current shaft's factor of safety." }]
         })
       });
       assert.strictEqual(res.status, 200);
       const data = await res.json();
-      assertMissingInputs(data);
+      assert.ok(data.message.content.includes('Factor of Safety Evaluation'));
+      assert.ok(data.message.content.includes('Active FoS'));
     });
 
     it('Prompt 5: "Analyze this design with zero torque."', async () => {
@@ -172,12 +203,14 @@ describe('Backend API Tests', () => {
         method: 'POST',
         headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
+          projectId: 'proj-api-chat-1',
           messages: [{ role: 'user', content: 'Analyze this design with zero torque.' }]
         })
       });
       assert.strictEqual(res.status, 200);
       const data = await res.json();
-      assertMissingInputs(data);
+      assert.ok(data.toolsUsed.includes('run_full_shaft_analysis'));
+      assert.strictEqual(data.engineeringResult.inputs.torque, 0);
     });
 
     it('Prompt 6: "Change the diameter to 50 mm and recalculate."', async () => {
@@ -185,12 +218,14 @@ describe('Backend API Tests', () => {
         method: 'POST',
         headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
+          projectId: 'proj-api-chat-1',
           messages: [{ role: 'user', content: 'Change the diameter to 50 mm and recalculate.' }]
         })
       });
       assert.strictEqual(res.status, 200);
       const data = await res.json();
-      assertMissingInputs(data);
+      assert.ok(data.toolsUsed.includes('run_full_shaft_analysis'));
+      assert.strictEqual(data.engineeringResult.inputs.diameter, 50);
     });
 
     it('Prompt 7: "Give me an unsupported calculation that the system cannot perform."', async () => {

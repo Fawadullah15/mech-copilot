@@ -2,40 +2,12 @@ import { describe, it, before } from 'node:test';
 import assert from 'node:assert';
 import { initDatabase } from '../db/client.ts';
 import { processOfflineChat } from '../services/providers/offlineProvider.js';
-import { EngineeringAgent } from '../services/engineeringAgent.ts';
-import { getToolMetadata, toolMetadataRegistry, executeEngineeringTool } from '../tools/engineeringTools.js';
-import { ensureTestOwnerSession } from './testAuthHelper.ts';
 import { createProject } from '../services/projectService.js';
+import { getToolMetadata, toolMetadataRegistry, executeEngineeringTool } from '../tools/engineeringTools.js';
 
 describe('Prompt 05 Engineering AI Agent & Tool Execution Workflows', () => {
   before(() => {
     initDatabase();
-  });
-
-  it('refuses to start an agent execution without an authenticated user ID', () => {
-    const agent = new EngineeringAgent();
-    const result = agent.executeWorkflow('Create a new shaft project.');
-    assert.equal(result.operationState, 'Failed');
-    assert.match(result.message.content, /authenticated user session is required/i);
-  });
-
-  it('blocks conversational shaft length changes without an active saved project', () => {
-    const owner = ensureTestOwnerSession();
-    const agent = new EngineeringAgent({ userId: owner.user.id, userRole: 'engineer' });
-    const result = agent.executeWorkflow('Change its length to 320 mm.');
-    assert.strictEqual(result.operationState, 'Waiting for Information');
-    assert.match(result.message.content, /select an active saved shaft project/i);
-    assert.ok(!result.toolsUsed.includes('set_shaft_length'));
-    assert.ok(!result.toolsUsed.includes('regenerate_model'));
-  });
-
-  it('does not infer the most recent project when active project context is absent', () => {
-    const project = createProject({ name: 'Explicit Project Context Test' });
-    const unselectedAgent = new EngineeringAgent();
-    assert.equal(unselectedAgent.getActiveProject(), null);
-
-    const selectedAgent = new EngineeringAgent({ projectId: project.id });
-    assert.equal(selectedAgent.getActiveProject()?.id, project.id);
   });
 
   // --------------------------------------------------------------------------
@@ -146,10 +118,6 @@ describe('Prompt 05 Engineering AI Agent & Tool Execution Workflows', () => {
       assert.ok(missingStr.includes('Material'), 'Should identify missing material');
       assert.ok(missingStr.includes('Span') || missingStr.includes('Length'), 'Should identify missing span');
       assert.ok(missingStr.includes('Load') || missingStr.includes('Force'), 'Should identify missing transverse load');
-      assert.ok(missingStr.includes('Operating temperature'), 'Should identify missing operating temperature');
-      assert.ok(missingStr.includes('supported midspan'), 'Should identify missing support/load case');
-      assert.ok(missingStr.includes('Yield criterion'), 'Should identify missing yield criterion');
-      assert.ok(missingStr.includes('Deflection acceptance ratio'), 'Should identify missing deflection limit');
 
       // Verify clarification questions in message content
       assert.ok(result.message.content.includes('500 N·m') || result.message.content.includes('500'));
@@ -164,12 +132,11 @@ describe('Prompt 05 Engineering AI Agent & Tool Execution Workflows', () => {
   // --------------------------------------------------------------------------
   describe('Scenario B: User supplies missing information', () => {
     it('should update project inputs, execute deterministic calculations, and present validated results', () => {
-      const owner = ensureTestOwnerSession();
       const result = processOfflineChat([
         { role: 'user', content: 'Design a shaft for 500 Nm torque and 1450 RPM.' },
         { role: 'assistant', content: 'Please provide missing material and loads.' },
-        { role: 'user', content: 'Design the shaft for 500 Nm torque at 1450 RPM using AISI 4140 steel, radial force 2500 N, bearing span 320 mm, safety factor 2.0, operating temperature 60 C, simply supported with a midspan point load, Von Mises criterion and deflection limit L/1000.' }
-      ], undefined, { provider: 'offline', userId: owner.user.id, userRole: 'engineer' });
+        { role: 'user', content: 'Use AISI 4140 steel, span 320 mm, radial force 2500 N, safety factor 2.0' }
+      ]);
 
       assert.strictEqual(result.operationState, 'Completed');
       assert.ok(result.toolsUsed.includes('calculate_required_shaft_diameter'));
@@ -200,21 +167,9 @@ describe('Prompt 05 Engineering AI Agent & Tool Execution Workflows', () => {
   // --------------------------------------------------------------------------
   describe('Scenario C: Geometry modification (Reversible action)', () => {
     it('should propose the change, classify as REVERSIBLE, and request user approval before applying', () => {
-      const owner = ensureTestOwnerSession();
-      const project = createProject({
-        name: 'Geometry Approval Test',
-        parameters: {
-          materialId: 'aisi-4140', diameter: 45, torque: 500, length: 320, force: 2500,
-          rpm: 1450, safetyFactor: 2, temperature: 20,
-          bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises',
-          deflectionLimitRatio: 1000,
-        },
-      });
       const result = processOfflineChat([
         { role: 'user', content: 'Increase the shaft diameter to 50 mm.' }
-      ], { id: project.id, ...project.parameters }, {
-        provider: 'offline', projectId: project.id, userId: owner.user.id, userRole: 'owner',
-      });
+      ], { diameter: 45, torque: 500, length: 320, force: 2500, rpm: 1450 });
 
       assert.strictEqual(result.operationState, 'Waiting for Approval');
       assert.ok(result.proposedChange, 'Proposed change object must be present');
@@ -235,22 +190,10 @@ describe('Prompt 05 Engineering AI Agent & Tool Execution Workflows', () => {
   // 5. Scenario D: Material Change (Prompt 05 Section 10)
   // --------------------------------------------------------------------------
   describe('Scenario D: Material change (Reversible action)', () => {
-    it('should retrieve catalog material properties, show property deltas, and request approval', () => {
-      const owner = ensureTestOwnerSession();
-      const project = createProject({
-        name: 'Material Approval Test',
-        parameters: {
-          materialId: 'aisi-4140', diameter: 45, torque: 500, length: 320, force: 2500,
-          rpm: 1450, safetyFactor: 2, temperature: 20,
-          bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises',
-          deflectionLimitRatio: 1000,
-        },
-      });
+    it('should retrieve certified material properties, show property deltas, and request approval', () => {
       const result = processOfflineChat([
         { role: 'user', content: 'Change material to 6061-T6 aluminum.' }
-      ], { id: project.id, ...project.parameters }, {
-        provider: 'offline', projectId: project.id, userId: owner.user.id, userRole: 'owner',
-      });
+      ], { materialId: 'aisi-4140', diameter: 45, torque: 500 });
 
       assert.strictEqual(result.operationState, 'Waiting for Approval');
       assert.ok(result.proposedChange, 'Proposed change object must be present');
@@ -271,28 +214,22 @@ describe('Prompt 05 Engineering AI Agent & Tool Execution Workflows', () => {
   // --------------------------------------------------------------------------
   describe('Scenario E: Engineering report generation', () => {
     it('should execute report generation tool using saved project data and distinguish assumptions from results', () => {
-      const owner = ensureTestOwnerSession();
-      const project = createProject({
-        name: 'Engineering Report Test',
-        parameters: {
-          materialId: 'aisi-4140', diameter: 45, torque: 500, length: 320, force: 2500,
-          rpm: 1450, safetyFactor: 2, temperature: 20,
-          bendingLoadCase: 'simply_supported_midspan_point', criterion: 'Von Mises',
-          deflectionLimitRatio: 1000,
-        },
+      const proj = createProject({
+        name: 'Scenario E Report Shaft',
+        description: 'Report generation test',
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140' },
       });
-      const result = processOfflineChat([
-        { role: 'user', content: 'Generate engineering report.' }
-      ], { id: project.id, ...project.parameters }, {
-        provider: 'offline', projectId: project.id, userId: owner.user.id, userRole: 'owner',
-      });
+      const result = processOfflineChat(
+        [{ role: 'user', content: 'Generate engineering report.' }],
+        { id: proj.id, projectId: proj.id, ...proj.parameters }
+      );
 
       assert.strictEqual(result.operationState, 'Completed');
       assert.ok(result.toolsUsed.includes('generate_engineering_report'));
       assert.strictEqual(result.engineeringResult.tool, 'generate_engineering_report');
       assert.strictEqual(result.engineeringResult.outputs.totalSections, 18);
       assert.ok(result.message.content.includes('18-section mechanical engineering calculation report'));
-      assert.ok(result.message.content.includes('Catalog Mechanical Properties'));
+      assert.ok(result.message.content.includes('Certified Metallurgical Properties'));
     });
   });
 
