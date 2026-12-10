@@ -57,18 +57,7 @@ import type { Material } from '../types';
 import { UploadedCadViewport3D } from '../components/cad/UploadedCadViewport3D';
 import { DxfDrawingViewer2D } from '../components/drawing/DxfDrawingViewer2D';
 import { AssemblyJointEditor } from '../components/cad/AssemblyJointEditor';
-import {
-  createDefaultDemoKinematicsConfig,
-  type AssemblyKinematicsConfig,
-  type JointRuntimeState,
-} from '../utils/assemblyKinematicsEngine';
-import {
-  DEFAULT_DEMO_TRANSMISSION_PAYLOAD,
-  DEMO_COMPONENT_KINEMATICS,
-  DEMO_MODEL_BADGE_TEXT,
-  DEMO_MODEL_FILENAME,
-  resolveStudioViewportSource,
-} from '../utils/defaultDemoAssembly';
+import { type AssemblyKinematicsConfig, type JointRuntimeState } from '../utils/assemblyKinematicsEngine';
 
 const CATEGORY_FILTERS = [
   { id: 'All', label: 'All Files' },
@@ -133,9 +122,6 @@ export default function ProjectFilesPage() {
   const [selectedMovementIndex, setSelectedMovementIndex] = useState<number | null>(null);
 
   // Prompt 22: Assembly Kinematics & Joint Editor state
-  const [demoKinematicsConfig, setDemoKinematicsConfig] = useState<AssemblyKinematicsConfig>(() =>
-    createDefaultDemoKinematicsConfig()
-  );
   const [projectKinematicsConfig, setProjectKinematicsConfig] = useState<AssemblyKinematicsConfig | null>(null);
   const [kinematicsRuntimeStates, setKinematicsRuntimeStates] = useState<Record<string, JointRuntimeState>>({});
   const [isSavingKinematics, setIsSavingKinematics] = useState(false);
@@ -350,19 +336,14 @@ export default function ProjectFilesPage() {
       <div className="p-4 sm:p-6 lg:p-8 space-y-5 max-w-7xl mx-auto text-[#172033] dark:text-[#F0F4FA]">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-[#D9DFED] dark:border-[#1E2D45]">
           <div>
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-mono uppercase text-[#2563EB] font-bold">
-                CAD / CAM Studio & 3D Simulator
-              </span>
-              <span className="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 text-[10px] font-mono font-bold">
-                {DEMO_MODEL_BADGE_TEXT}
-              </span>
+            <div className="text-xs font-mono uppercase text-[#64748B] font-bold">
+              Project CAD & Files
             </div>
             <h1 className="text-2xl font-bold font-display mt-1">
-              Interactive 3D Transmission Simulator
+              Create a project to begin engineering work.
             </h1>
             <p className="text-xs text-[#64748B] mt-1">
-              No project is currently selected. Explore the built-in 4-component Drive Shaft, Spur Gear & Bearing assembly without creating database records.
+              No project is currently selected. Select or create an engineering project to upload, inspect, and manage CAD models.
             </p>
           </div>
           <button
@@ -372,25 +353,6 @@ export default function ProjectFilesPage() {
             Create or Open Project
           </button>
         </div>
-
-        <UploadedCadViewport3D
-          payload={DEFAULT_DEMO_TRANSMISSION_PAYLOAD}
-          filename={DEMO_MODEL_FILENAME}
-          selectedComponent={selectedComponent}
-          onSelectComponent={setSelectedComponent}
-          componentKinematics={DEMO_COMPONENT_KINEMATICS}
-          kinematicsConfig={demoKinematicsConfig}
-          onKinematicsRuntimeUpdate={setKinematicsRuntimeStates}
-        />
-
-        <AssemblyJointEditor
-          componentNames={(DEFAULT_DEMO_TRANSMISSION_PAYLOAD.components || []).map((c) => c.name)}
-          config={demoKinematicsConfig}
-          onChangeConfig={setDemoKinematicsConfig}
-          runtimeStates={kinematicsRuntimeStates}
-          isDemoMode={true}
-          canWrite={true}
-        />
       </div>
     );
   }
@@ -654,20 +616,6 @@ export default function ProjectFilesPage() {
                         'This file does not contain directly renderable neutral geometry or processing has not completed.'}
                     </p>
                   </div>
-                  <div className="px-3 py-1.5 rounded-[8px] bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] font-mono text-amber-800 dark:text-amber-300 flex items-center justify-between">
-                    <span className="font-bold">{DEMO_MODEL_BADGE_TEXT}</span>
-                    <span>Fallback built-in simulator shown until a 3D model is available</span>
-                  </div>
-                  <UploadedCadViewport3D
-                    payload={resolveStudioViewportSource({
-                      hasActiveProject: true,
-                      activeProjectFilePayload: null,
-                    }).payload as any}
-                    filename={DEMO_MODEL_FILENAME}
-                    selectedComponent={selectedComponent}
-                    onSelectComponent={setSelectedComponent}
-                    componentKinematics={DEMO_COMPONENT_KINEMATICS}
-                  />
                 </div>
               )}
 
@@ -1381,22 +1329,10 @@ export default function ProjectFilesPage() {
               )}
             </>
           ) : (
-            <div className="space-y-3">
-              <div className="px-3 py-2 rounded-[8px] bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] font-mono text-amber-800 dark:text-amber-300 flex flex-wrap items-center justify-between gap-2">
-                <span className="font-bold">{DEMO_MODEL_BADGE_TEXT}</span>
-                <span>
-                  {files.length === 0
-                    ? 'This project has no uploaded 3D model yet — showing built-in Transmission Simulator.'
-                    : 'Select a file on the left to replace the built-in Transmission Simulator with your project model.'}
-                </span>
-              </div>
-              <UploadedCadViewport3D
-                payload={DEFAULT_DEMO_TRANSMISSION_PAYLOAD}
-                filename={DEMO_MODEL_FILENAME}
-                selectedComponent={selectedComponent}
-                onSelectComponent={setSelectedComponent}
-                componentKinematics={DEMO_COMPONENT_KINEMATICS}
-              />
+            <div className="p-6 rounded-[10px] border border-dashed border-[#CBD5E1] dark:border-[#24344F] bg-white dark:bg-[#101A2B] text-xs font-mono text-[#64748B] text-center">
+              {files.length === 0
+                ? 'This project has no uploaded CAD files yet. Upload a STEP, IGES, STL, OBJ, or DXF file to inspect real project geometry.'
+                : 'Select a file on the left to inspect its geometry and extracted engineering metadata.'}
             </div>
           )}
         </div>

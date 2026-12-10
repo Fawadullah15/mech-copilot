@@ -34,7 +34,6 @@ import {
   parseFitDesignation,
 } from '../engineering';
 import { STANDARDS_REGISTRY } from '../standards';
-import { EngineeringViewport3D } from '../components/cad/EngineeringViewport3D';
 import { UploadedCadViewport3D } from '../components/cad/UploadedCadViewport3D';
 import {
   generateShaftCadModelApi,
@@ -151,17 +150,23 @@ export default function DesignWorkspacePage() {
   const [cadError, setCadError] = useState<string | null>(null);
   const [selectedFeatureId, setSelectedFeatureId] = useState<string | null>(null);
 
+  const activeProjectIdRef = React.useRef<string | undefined>(activeProject?.id);
+  activeProjectIdRef.current = activeProject?.id;
+
   const loadProjectCadModels = useCallback(async (projectId: string) => {
     try {
       const list = await fetchProjectCadModelsApi(projectId);
+      if (activeProjectIdRef.current !== projectId) return;
       setCadModels(list);
       if (list.length > 0) {
         const detailed = await fetchCadModelByIdApi(projectId, list[0].id);
+        if (activeProjectIdRef.current !== projectId) return;
         setActiveCadModel(detailed);
       } else {
         setActiveCadModel(null);
       }
     } catch {
+      if (activeProjectIdRef.current !== projectId) return;
       setCadModels([]);
       setActiveCadModel(null);
     }
@@ -479,15 +484,22 @@ export default function DesignWorkspacePage() {
                       {activeCadModel.revisionCode}
                     </span>
                     <span className="text-[#64748B] font-mono truncate">
-                      Run: {activeCadModel.analysisRunId} · V={activeCadModel.volumeMm3.toFixed(1)} mm³ · {activeCadModel.kernelVersion}
+                      {activeCadModel.analysisRunId ? `Run: ${activeCadModel.analysisRunId} · ` : ''}V={activeCadModel.volumeMm3.toFixed(1)} mm³ · {activeCadModel.kernelVersion}
                     </span>
+                  </div>
+                ) : !activeProject ? (
+                  <div className="flex items-center gap-2 text-[#64748B] font-mono">
+                    <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300 font-semibold">
+                      NO PROJECT SELECTED
+                    </span>
+                    <span>Create a project to begin engineering work.</span>
                   </div>
                 ) : (
                   <div className="flex items-center gap-2 text-[#64748B] font-mono">
                     <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 font-semibold">
-                      DEMONSTRATION PREVIEW
+                      NO CAD REVISION
                     </span>
-                    <span>No persisted OpenCASCADE CAD model generated yet</span>
+                    <span>No persisted OpenCASCADE CAD model generated for this project yet</span>
                   </div>
                 )}
                 {activeCadModel && (
@@ -529,19 +541,41 @@ export default function DesignWorkspacePage() {
                     payload={activeCadModel.tessellationPayload}
                     filename={`shaft-${activeCadModel.revisionCode}.step`}
                   />
+                ) : !activeProject ? (
+                  <div
+                    data-testid="workspace-empty-no-project"
+                    className="w-full h-full flex flex-col items-center justify-center p-6 text-center bg-[#F8FAFC] dark:bg-[#0D1526]"
+                  >
+                    <Box size={32} className="text-[#94A3B8] mb-3" />
+                    <div className="text-sm font-semibold text-[#0F172A] dark:text-[#F0F4FA]">
+                      Create a project to begin engineering work.
+                    </div>
+                    <p className="text-xs text-[#64748B] mt-1 max-w-md">
+                      No project-bound analysis, CAD geometry, or report is loaded without an active persisted project.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setActivePage('projects')}
+                      className="mt-4 px-4 py-2 rounded-[8px] bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold"
+                    >
+                      Create or Open Project
+                    </button>
+                  </div>
                 ) : (
-                  <EngineeringViewport3D
-                    designParams={designParams}
-                    selectedMaterial={selectedMaterial}
-                    selectedComponent={selectedComponent}
-                    onSelectComponent={setSelectedComponent}
-                    isPass={isPass}
-                    isWarning={isWarning}
-                    equivalentStress={equivalentStress}
-                    criterion={criterion}
-                    theme={theme}
-                    shadingModeOverride={viewTab === 'Simulation' ? 'stress' : null}
-                  />
+                  <div
+                    data-testid="workspace-empty-no-cad"
+                    className="w-full h-full flex flex-col items-center justify-center p-6 text-center bg-[#F8FAFC] dark:bg-[#0D1526]"
+                  >
+                    <Box size={32} className="text-[#94A3B8] mb-3" />
+                    <div className="text-sm font-semibold text-[#0F172A] dark:text-[#F0F4FA]">
+                      No OpenCASCADE CAD revision for {activeProject.name}
+                    </div>
+                    <p className="text-xs text-[#64748B] mt-1 max-w-md">
+                      {latestValidAnalysis
+                        ? 'Click "Generate CAD Model (OCP)" in the inspector to generate a validated B-Rep solid and STEP file.'
+                        : 'Submit and validate shaft requirements or run an analysis first, then generate a real OpenCASCADE CAD model.'}
+                    </p>
+                  </div>
                 )}
               </div>
             </div>

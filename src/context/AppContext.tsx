@@ -597,7 +597,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     getMaterialById(activeMaterialId) ||
     catalogMaterials[0] ||
     materials[0];
-  const analysisResults = useMemo(() => computeAnalysis(designParams), [designParams]);
+  const analysisResults = useMemo(() => (activeProject ? computeAnalysis(designParams) : null), [activeProject, designParams]);
   const conversationThreads = currentMem ? currentMem.threads : [welcomeThread];
   const activeThreadId = currentMem ? currentMem.activeThreadId : welcomeThread.id;
   const currentThread = conversationThreads.find((t) => t.id === activeThreadId) || conversationThreads[0];

@@ -75,6 +75,12 @@ try {
   await page.waitForSelector('button:has-text("Projects")', { timeout: 10000 });
   console.log('[E2E] 1. AuthGate first-run setup & login passed.');
 
+  // 1a. Project-Root Enforcement: With 0 projects, CAD / CAM Studio must show empty state and zero 3D demo canvas
+  await page.locator('button:has-text("CAD / CAM Studio")').first().click();
+  await page.waitForSelector('[data-testid="workspace-empty-no-project"]', { timeout: 8000 });
+  assert.strictEqual(await page.locator('canvas').count(), 0, 'No 3D demo canvas may appear when no project exists');
+  console.log('[E2E] 1a. No-project empty state verified (zero demo 3D geometry).');
+
   // 1b. Phase 7B: Project-First Copilot creation from empty project state
   const initShaftMvpTab = page.locator('button:has-text("Shaft MVP")');
   if (!(await initShaftMvpTab.isVisible())) {
@@ -242,7 +248,10 @@ try {
   const projBState = await page.locator('[data-testid="mvp-workflow-state"]').textContent();
   assert.strictEqual(projBState?.trim(), 'IDLE', `Expected Project B copilot state to be IDLE, got ${projBState}`);
   assert.strictEqual(await page.locator('[data-testid="mvp-calc-result-card"]').count(), 0, 'Project A result must not leak into Project B');
-  console.log('[E2E] 6. Cross-project copilot isolation verified.');
+  await page.locator('button:has-text("CAD / CAM Studio")').first().click();
+  await page.waitForSelector('[data-testid="workspace-empty-no-cad"]', { timeout: 8000 });
+  assert.strictEqual(await page.locator('text=VALIDATED B-REP').count(), 0, 'Project A CAD model must not leak into Project B');
+  console.log('[E2E] 6. Cross-project copilot & CAD isolation verified.');
 
   assert.strictEqual(consoleErrors.length, 0, `Unexpected browser errors: ${consoleErrors.join('; ')}`);
   console.log('[E2E] ALL BROWSER E2E CHECKS PASSED!');
