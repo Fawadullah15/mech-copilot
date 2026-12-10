@@ -196,7 +196,8 @@ export async function rejectToolProposal(approvalId: string, reason?: string): P
 
 export interface MvpCopilotTurnResponse {
   conversationId: string;
-  projectId: string;
+  projectId: string | null;
+  createdProject?: any | null;
   workflowState: string;
   assistantMessage: string;
   toolsExecuted: Array<{
@@ -221,8 +222,9 @@ export interface MvpCopilotTurnResponse {
 }
 
 export async function sendMvpCopilotMessage(payload: {
-  projectId: string;
+  projectId?: string;
   conversationId?: string;
+  idempotencyKey?: string;
   message: string;
 }): Promise<MvpCopilotTurnResponse> {
   const res = await authorizedFetch(`${API_BASE_URL}/api/chat/mvp`, {

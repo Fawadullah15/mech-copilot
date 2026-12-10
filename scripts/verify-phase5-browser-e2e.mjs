@@ -75,6 +75,32 @@ try {
   await page.waitForSelector('button:has-text("Projects")', { timeout: 10000 });
   console.log('[E2E] 1. AuthGate first-run setup & login passed.');
 
+  // 1b. Phase 7B: Project-First Copilot creation from empty project state
+  const initShaftMvpTab = page.locator('button:has-text("Shaft MVP")');
+  if (!(await initShaftMvpTab.isVisible())) {
+    const expandBtn = page.locator('button[title="Expand MechAI Copilot"]');
+    if (await expandBtn.isVisible()) await expandBtn.click();
+  }
+  await initShaftMvpTab.click();
+  await page.waitForSelector('[data-testid="mvp-shaft-copilot"]', { timeout: 5000 });
+  await page
+    .locator('[data-testid="mvp-copilot-input"]')
+    .fill('Create a new project named Copilot Shaft P7B for a 500 Nm transmission shaft running at 1450 RPM.');
+  const [p7bRes] = await Promise.all([
+    page.waitForResponse((r) => r.url().includes('/api/chat/mvp') && r.request().method() === 'POST', { timeout: 60000 }),
+    page.locator('[data-testid="mvp-copilot-send"]').click(),
+  ]);
+  if (p7bRes.status() !== 200) {
+    throw new Error(`Phase 7B /api/chat/mvp returned ${p7bRes.status()}: ${await p7bRes.text()}`);
+  }
+  const p7bJson = await p7bRes.json();
+  assert.ok(p7bJson.projectId && p7bJson.createdProject, 'Expected Copilot to create a real project from empty state');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('button:has-text("Projects")', { timeout: 10000 });
+  await page.locator('button:has-text("Projects")').first().click();
+  await page.locator(`h3:has-text("${p7bJson.createdProject.name}")`).first().waitFor({ timeout: 8000 });
+  console.log(`[E2E] 1b. Phase 7B project-first Copilot creation & reload persistence passed (${p7bJson.projectId}).`);
+
   // 2. Scenario A: Create a new shaft project & verify across browser refresh
   await page.locator('button:has-text("Projects")').first().click();
   await page.waitForSelector('button:has-text("New Project Specification")', { timeout: 5000 });

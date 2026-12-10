@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { getDb, runInTransaction } from '../../db/client.js';
-import { getProjectById } from '../projectService.js';
+import { createProject, getProjectById } from '../projectService.js';
+import { getIdempotencyRecord } from '../idempotencyService.js';
+import { recordAuditEvent } from '../auditService.js';
 import { resourceService } from '../resourceService.js';
 import { analysisService, UnsupportedEngineeringError } from '../analysisService.js';
 import { reportService } from '../reportService.js';
@@ -21,12 +23,13 @@ import {
 import type { ProviderToolDeclaration } from '../providers/types.js';
 
 export interface MvpToolContext {
-  projectId: string;
-  conversationId: string;
+  projectId: string | null;
+  conversationId: string | null;
   userId: string;
   userRole: string;
   workspaceIds: string[];
   userConfirmedReportRequest?: boolean;
+  turnIdempotencyKey?: string;
 }
 
 export type MvpToolPermission =
@@ -37,6 +40,7 @@ export type MvpToolPermission =
   | 'REPORT_MUTATION';
 
 export const MVP_TOOL_PERMISSIONS: Record<string, MvpToolPermission> = {
+  create_project: 'COMMIT_MUTATION',
   get_project_context: 'QUERY',
   get_material_properties: 'QUERY',
   calculate_power_from_torque_and_speed: 'QUERY',
@@ -50,6 +54,32 @@ export const MVP_TOOL_PERMISSIONS: Record<string, MvpToolPermission> = {
 export const MVP_TOOL_NAMES = new Set(Object.keys(MVP_TOOL_PERMISSIONS));
 
 export const mvpShaftToolDeclarations: ProviderToolDeclaration[] = [
+  {
+    name: 'create_project',
+    description:
+      'Create one persistent engineering project in SQLite for the authenticated user and bind the active conversation to it. Use ONLY when no project is active or the user explicitly requests creating a brand-new project.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Concise engineering project name (2-120 chars).' },
+        description: { type: 'string', description: 'Engineering purpose or operating summary.' },
+        componentCategory: { type: 'string', description: 'Component category (e.g. Shaft Design).' },
+        initialRequirements: {
+          type: 'object',
+          description: 'Only engineering values explicitly stated by the user (never invent defaults).',
+          properties: {
+            torqueNm: { type: 'number' },
+            rotationalSpeedRpm: { type: 'number' },
+            bendingMomentNm: { type: 'number' },
+            diameterMm: { type: 'number' },
+            requiredSafetyFactor: { type: 'number' },
+            materialId: { type: 'string' },
+          },
+        },
+      },
+      required: ['name'],
+    },
+  },
   {
     name: 'get_project_context',
     description:
@@ -287,15 +317,124 @@ export function executeMvpShaftTool(
     };
   }
 
+  const PROJECT_FREE_TOOLS = new Set(['create_project', 'get_material_properties', 'calculate_power_from_torque_and_speed']);
+  if (!PROJECT_FREE_TOOLS.has(toolName) && (!ctx.projectId || !ctx.conversationId)) {
+    return {
+      ok: false,
+      tool: toolName,
+      error: {
+        code: 'PROJECT_REQUIRED',
+        message: 'No active project exists yet. Call create_project first to create and bind a project.',
+      },
+    };
+  }
+
   const db = getDb();
 
   switch (toolName) {
+    case 'create_project': {
+      if (ctx.userRole === 'viewer') {
+        return {
+          ok: false,
+          tool: toolName,
+          error: { code: 'FORBIDDEN', message: 'Viewer role cannot create engineering projects.' },
+        };
+      }
+      const schema = z.object({
+        name: z.string().trim().min(2).max(120),
+        description: z.string().trim().max(500).optional(),
+        componentCategory: z.string().trim().max(80).optional(),
+        initialRequirements: z
+          .object({
+            torqueNm: z.number().finite().nonnegative().optional(),
+            rotationalSpeedRpm: z.number().finite().positive().optional(),
+            bendingMomentNm: z.number().finite().nonnegative().optional(),
+            diameterMm: z.number().finite().positive().optional(),
+            requiredSafetyFactor: z.number().finite().positive().optional(),
+            materialId: z.string().trim().min(1).max(100).optional(),
+          })
+          .optional(),
+      });
+      const parsed = schema.safeParse(rawArgs || {});
+      if (!parsed.success) {
+        return {
+          ok: false,
+          tool: toolName,
+          error: { code: 'INVALID_ARGUMENTS', message: 'Valid project name (2-120 chars) is required.' },
+        };
+      }
+
+      const workspaceId = ctx.workspaceIds[0] || 'ws-default';
+      const idempKey = ctx.turnIdempotencyKey?.trim() || undefined;
+      const initReqs = parsed.data.initialRequirements || {};
+      const cleanParameters: Record<string, any> = {};
+      if (initReqs.torqueNm !== undefined) cleanParameters.torque = initReqs.torqueNm;
+      if (initReqs.rotationalSpeedRpm !== undefined) cleanParameters.rpm = initReqs.rotationalSpeedRpm;
+      if (initReqs.bendingMomentNm !== undefined) cleanParameters.bendingMoment = initReqs.bendingMomentNm;
+      if (initReqs.diameterMm !== undefined) cleanParameters.diameter = initReqs.diameterMm;
+      if (initReqs.requiredSafetyFactor !== undefined) cleanParameters.safetyFactor = initReqs.requiredSafetyFactor;
+      if (initReqs.materialId !== undefined) cleanParameters.materialId = initReqs.materialId;
+
+      const created = runInTransaction(db, () => {
+        if (idempKey) {
+          const existing = getIdempotencyRecord('create_project', workspaceId, idempKey, db);
+          if (existing?.entityId) {
+            const existingProj = getProjectById(existing.entityId, false, db);
+            if (existingProj) {
+              return { project: existingProj, alreadyCreated: true };
+            }
+          }
+        }
+        const proj = createProject(
+          {
+            name: parsed.data.name,
+            description: parsed.data.description || `${parsed.data.name} — Shaft engineering project`,
+            engineeringCategory: parsed.data.componentCategory || 'Shaft Design',
+            type: 'shaft',
+            status: 'active',
+            progress: 0,
+            parameters: cleanParameters,
+            tags: ['shaft', 'copilot'],
+            workspaceId,
+            ownerId: ctx.userId,
+            idempotencyKey: idempKey,
+          },
+          db
+        );
+        recordAuditEvent(
+          {
+            userId: ctx.userId,
+            projectId: proj.id,
+            actionType: 'PROJECT_CREATED_BY_COPILOT',
+            entityType: 'project',
+            entityId: proj.id,
+            actionSummary: `Created project "${proj.name}" via MVP Copilot`,
+            metadata: { initialRequirements: cleanParameters },
+            source: 'mvp_copilot',
+          },
+          db
+        );
+        return { project: proj, alreadyCreated: false };
+      });
+
+      return {
+        ok: true,
+        tool: toolName,
+        data: {
+          projectId: created.project.id,
+          project: created.project,
+          alreadyCreated: created.alreadyCreated,
+          initialRequirementsSaved: cleanParameters,
+        },
+      };
+    }
+
     case 'get_project_context': {
-      const project = getProjectById(ctx.projectId);
+      const project = getProjectById(ctx.projectId!);
       if (!project) {
         return { ok: false, tool: toolName, error: { code: 'PROJECT_NOT_FOUND', message: 'Project not found.' } };
       }
-      const analyses = analysisService.getAnalysisRunsByProject(ctx.projectId).slice(0, 5);
+      const analyses = analysisService.getAnalysisRunsByProject(ctx.projectId!).slice(0, 5);
       return {
         ok: true,
         tool: toolName,
@@ -399,7 +538,7 @@ export function executeMvpShaftTool(
 
       const d = parsed.data;
       const engineInput: ShaftStaticInput = {
-        projectId: ctx.projectId,
+        projectId: ctx.projectId!,
         mode: d.operation,
         geometryType: d.geometryType,
         loadingCondition: d.loadingCondition,
@@ -635,9 +774,9 @@ export function executeMvpShaftTool(
 
       try {
         const savedRun = analysisService.executeAndSaveAnalysis({
-          projectId: ctx.projectId,
+          projectId: ctx.projectId!,
           analysisType: 'shaft_static_design',
-          parameters: { ...reqDraft.payload, projectId: ctx.projectId },
+          parameters: { ...reqDraft.payload, projectId: ctx.projectId! },
           requestedBy: ctx.userId,
           source: 'gemini_copilot_agent',
         });

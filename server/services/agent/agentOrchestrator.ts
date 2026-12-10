@@ -3,6 +3,7 @@ import { getDb, runInTransaction } from '../../db/client.js';
 import { env } from '../../config/env.js';
 import { checkProjectPermission, type AuthUser } from '../authService.js';
 import { createConversation, getConversationById, addMessage } from '../conversationService.js';
+import { getIdempotencyRecord, recordIdempotencyResult } from '../idempotencyService.js';
 import { finishAgentExecution, startAgentExecution } from '../toolExecutionService.js';
 import { redactSecrets } from '../../utils/security.js';
 import { createLLMProvider } from '../providers/providerFactory.js';
@@ -35,7 +36,8 @@ export type AgentWorkflowState =
 
 export interface OrchestratorTurnResult {
   conversationId: string;
-  projectId: string;
+  projectId: string | null;
+  createdProject?: any | null;
   workflowState: AgentWorkflowState;
   assistantMessage: string;
   toolsExecuted: Array<{
@@ -57,6 +59,7 @@ const MAX_HISTORY_STEPS = 40;
 
 export class AgentOrchestrator {
   private readonly providerFactory: () => LLMProvider;
+  private readonly inFlightTurns = new Map<string, Promise<OrchestratorTurnResult>>();
 
   constructor(providerFactory?: () => LLMProvider) {
     this.providerFactory = providerFactory || (() => createLLMProvider());
@@ -176,11 +179,55 @@ export class AgentOrchestrator {
 
   public async handleUserTurn(params: {
     authUser: AuthUser;
-    projectId: string;
+    projectId?: string;
     conversationId?: string;
+    idempotencyKey?: string;
     userMessage: string;
   }): Promise<OrchestratorTurnResult> {
-    const { authUser, projectId } = params;
+    const { authUser } = params;
+    const workspaceId = authUser.workspaceIds[0] || 'ws-default';
+    const idempKey = params.idempotencyKey?.trim() || '';
+
+    if (idempKey) {
+      const existingTurn = getIdempotencyRecord<OrchestratorTurnResult>('mvp_chat_turn', workspaceId, idempKey);
+      if (existingTurn?.response && existingTurn.response.conversationId) {
+        if (existingTurn.response.projectId) {
+          const access = checkProjectPermission(authUser, existingTurn.response.projectId, 'read');
+          if (!access.allowed) {
+            throw new LLMProviderError('AUTH_ERROR', access.reason || 'Access denied', 'gemini', access.status, false);
+          }
+        }
+        return existingTurn.response;
+      }
+
+      const inFlightKey = `${authUser.id}:${idempKey}`;
+      const existingPromise = this.inFlightTurns.get(inFlightKey);
+      if (existingPromise) {
+        return existingPromise;
+      }
+
+      const turnPromise = this.executeUserTurnInternal(params, workspaceId, idempKey).finally(() => {
+        this.inFlightTurns.delete(inFlightKey);
+      });
+      this.inFlightTurns.set(inFlightKey, turnPromise);
+      return turnPromise;
+    }
+
+    return this.executeUserTurnInternal(params, workspaceId, '');
+  }
+
+  private async executeUserTurnInternal(
+    params: {
+      authUser: AuthUser;
+      projectId?: string;
+      conversationId?: string;
+      idempotencyKey?: string;
+      userMessage: string;
+    },
+    workspaceId: string,
+    idempKey: string
+  ): Promise<OrchestratorTurnResult> {
+    const { authUser } = params;
     const messageText = String(params.userMessage || '').trim();
 
     if (!messageText) {
@@ -196,43 +243,85 @@ export class AgentOrchestrator {
       );
     }
 
-    // 1. Verify project ownership / access
-    const access = checkProjectPermission(authUser, projectId, 'read');
-    if (!access.allowed) {
-      throw new LLMProviderError('AUTH_ERROR', access.reason || 'Access denied', 'gemini', access.status, false);
+    let projectId: string | null = params.projectId?.trim() || null;
+    const requestedConvId = params.conversationId?.trim() || '';
+    const existingConv = requestedConvId ? getConversationById(requestedConvId) : null;
+
+    if (projectId) {
+      // 1. Verify explicit project ownership / access
+      const access = checkProjectPermission(authUser, projectId, 'read');
+      if (!access.allowed) {
+        throw new LLMProviderError('AUTH_ERROR', access.reason || 'Access denied', 'gemini', access.status, false);
+      }
+      if (existingConv && existingConv.projectId !== projectId) {
+        throw new LLMProviderError('AUTH_ERROR', 'Conversation does not belong to target project.', 'gemini', 403, false);
+      }
+    } else if (existingConv) {
+      // Recover linked project from existing conversation and verify access
+      const access = checkProjectPermission(authUser, existingConv.projectId, 'read');
+      if (!access.allowed) {
+        throw new LLMProviderError('AUTH_ERROR', access.reason || 'Access denied', 'gemini', access.status, false);
+      }
+      projectId = existingConv.projectId;
     }
 
-    // 2. Ensure conversation belongs to this project
-    const convId = params.conversationId?.trim() || `conv-${projectId}-${randomUUID().slice(0, 8)}`;
-    const existingConv = getConversationById(convId);
-    if (existingConv && existingConv.projectId !== projectId) {
-      throw new LLMProviderError('AUTH_ERROR', 'Conversation does not belong to target project.', 'gemini', 403, false);
-    }
-    if (!existingConv) {
-      createConversation(convId, projectId, 'Shaft Engineering Copilot', new Date().toISOString(), authUser.id, {
-        workspaceId: authUser.workspaceIds[0] || 'ws-default',
-      });
-    }
-
-    // 3. Persist visible user message
+    let convId = projectId ? requestedConvId || `conv-${projectId}-${randomUUID().slice(0, 8)}` : requestedConvId;
     const userMsgId = `msg-${randomUUID().slice(0, 12)}`;
-    addMessage(convId, {
-      id: userMsgId,
-      role: 'user',
-      content: messageText,
-      timestamp: new Date().toISOString(),
-    });
+    const userMsgTs = new Date().toISOString();
+    let userMsgPersisted = false;
+    let agentExecutionId = '';
 
-    const prevState = this.getConversationState(convId, projectId, authUser.id);
+    const ensureProjectConversationBound = (boundProjectId: string) => {
+      if (!convId) {
+        convId = `conv-${boundProjectId}-${randomUUID().slice(0, 8)}`;
+      }
+      const conv = getConversationById(convId);
+      if (conv && conv.projectId !== boundProjectId) {
+        throw new LLMProviderError('AUTH_ERROR', 'Conversation does not belong to target project.', 'gemini', 403, false);
+      }
+      if (!conv) {
+        createConversation(convId, boundProjectId, 'Shaft Engineering Copilot', userMsgTs, authUser.id, {
+          workspaceId,
+        });
+      }
+      if (!userMsgPersisted) {
+        addMessage(convId, {
+          id: userMsgId,
+          role: 'user',
+          content: messageText,
+          timestamp: userMsgTs,
+        });
+        userMsgPersisted = true;
+      }
+      if (!agentExecutionId) {
+        agentExecutionId =
+          startAgentExecution({
+            conversationId: convId,
+            projectId: boundProjectId,
+            userId: authUser.id,
+            operationName: 'mvp_shaft_copilot',
+          }) || '';
+      }
+    };
+
+    if (projectId) {
+      ensureProjectConversationBound(projectId);
+    }
+
+    const prevState =
+      projectId && convId
+        ? this.getConversationState(convId, projectId, authUser.id)
+        : {
+            conversationId: convId,
+            projectId: '',
+            userId: authUser.id,
+            workflowState: 'IDLE' as AgentWorkflowState,
+            activeRequirementDraft: null,
+            activeCalculationDraftId: null,
+            providerHistory: [] as any[],
+            lastError: null as string | null,
+          };
     const userConfirmedReportRequest = /\b(report|pdf|json|export|generate report)\b/i.test(messageText);
-
-    const agentExecutionId =
-      startAgentExecution({
-        conversationId: convId,
-        projectId,
-        userId: authUser.id,
-        operationName: 'mvp_shaft_copilot',
-      }) || '';
 
     const provider = this.providerFactory();
     const maxRounds = Math.max(1, Math.min(10, Number(env.GEMINI_MAX_TOOL_ROUNDS) || 6));
@@ -244,16 +333,18 @@ export class AgentOrchestrator {
     let activeCalculationResult: any = null;
     let savedAnalysisRunId: string | null = null;
     let generatedReport: any = null;
+    let createdProject: any = null;
     const toolsExecuted: OrchestratorTurnResult['toolsExecuted'] = [];
     const seenToolSignatures = new Set<string>();
+    const pendingToolAudits: Array<{ toolName: string; args: Record<string, any>; outcome: any }> = [];
 
     try {
-      const contextualUserPrompt = `[ProjectID: ${projectId}] [WorkflowState: ${workflowState}]${
+      const contextualUserPrompt = `[ProjectID: ${projectId || 'NONE'}] [WorkflowState: ${workflowState}]${
         activeRequirementDraftId ? ` [ActiveDraftID: ${activeRequirementDraftId}]` : ''
       }\n${messageText}`;
 
       let providerResp = await provider.generateTurn({
-        conversationId: convId,
+        conversationId: convId || `pre-${randomUUID().slice(0, 8)}`,
         userMessage: contextualUserPrompt,
         history: prevState.providerHistory,
         systemInstruction: SHAFT_AGENT_SYSTEM_INSTRUCTION_V1,
@@ -274,7 +365,11 @@ export class AgentOrchestrator {
               tool: call.name,
               error: { code: 'DUPLICATE_TOOL_CALL', message: 'Identical tool call repeated in same turn.' },
             };
-            this.recordToolAudit(agentExecutionId, call.name, call.arguments, dupErr);
+            if (agentExecutionId) {
+              this.recordToolAudit(agentExecutionId, call.name, call.arguments, dupErr);
+            } else {
+              pendingToolAudits.push({ toolName: call.name, args: call.arguments, outcome: dupErr });
+            }
             toolsExecuted.push({ tool: call.name, ok: false, errorCode: 'DUPLICATE_TOOL_CALL' });
             toolResults.push({ callId: call.id, name: call.name, result: dupErr });
             continue;
@@ -283,14 +378,31 @@ export class AgentOrchestrator {
 
           const outcome = executeMvpShaftTool(call.name, call.arguments, {
             projectId,
-            conversationId: convId,
+            conversationId: convId || null,
             userId: authUser.id,
             userRole: authUser.role,
             workspaceIds: authUser.workspaceIds,
             userConfirmedReportRequest,
+            turnIdempotencyKey: idempKey || convId || undefined,
           });
 
-          this.recordToolAudit(agentExecutionId, call.name, call.arguments, outcome);
+          if (call.name === 'create_project' && outcome.ok && outcome.data?.projectId) {
+            projectId = outcome.data.projectId;
+            createdProject = outcome.data.project;
+            runInTransaction(getDb(), () => {
+              ensureProjectConversationBound(projectId!);
+              for (const pending of pendingToolAudits.splice(0)) {
+                this.recordToolAudit(agentExecutionId, pending.toolName, pending.args, pending.outcome);
+              }
+            });
+          }
+
+          if (agentExecutionId) {
+            this.recordToolAudit(agentExecutionId, call.name, call.arguments, outcome);
+          } else {
+            pendingToolAudits.push({ toolName: call.name, args: call.arguments, outcome });
+          }
+
           toolsExecuted.push({
             tool: call.name,
             ok: outcome.ok,
@@ -348,36 +460,11 @@ export class AgentOrchestrator {
 
       const activeDraft = activeRequirementDraftId ? getRequirementDraftById(activeRequirementDraftId) : null;
 
-      runInTransaction(getDb(), () => {
-        this.saveConversationState({
-          conversationId: convId,
-          projectId,
-          userId: authUser.id,
-          workflowState,
-          activeRequirementDraftId,
-          activeCalculationDraftId,
-          providerHistory: history,
-          lastError: null,
-        });
-
-        addMessage(convId, {
-          id: `msg-${randomUUID().slice(0, 12)}`,
-          role: 'assistant',
-          content: assistantText,
-          timestamp: new Date().toISOString(),
-          type: activeCalculationResult ? 'calculation' : 'text',
-          engineeringResult: activeCalculationResult || undefined,
-          operationState: workflowState,
-          toolExecutionLogs: toolsExecuted,
-        });
-      });
-
-      finishAgentExecution(agentExecutionId, 'completed', `State=${workflowState}, tools=${toolsExecuted.length}`);
-
-      return {
+      const finalResult: OrchestratorTurnResult = {
         conversationId: convId,
         projectId,
-        workflowState,
+        createdProject,
+        workflowState: projectId ? workflowState : 'IDLE',
         assistantMessage: assistantText,
         toolsExecuted,
         activeRequirementDraft: activeDraft,
@@ -387,24 +474,72 @@ export class AgentOrchestrator {
         usage: totalUsage,
         model: providerResp.model,
       };
+
+      if (projectId && convId) {
+        runInTransaction(getDb(), () => {
+          this.saveConversationState({
+            conversationId: convId,
+            projectId: projectId!,
+            userId: authUser.id,
+            workflowState,
+            activeRequirementDraftId,
+            activeCalculationDraftId,
+            providerHistory: history,
+            lastError: null,
+          });
+
+          addMessage(convId, {
+            id: `msg-${randomUUID().slice(0, 12)}`,
+            role: 'assistant',
+            content: assistantText,
+            timestamp: new Date().toISOString(),
+            type: activeCalculationResult ? 'calculation' : 'text',
+            engineeringResult: activeCalculationResult || undefined,
+            operationState: workflowState,
+            toolExecutionLogs: toolsExecuted,
+          });
+
+          if (idempKey) {
+            recordIdempotencyResult(
+              {
+                scope: 'mvp_chat_turn',
+                workspaceId,
+                userId: authUser.id,
+                idempotencyKey: idempKey,
+                entityId: projectId,
+                response: finalResult,
+              },
+              getDb()
+            );
+          }
+        });
+
+        finishAgentExecution(agentExecutionId, 'completed', `State=${workflowState}, tools=${toolsExecuted.length}`);
+      }
+
+      return finalResult;
     } catch (err: any) {
       const classified =
         err instanceof LLMProviderError
           ? err
           : new LLMProviderError('UNKNOWN_ERROR', err?.message || 'Agent orchestration failed.', 'gemini', 500, false);
 
-      this.saveConversationState({
-        conversationId: convId,
-        projectId,
-        userId: authUser.id,
-        workflowState: 'ERROR',
-        activeRequirementDraftId,
-        activeCalculationDraftId,
-        providerHistory: prevState.providerHistory,
-        lastError: `${classified.code}: ${classified.message}`,
-      });
+      if (projectId && convId) {
+        this.saveConversationState({
+          conversationId: convId,
+          projectId,
+          userId: authUser.id,
+          workflowState: 'ERROR',
+          activeRequirementDraftId,
+          activeCalculationDraftId,
+          providerHistory: prevState.providerHistory,
+          lastError: `${classified.code}: ${classified.message}`,
+        });
+      }
 
-      finishAgentExecution(agentExecutionId, 'failed', `${classified.code}: ${classified.message}`);
+      if (agentExecutionId) {
+        finishAgentExecution(agentExecutionId, 'failed', `${classified.code}: ${classified.message}`);
+      }
       throw classified;
     }
   }

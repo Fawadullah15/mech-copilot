@@ -259,8 +259,9 @@ router.post('/approvals/:id/reject', (req: Request, res: Response, next: NextFun
 // ============================================================================
 
 const mvpChatSchema = z.object({
-  projectId: z.string().min(1).max(120),
+  projectId: z.string().min(1).max(120).optional(),
   conversationId: z.string().min(1).max(120).optional(),
+  idempotencyKey: z.string().min(8).max(128).optional(),
   message: z.string().min(1).max(4000),
 });
 
@@ -275,6 +276,7 @@ router.post('/mvp', async (req: Request, res: Response) => {
       authUser: req.authUser!,
       projectId: parsed.data.projectId,
       conversationId: parsed.data.conversationId,
+      idempotencyKey: parsed.data.idempotencyKey,
       userMessage: parsed.data.message,
     });
     res.json(result);

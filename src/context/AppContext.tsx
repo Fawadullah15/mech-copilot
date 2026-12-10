@@ -116,6 +116,7 @@ interface AppContextType {
   persistedAnalyses: AnalysisRunDTO[];
   refreshProjectDetails: (projectId?: string) => Promise<void>;
   reloadActiveProjectFromServer: () => Promise<void>;
+  adoptCreatedProject: (project: Project) => Promise<void>;
   syncCopilotAction: (action: any) => Promise<void>;
   activePage: PageId; setActivePage: (page: PageId) => void;
   activeProject: Project | null; setActiveProject: (project: Project | null) => void;
@@ -384,6 +385,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setActiveProjectState(project);
     setSaveStatus('saved');
     setSaveError(null);
+  }, []);
+
+  const adoptCreatedProject = useCallback(async (project: Project) => {
+    setAllProjects((prev) => [project, ...prev.filter((p) => p.id !== project.id)]);
+    setActiveProjectState(project);
+    setSaveStatus('saved');
+    setSaveError(null);
+    try {
+      const freshList = await fetchProjects();
+      setAllProjects(freshList);
+      const matched = freshList.find((p) => p.id === project.id);
+      if (matched) setActiveProjectState(matched);
+    } catch {
+      // Keep the server-returned project object if list refresh fails
+    }
   }, []);
 
   const buildFallbackMemory = useCallback((project: Project): ProjectMemory => {
@@ -1406,7 +1422,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <AppContext.Provider value={{ authUser, isAuthenticated: Boolean(authUser), authLoading, setupRequired, completeFirstRunSetup, loginUser, registerAccountAction, refreshAuthUser, logoutUser, deletedProjects, loadDeletedProjects, softDeleteProjectRecord, restoreDeletedProjectRecord, permanentlyDeleteProjectRecord, createNewProject, updateProjectMeta, duplicateProjectRecord, archiveProjectRecord, unarchiveProjectRecord, projectComponents, activeProjectComponent, setActiveProjectComponent, addProjectComponentRecord, createComponentRevisionRecord, persistedAnalyses, refreshProjectDetails, reloadActiveProjectFromServer, syncCopilotAction, activePage, setActivePage, activeProject, setActiveProject, allProjects, designParams, updateDesignParam, setDesignParams, resetParamsToStandard, saveStatus, lastSavedAt, saveError, saveProjectNow, selectedFit, setSelectedFit, selectedMaterial, selectMaterial, allMaterials: catalogMaterials, refreshMaterials, analysisResults, isAnalysisRunning, runAnalysis, lastAnalysisRunAt, selectedComponent, setSelectedComponent, copilotMessages, sendCopilotMessage, applyRecommendation, explainCalculation, isStreaming, conversationThreads, activeThreadId, createNewConversation, switchConversation, savedMessageIds, toggleSaveMessage, engineeringWarnings, applyWarningFix, isProblemModalOpen, setIsProblemModalOpen, isOptimizationModalOpen, setIsOptimizationModalOpen, isFileUploadModalOpen, setIsFileUploadModalOpen, isWarningsDrawerOpen, setIsWarningsDrawerOpen, isCommandPaletteOpen, setIsCommandPaletteOpen, isVersionHistoryOpen, setIsVersionHistoryOpen, isCompareModalOpen, setIsCompareModalOpen, isOnboardingModalOpen, setIsOnboardingModalOpen, designVersions, isLoadingVersions, versionError, saveDesignVersion, restoreDesignVersion, deleteDesignVersion, copilotOpen, setCopilotOpen, isMobileMenuOpen, setIsMobileMenuOpen, calculationsTab, setCalculationsTab, navigateToStandards, canvasMode, setCanvasMode }}>
+    <AppContext.Provider value={{ authUser, isAuthenticated: Boolean(authUser), authLoading, setupRequired, completeFirstRunSetup, loginUser, registerAccountAction, refreshAuthUser, logoutUser, deletedProjects, loadDeletedProjects, softDeleteProjectRecord, restoreDeletedProjectRecord, permanentlyDeleteProjectRecord, createNewProject, updateProjectMeta, duplicateProjectRecord, archiveProjectRecord, unarchiveProjectRecord, projectComponents, activeProjectComponent, setActiveProjectComponent, addProjectComponentRecord, createComponentRevisionRecord, persistedAnalyses, refreshProjectDetails, reloadActiveProjectFromServer, adoptCreatedProject, syncCopilotAction, activePage, setActivePage, activeProject, setActiveProject, allProjects, designParams, updateDesignParam, setDesignParams, resetParamsToStandard, saveStatus, lastSavedAt, saveError, saveProjectNow, selectedFit, setSelectedFit, selectedMaterial, selectMaterial, allMaterials: catalogMaterials, refreshMaterials, analysisResults, isAnalysisRunning, runAnalysis, lastAnalysisRunAt, selectedComponent, setSelectedComponent, copilotMessages, sendCopilotMessage, applyRecommendation, explainCalculation, isStreaming, conversationThreads, activeThreadId, createNewConversation, switchConversation, savedMessageIds, toggleSaveMessage, engineeringWarnings, applyWarningFix, isProblemModalOpen, setIsProblemModalOpen, isOptimizationModalOpen, setIsOptimizationModalOpen, isFileUploadModalOpen, setIsFileUploadModalOpen, isWarningsDrawerOpen, setIsWarningsDrawerOpen, isCommandPaletteOpen, setIsCommandPaletteOpen, isVersionHistoryOpen, setIsVersionHistoryOpen, isCompareModalOpen, setIsCompareModalOpen, isOnboardingModalOpen, setIsOnboardingModalOpen, designVersions, isLoadingVersions, versionError, saveDesignVersion, restoreDesignVersion, deleteDesignVersion, copilotOpen, setCopilotOpen, isMobileMenuOpen, setIsMobileMenuOpen, calculationsTab, setCalculationsTab, navigateToStandards, canvasMode, setCanvasMode }}>
       {children}
     </AppContext.Provider>
   );

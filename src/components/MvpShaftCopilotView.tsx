@@ -24,7 +24,7 @@ import { downloadSavedReportFile } from '../services/workspaceApi';
 const CONV_STORAGE_PREFIX = 'mech_mvp_conv_';
 
 export default function MvpShaftCopilotView() {
-  const { activeProject, reloadActiveProjectFromServer, setActivePage } = useApp();
+  const { activeProject, reloadActiveProjectFromServer, adoptCreatedProject, setActivePage } = useApp();
   const [conversationId, setConversationId] = useState<string>('');
   const [messages, setMessages] = useState<Array<{ role: string; content: string; tools?: any[] }>>([]);
   const [workflowState, setWorkflowState] = useState<string>('IDLE');
@@ -38,10 +38,16 @@ export default function MvpShaftCopilotView() {
 
   const activeProjectIdRef = useRef<string | undefined>(activeProject?.id);
   activeProjectIdRef.current = activeProject?.id;
+  const justCreatedProjectIdRef = useRef<string | null>(null);
+  const pendingSendRef = useRef<{ text: string; key: string } | null>(null);
 
   // Recover active project's MVP conversation after project switch or browser refresh
   useEffect(() => {
     const projId = activeProject?.id;
+    if (projId && justCreatedProjectIdRef.current === projId) {
+      justCreatedProjectIdRef.current = null;
+      return;
+    }
     setConversationId('');
     setMessages([]);
     setWorkflowState('IDLE');
@@ -49,6 +55,7 @@ export default function MvpShaftCopilotView() {
     setCalcResult(null);
     setGeneratedReport(null);
     setError(null);
+    pendingSendRef.current = null;
 
     if (!projId) return;
 
@@ -140,9 +147,15 @@ export default function MvpShaftCopilotView() {
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeProject || !input.trim() || loading) return;
-    const projId = activeProject.id;
+    if (!input.trim() || loading) return;
+    const initialProjId = activeProject?.id;
     const text = input.trim();
+    const idempotencyKey =
+      pendingSendRef.current && pendingSendRef.current.text === text
+        ? pendingSendRef.current.key
+        : `mvp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    pendingSendRef.current = { text, key: idempotencyKey };
+
     setInput('');
     setError(null);
     setMessages((prev) => [...prev, { role: 'user', content: text }]);
@@ -150,22 +163,36 @@ export default function MvpShaftCopilotView() {
 
     try {
       const resp = await sendMvpCopilotMessage({
-        projectId: projId,
+        projectId: initialProjId,
         conversationId: conversationId || undefined,
+        idempotencyKey,
         message: text,
       });
-      if (activeProjectIdRef.current !== projId) return;
+      if (initialProjId && activeProjectIdRef.current !== initialProjId) return;
 
-      setConversationId(resp.conversationId);
-      try {
-        localStorage.setItem(`${CONV_STORAGE_PREFIX}${projId}`, resp.conversationId);
-      } catch {}
+      pendingSendRef.current = null;
+      const resolvedProjId = resp.projectId || initialProjId || null;
+
+      if (resp.conversationId) {
+        setConversationId(resp.conversationId);
+        if (resolvedProjId) {
+          try {
+            localStorage.setItem(`${CONV_STORAGE_PREFIX}${resolvedProjId}`, resp.conversationId);
+          } catch {}
+        }
+      }
+
+      if (resp.createdProject && resolvedProjId && (!initialProjId || initialProjId !== resolvedProjId)) {
+        justCreatedProjectIdRef.current = resolvedProjId;
+        await adoptCreatedProject(resp.createdProject);
+      } else if (resp.savedAnalysisRunId) {
+        await reloadActiveProjectFromServer();
+      }
 
       setWorkflowState(resp.workflowState);
       setActiveDraft(resp.activeRequirementDraft);
       if (resp.activeCalculationResult) setCalcResult(resp.activeCalculationResult);
       if (resp.generatedReport) setGeneratedReport(resp.generatedReport);
-      if (resp.savedAnalysisRunId) await reloadActiveProjectFromServer();
 
       setMessages((prev) => [
         ...prev,
@@ -176,11 +203,11 @@ export default function MvpShaftCopilotView() {
         },
       ]);
     } catch (err: any) {
-      if (activeProjectIdRef.current === projId) {
+      if (!initialProjId || activeProjectIdRef.current === initialProjId) {
         setError(err?.message || 'Copilot request failed.');
       }
     } finally {
-      if (activeProjectIdRef.current === projId) setLoading(false);
+      if (!initialProjId || activeProjectIdRef.current === initialProjId) setLoading(false);
     }
   };
 
@@ -240,20 +267,12 @@ export default function MvpShaftCopilotView() {
     setError(null);
   };
 
-  if (!activeProject) {
-    return (
-      <div className="p-4 text-xs text-[#64708A]">
-        Select or create a project to use the Gemini Shaft Engineering Copilot.
-      </div>
-    );
-  }
-
   return (
     <div className="flex flex-col h-full text-xs" data-testid="mvp-shaft-copilot">
       {/* Context Bar */}
       <div className="px-3 py-2 border-b border-[#E2E8F0] dark:border-[#1E2D45] bg-[#F8FAFC] dark:bg-[#0D1526] flex items-center justify-between gap-2">
         <div className="truncate font-mono text-[11px]">
-          <strong>{activeProject.name}</strong> ·{' '}
+          <strong>{activeProject ? activeProject.name : 'New Project Mode'}</strong> ·{' '}
           <span className="text-[#2563EB]" data-testid="mvp-workflow-state">
             {workflowState}
           </span>
