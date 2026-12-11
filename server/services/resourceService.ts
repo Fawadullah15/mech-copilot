@@ -296,12 +296,12 @@ export class ResourceService {
       suitableProcesses: input.suitableProcesses ?? [],
       costCategory: input.costCategory || 'Medium',
       // Never trust client-supplied 'verified' flag without a server-verified source record
-      verificationStatus: input.sourceId ? 'verified' : 'unverified',
+      verificationStatus: this.resolveServerVerificationStatus(input.sourceId, input.verificationStatus),
       description: input.description || 'User-defined engineering material saved in persistent catalog.',
       resourceOrigin: 'user',
     };
 
-    runInTransaction(() => {
+    runInTransaction(this.db, () => {
       ensureSourceExists(this.db, input.sourceId);
 
       this.db
@@ -441,7 +441,13 @@ export class ResourceService {
       description: patch.description !== undefined ? patch.description : oldProps.description,
     };
 
-    runInTransaction(() => {
+    const effectiveSourceId = patch.sourceId !== undefined ? patch.sourceId : existing.source_id;
+    const resolvedVerificationStatus = this.resolveServerVerificationStatus(
+      effectiveSourceId,
+      patch.verificationStatus ?? existing.verification_status
+    );
+
+    runInTransaction(this.db, () => {
       if (patch.sourceId !== undefined) ensureSourceExists(this.db, patch.sourceId);
 
       this.db
@@ -487,7 +493,7 @@ export class ResourceService {
           JSON.stringify(mergedProps.suitableProcesses),
           patch.sourceId !== undefined ? patch.sourceId : existing.source_id,
           patch.sourceType ?? null,
-          patch.verificationStatus ?? null,
+          resolvedVerificationStatus,
           now,
           id
         );
@@ -499,7 +505,7 @@ export class ResourceService {
           patch.machiningProfile,
           patch.sourceId !== undefined ? patch.sourceId : existing.source_id,
           patch.sourceType ?? existing.source_type ?? 'engineer_entered',
-          patch.verificationStatus ?? existing.verification_status ?? 'unverified'
+          resolvedVerificationStatus
         );
       }
 
@@ -534,7 +540,7 @@ export class ResourceService {
     assertMutableWorkspaceResource(existing, actor, 'material');
     const now = new Date().toISOString();
 
-    runInTransaction(() => {
+    runInTransaction(this.db, () => {
       this.db
         .prepare('UPDATE materials_catalog SET is_archived = ?, archived_at = ?, archived_by = ?, updated_at = ? WHERE id = ?;')
         .run(archived ? 1 : 0, archived ? now : null, archived ? actor.userId : null, now, id);
@@ -849,6 +855,205 @@ export class ResourceService {
     });
 
     return this.getApplicationSettings();
+  }
+
+  private resolveServerVerificationStatus(
+    sourceId?: string | null,
+    requestedStatus?: string | null
+  ): 'verified' | 'unverified' | 'unconfigured' | 'superseded' | 'archived' {
+    if (
+      requestedStatus === 'archived' ||
+      requestedStatus === 'superseded' ||
+      requestedStatus === 'unconfigured'
+    ) {
+      return requestedStatus;
+    }
+    if (!sourceId) return 'unverified';
+    const src = this.db
+      .prepare(
+        'SELECT verification_status, source_name, document_id FROM resource_sources WHERE id = ? LIMIT 1;'
+      )
+      .get(sourceId) as any;
+    if (
+      src &&
+      src.verification_status === 'verified' &&
+      (Boolean(src.document_id) || Boolean(src.source_name))
+    ) {
+      return 'verified';
+    }
+    return 'unverified';
+  }
+
+  public getMaterialRevisions(materialId: string, workspaceIds?: string[]): any[] {
+    const material = this.getMaterialById(materialId, { workspaceIds, includeArchived: true });
+    if (!material) {
+      throw new ResourceNotFoundError('Material not found');
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT id, entity_type, entity_id, change_type, snapshot_json, source_id, changed_by, changed_at
+         FROM resource_revision_history
+         WHERE entity_type = 'material' AND entity_id = ?
+         ORDER BY changed_at DESC;`
+      )
+      .all(materialId) as any[];
+    return rows.map((r) => ({
+      id: r.id,
+      entityType: r.entity_type,
+      entityId: r.entity_id,
+      changeType: r.change_type,
+      snapshot: safeJsonParse(r.snapshot_json, {}),
+      sourceId: r.source_id || null,
+      changedBy: r.changed_by,
+      changedAt: r.changed_at,
+    }));
+  }
+
+  public getProjectMaterialSelection(projectId: string): any | null {
+    const row = this.db
+      .prepare(
+        `SELECT id, project_id, material_id, material_name, verification_status, material_snapshot_json, selected_by, selected_at
+         FROM project_material_selections
+         WHERE project_id = ?
+         ORDER BY selected_at DESC
+         LIMIT 1;`
+      )
+      .get(projectId) as any;
+    if (!row) return null;
+    return {
+      id: row.id,
+      projectId: row.project_id,
+      materialId: row.material_id,
+      materialName: row.material_name,
+      verificationStatus: row.verification_status,
+      materialSnapshot: safeJsonParse(row.material_snapshot_json, {}),
+      selectedBy: row.selected_by,
+      selectedAt: row.selected_at,
+    };
+  }
+
+  public selectProjectMaterial(
+    projectId: string,
+    materialId: string,
+    actorUserId: string,
+    workspaceIds?: string[]
+  ): {
+    selection: any;
+    material: any;
+    updatedParameters: Record<string, any>;
+  } {
+    const project = this.db
+      .prepare('SELECT id, name, parameters, deleted_at FROM projects WHERE id = ? LIMIT 1;')
+      .get(projectId) as any;
+    if (!project || project.deleted_at) {
+      throw new ResourceNotFoundError('Project not found');
+    }
+
+    const material = this.getMaterialById(materialId, { workspaceIds, includeArchived: true });
+    if (!material) {
+      throw new ResourceNotFoundError('Material not found');
+    }
+    if (material.isArchived) {
+      throw new ResourceValidationError('Archived materials cannot be assigned to a project.');
+    }
+    if (
+      !Number.isFinite(Number(material.yieldStrength)) ||
+      Number(material.yieldStrength) <= 0 ||
+      !Number.isFinite(Number(material.elasticModulus)) ||
+      Number(material.elasticModulus) <= 0
+    ) {
+      throw new ResourceValidationError(
+        'Material record is incomplete (positive yieldStrength and elasticModulus required).'
+      );
+    }
+
+    const now = new Date().toISOString();
+    const selectionId = `pmat-${randomUUID().slice(0, 12)}`;
+    const existingParams = safeJsonParse<Record<string, any>>(project.parameters, {});
+    const updatedParameters = { ...existingParams, materialId: material.id };
+
+    const snapshot = {
+      id: material.id,
+      name: material.name,
+      category: material.category,
+      grade: material.grade ?? null,
+      designation: material.designation ?? '',
+      standardDesignation: material.standardDesignation ?? null,
+      specification: material.specification ?? '',
+      yieldStrength: material.yieldStrength,
+      tensileStrength: material.tensileStrength,
+      elasticModulus: material.elasticModulus,
+      density: material.density,
+      poissonsRatio: material.poissonsRatio ?? null,
+      isoMaterialGroup: material.isoMaterialGroup ?? null,
+      heatTreatmentConditions: material.heatTreatmentConditions ?? null,
+      verificationStatus: material.verificationStatus || 'unverified',
+      resourceOrigin: material.resourceOrigin || 'system',
+      sourceId: material.sourceId || null,
+      sourceType: material.sourceType || null,
+      source: material.source || null,
+      capturedAt: now,
+    };
+
+    runInTransaction(this.db, () => {
+      this.db
+        .prepare(
+          `INSERT INTO project_material_selections (
+            id, project_id, material_id, material_name, verification_status,
+            material_snapshot_json, selected_by, selected_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);`
+        )
+        .run(
+          selectionId,
+          projectId,
+          material.id,
+          material.name,
+          snapshot.verificationStatus,
+          JSON.stringify(snapshot),
+          actorUserId,
+          now
+        );
+
+      this.db
+        .prepare(
+          `UPDATE projects
+           SET parameters = ?, lastModified = ?, optimistic_version = COALESCE(optimistic_version, 1) + 1
+           WHERE id = ?;`
+        )
+        .run(JSON.stringify(updatedParameters), now, projectId);
+
+      recordAuditEvent(
+        {
+          userId: actorUserId,
+          projectId,
+          actionType: 'project_material_selected',
+          entityType: 'project',
+          entityId: projectId,
+          actionSummary: `Selected material "${material.name}" (${snapshot.verificationStatus}) for project "${project.name}"`,
+          metadata: {
+            selectionId,
+            materialId: material.id,
+            verificationStatus: snapshot.verificationStatus,
+          },
+        },
+        this.db
+      );
+    });
+
+    return {
+      selection: {
+        id: selectionId,
+        projectId,
+        materialId: material.id,
+        materialName: material.name,
+        verificationStatus: snapshot.verificationStatus,
+        materialSnapshot: snapshot,
+        selectedBy: actorUserId,
+        selectedAt: now,
+      },
+      material,
+      updatedParameters,
+    };
   }
 }
 

@@ -9,7 +9,7 @@ import CopilotPage from '../features/copilot/pages/CopilotPage';
 
 const EngineeringPage = lazy(() => import('../features/engineering/pages/EngineeringPage'));
 const DesignWorkspacePage = lazy(() => import('../pages/DesignWorkspacePage'));
-const MaterialsPage = lazy(() => import('../pages/MaterialsPage'));
+const MaterialsPage = lazy(() => import('../features/materials/pages/MaterialsPage'));
 const ReportsPage = lazy(() => import('../pages/ReportsPage'));
 const SettingsPage = lazy(() => import('../pages/SettingsPage'));
 

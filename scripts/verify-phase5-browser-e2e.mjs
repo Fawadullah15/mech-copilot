@@ -75,8 +75,8 @@ try {
   });
 
   // 1. Open App & Complete First-Run Admin Setup (Auth gating verified)
-  await page.goto(BASE_URL, { waitUntil: 'networkidle' });
-  await page.waitForSelector('h1:has-text("Quantum MechAI")');
+  await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('h1:has-text("Quantum MechAI")', { timeout: 15000 });
   assert.strictEqual(await page.locator('[data-testid="app-sidebar"]').count(), 0, 'Sidebar must not render while unauthenticated');
   const inputs = page.locator('form input');
   // Setup form: Name, Email, Password, Job Title, Workspace Name
@@ -198,7 +198,19 @@ try {
   await page.locator('[data-testid="sidebar-nav-projects"]').click();
   await page.waitForSelector('h3:has-text("E2E Shaft Project A")', { timeout: 8000 });
   await page.locator('h3:has-text("E2E Shaft Project A")').first().click();
-  console.log('[E2E] 2. Project creation, active project continuity & stale pointer handling passed.');
+
+  // 2b. Prompt 5: Materials search, details, project assignment & reload persistence
+  await page.locator('[data-testid="sidebar-nav-materials"]').click();
+  await page.waitForSelector('[data-testid="materials-page"]', { timeout: 8000 });
+  await page.locator('[data-testid="material-search-input"]').fill('AISI 1045');
+  await page.locator('[data-testid="material-card-aisi-1045"]').click();
+  await page.waitForSelector('[data-testid="material-properties-table"]', { timeout: 5000 });
+  await page.waitForSelector('[data-testid="material-source-panel"]', { timeout: 5000 });
+  await page.locator('[data-testid="assign-project-material-btn"]').click();
+  await page.waitForSelector('[data-testid="project-material-saved-banner"]', { timeout: 8000 });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('[data-testid="material-card-aisi-1045"] [data-testid="active-project-material-pill"]', { timeout: 8000 });
+  console.log('[E2E] 2. Project creation, material assignment, active project continuity & stale pointer handling passed.');
 
   // 3. Scenario C & E: Direct Shaft Static Calculator (Backend Authoritative) on /engineering
   await page.locator('[data-testid="sidebar-nav-engineering"]').click();

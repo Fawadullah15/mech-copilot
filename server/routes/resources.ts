@@ -451,6 +451,15 @@ resourcesRouter.get('/materials/:id', wrapAsync((req: Request, res: Response) =>
   res.json(material);
 }));
 
+resourcesRouter.get('/materials/:id/revisions', wrapAsync((req: Request, res: Response) => {
+  const actor = getActor(req);
+  const revisions = resourceService.getMaterialRevisions(
+    routeParam(req.params.id),
+    actor.workspaceIds
+  );
+  res.json({ count: revisions.length, revisions });
+}));
+
 resourcesRouter.post('/materials', requireEngineerPlus, wrapAsync((req: Request, res: Response) => {
   const data = validateBody(materialCreateSchema, req.body, res);
   if (!data) return;

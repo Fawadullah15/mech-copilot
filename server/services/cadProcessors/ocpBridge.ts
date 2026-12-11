@@ -139,7 +139,12 @@ export function resolveCadWorkerPython(): string {
   const unixVenv = path.resolve(process.cwd(), 'server', 'workers', '.venv', 'bin', 'python');
   if (fs.existsSync(unixVenv)) return unixVenv;
 
-  return process.platform === 'win32' ? 'python' : 'python3';
+  if (process.platform === 'win32') return 'python';
+  if (process.env.VIRTUAL_ENV) {
+    const venvPy = path.join(process.env.VIRTUAL_ENV, 'bin', 'python');
+    if (fs.existsSync(venvPy)) return venvPy;
+  }
+  return 'python3';
 }
 
 export function runOcpWorkerSync(
@@ -150,7 +155,7 @@ export function runOcpWorkerSync(
   try {
     const workerScript = path.resolve(process.cwd(), 'server', 'workers', 'cad_geometry_worker.py');
     const pythonCmd = resolveCadWorkerPython();
-    const res = spawnSync(pythonCmd, ['-I', workerScript], {
+    const res = spawnSync(pythonCmd, ['-E', workerScript], {
       input: JSON.stringify({
         filePath,
         format,
@@ -236,7 +241,7 @@ export function runOcpWorkerAsync(
     const pythonCmd = resolveCadWorkerPython();
     const timeoutMs = options?.timeoutMs ?? 30000;
 
-    const child = spawn(pythonCmd, ['-I', workerScript], {
+    const child = spawn(pythonCmd, ['-E', workerScript], {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
@@ -409,7 +414,7 @@ export function generateShaftViaOcpWorkerSync(
 ): OcpShaftGenerationResponse {
   const workerScript = path.resolve(process.cwd(), 'server', 'workers', 'cad_geometry_worker.py');
   const pythonCmd = resolveCadWorkerPython();
-  const res = spawnSync(pythonCmd, ['-I', workerScript], {
+  const res = spawnSync(pythonCmd, ['-E', workerScript], {
     input: JSON.stringify({
       action: 'generate_shaft',
       geometryType: req.geometryType,
@@ -445,7 +450,7 @@ export function generateShaftViaOcpWorker(
     const pythonCmd = resolveCadWorkerPython();
     const timeoutMs = options?.timeoutMs ?? 30000;
 
-    const child = spawn(pythonCmd, ['-I', workerScript], {
+    const child = spawn(pythonCmd, ['-E', workerScript], {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });

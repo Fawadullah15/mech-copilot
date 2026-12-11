@@ -25,6 +25,7 @@ import { migration024_manufacturing_handoff_packets } from './migration024.js';
 import { migration025_parametric_cad_models } from './migration025.js';
 import { migration026_mvp_agent_drafts } from './migration026.js';
 import { migration027_phase6_material_provenance_audit } from './migration027.js';
+import { migration028_project_material_selections } from './migration028.js';
 
 export interface Migration {
   version: number;
@@ -869,6 +870,7 @@ export const migrations: Migration[] = [
   { version: 25, name: '025_parametric_cad_models', up: migration025_parametric_cad_models },
   { version: 26, name: '026_mvp_agent_drafts', up: migration026_mvp_agent_drafts },
   { version: 27, name: '027_phase6_material_provenance_audit', up: migration027_phase6_material_provenance_audit },
+  { version: 28, name: '028_project_material_selections', up: migration028_project_material_selections },
 ];
 
 export function ensureMigrationTable(database: DatabaseSync): void {

@@ -20,6 +20,8 @@ import {
 } from '../services/projectService.js';
 import { componentService } from '../services/componentService.js';
 import { analysisService, UnsupportedEngineeringError } from '../services/analysisService.js';
+import { resourceService } from '../services/resourceService.js';
+import { ResourceError } from '../services/manufacturingResourceService.js';
 import { projectHistoryService } from '../services/projectHistoryService.js';
 import { getConversationsByProjectId, createConversation, getMessagesByConversationId } from '../services/conversationService.js';
 import {
@@ -1015,6 +1017,41 @@ router.get('/:id/cad-models/:modelId/step', validateProjectIdParam, authorizePro
   } catch (err: any) {
     const status = err instanceof CadGenerationError ? err.statusCode : 404;
     res.status(status).json({ error: err?.message || 'STEP artifact not found' });
+  }
+});
+
+// ============================================================================
+// Project Material Selection & Immutable Snapshot (Prompt 5)
+// ============================================================================
+
+const selectProjectMaterialSchema = z.object({
+  materialId: z.string().trim().min(1).max(120),
+});
+
+router.get('/:id/material', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  const projectId = String(req.params.id);
+  const selection = resourceService.getProjectMaterialSelection(projectId);
+  res.json({ selection });
+});
+
+router.post('/:id/material', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+  const parsed = selectProjectMaterialSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'materialId is required', details: parsed.error.format() });
+  }
+  try {
+    const result = resourceService.selectProjectMaterial(
+      String(req.params.id),
+      parsed.data.materialId,
+      req.authUser!.id,
+      req.authUser!.workspaceIds
+    );
+    res.status(200).json(result);
+  } catch (err: any) {
+    if (err instanceof ResourceError || (typeof err?.status === 'number' && err.status >= 400 && err.status < 500)) {
+      return res.status(err.status).json({ error: err.message, code: err.code });
+    }
+    res.status(500).json({ error: err?.message || 'Failed to select project material' });
   }
 });
 

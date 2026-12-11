@@ -37,10 +37,16 @@ jobs:
           cache-dependency-path: server/workers/requirements.txt
       - name: Install dependencies
         run: npm ci
-      - name: Install OpenCASCADE Python bindings
-        run: python -m pip install --disable-pip-version-check -r server/workers/requirements.txt
+      - name: Install OpenCASCADE Linux system libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libxrender1 libsm6 libxext6
+      - name: Install OpenCASCADE Python bindings in isolated venv
+        run: |
+          python -m venv server/workers/.venv
+          server/workers/.venv/bin/python -m pip install --disable-pip-version-check -r server/workers/requirements.txt
+      - name: Run Python CAD worker unit tests
+        run: server/workers/.venv/bin/python -m unittest discover -s server/workers -p "test_*.py"
       - name: Generate deterministic CAD fixtures
-        run: python server/__tests__/fixtures/generateOcpFixtures.py .
+        run: server/workers/.venv/bin/python server/__tests__/fixtures/generateOcpFixtures.py .
       - name: Run complete test suite
         run: npm test
 
