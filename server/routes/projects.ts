@@ -42,6 +42,26 @@ import { workflowOrchestrator } from '../services/workflowOrchestrator.ts';
 import { projectMemoryService } from '../services/projectMemoryService.js';
 import { authorizeProjectAccess, requireRole } from '../middleware/auth.js';
 import { EngineeringInputError } from '../../src/engineering/index.ts';
+import { isPostgresEnabled } from '../db/pgClient.js';
+import {
+  createProjectConversationPg,
+  createProjectPg,
+  getAllProjectsPg,
+  getProjectAnalysesPg,
+  getProjectByIdPg,
+  getProjectCadModelsPg,
+  getProjectComponentsPg,
+  getProjectConversationsPg,
+  getProjectMaterialSelectionPg,
+  getProjectReportsPg,
+  getProjectVersionsPg,
+  markProjectOpenedPg,
+  queryProjectsPg,
+  restoreProjectPg,
+  selectProjectMaterialPg,
+  softDeleteProjectPg,
+  updateProjectPg,
+} from '../services/projectPgService.js';
 
 export const router = Router();
 
@@ -99,70 +119,116 @@ const updateProjectSchema = z.object({
 
 // Get all projects scoped to authenticated user's workspaces / ownership
 // Supports optional server-side search, filtering & pagination when query params are supplied
-router.get('/', (req, res) => {
-  const user = req.authUser!;
-  const hasFilters = Boolean(
-    req.query.search ||
-      req.query.category ||
-      req.query.status ||
-      req.query.materialId ||
-      req.query.componentType ||
-      req.query.sortBy ||
-      req.query.paginated === 'true'
-  );
-  if (!hasFilters) {
+router.get('/', async (req, res, next) => {
+  try {
+    const user = req.authUser!;
+    const hasFilters = Boolean(
+      req.query.search ||
+        req.query.category ||
+        req.query.status ||
+        req.query.materialId ||
+        req.query.componentType ||
+        req.query.sortBy ||
+        req.query.paginated === 'true'
+    );
+    if (isPostgresEnabled()) {
+      if (!hasFilters) {
+        const projects = await getAllProjectsPg({ workspaceIds: user.workspaceIds, userId: user.id });
+        return res.json(projects);
+      }
+      const paged = await queryProjectsPg({
+        search: typeof req.query.search === 'string' ? req.query.search : undefined,
+        category: typeof req.query.category === 'string' ? req.query.category : undefined,
+        status: typeof req.query.status === 'string' ? req.query.status : undefined,
+        materialId: typeof req.query.materialId === 'string' ? req.query.materialId : undefined,
+        componentType: typeof req.query.componentType === 'string' ? req.query.componentType : undefined,
+        sortBy: (req.query.sortBy as any) || 'lastModified',
+        sortDir: req.query.sortDir === 'asc' ? 'asc' : 'desc',
+        limit: req.query.limit ? Number(req.query.limit) : 100,
+        offset: req.query.offset ? Number(req.query.offset) : 0,
+        workspaceIds: user.workspaceIds,
+        userId: user.id,
+      });
+      return res.json(req.query.paginated === 'true' ? paged : paged.items);
+    }
+    if (!hasFilters) {
+      const projects = getAllProjects({
+        workspaceIds: user.workspaceIds,
+        userId: user.id,
+      });
+      return res.json(projects);
+    }
+    const paged = queryProjects({
+      search: typeof req.query.search === 'string' ? req.query.search : undefined,
+      category: typeof req.query.category === 'string' ? req.query.category : undefined,
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      materialId: typeof req.query.materialId === 'string' ? req.query.materialId : undefined,
+      componentType: typeof req.query.componentType === 'string' ? req.query.componentType : undefined,
+      sortBy: (req.query.sortBy as any) || 'lastModified',
+      sortDir: req.query.sortDir === 'asc' ? 'asc' : 'desc',
+      limit: req.query.limit ? Number(req.query.limit) : 100,
+      offset: req.query.offset ? Number(req.query.offset) : 0,
+      workspaceIds: user.workspaceIds,
+      userId: user.id,
+    });
+    return res.json(req.query.paginated === 'true' ? paged : paged.items);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// List soft-deleted recoverable projects scoped to authenticated user
+router.get('/deleted', async (req, res, next) => {
+  try {
+    const user = req.authUser!;
+    if (isPostgresEnabled()) {
+      const all = await getAllProjectsPg({ includeDeleted: true, workspaceIds: user.workspaceIds, userId: user.id });
+      return res.json(all.filter((p: any) => Boolean(p?.deletedAt)));
+    }
+    const deleted = listDeletedProjects({
+      workspaceIds: user.workspaceIds,
+      userId: user.id,
+    });
+    res.json(deleted);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Explicit sample workspace initialization
+router.post('/init-sample', requireRole(['owner', 'administrator', 'engineer']), async (req, res, next) => {
+  try {
+    const user = req.authUser!;
+    if (isPostgresEnabled()) {
+      const projects = await getAllProjectsPg({ workspaceIds: user.workspaceIds, userId: user.id });
+      return res.status(200).json({ seeded: null, count: projects.length, projects });
+    }
+    const seeded = ensureDefaultProjectSeeded();
     const projects = getAllProjects({
       workspaceIds: user.workspaceIds,
       userId: user.id,
     });
-    return res.json(projects);
+    res.status(200).json({ seeded, count: projects.length, projects });
+  } catch (err) {
+    next(err);
   }
-  const paged = queryProjects({
-    search: typeof req.query.search === 'string' ? req.query.search : undefined,
-    category: typeof req.query.category === 'string' ? req.query.category : undefined,
-    status: typeof req.query.status === 'string' ? req.query.status : undefined,
-    materialId: typeof req.query.materialId === 'string' ? req.query.materialId : undefined,
-    componentType: typeof req.query.componentType === 'string' ? req.query.componentType : undefined,
-    sortBy: (req.query.sortBy as any) || 'lastModified',
-    sortDir: req.query.sortDir === 'asc' ? 'asc' : 'desc',
-    limit: req.query.limit ? Number(req.query.limit) : 100,
-    offset: req.query.offset ? Number(req.query.offset) : 0,
-    workspaceIds: user.workspaceIds,
-    userId: user.id,
-  });
-  return res.json(req.query.paginated === 'true' ? paged : paged.items);
-});
-
-// List soft-deleted recoverable projects scoped to authenticated user
-router.get('/deleted', (req, res) => {
-  const user = req.authUser!;
-  const deleted = listDeletedProjects({
-    workspaceIds: user.workspaceIds,
-    userId: user.id,
-  });
-  res.json(deleted);
-});
-
-// Explicit sample workspace initialization
-router.post('/init-sample', requireRole(['owner', 'administrator', 'engineer']), (req, res) => {
-  const user = req.authUser!;
-  const seeded = ensureDefaultProjectSeeded();
-  const projects = getAllProjects({
-    workspaceIds: user.workspaceIds,
-    userId: user.id,
-  });
-  res.status(200).json({ seeded, count: projects.length, projects });
 });
 
 // Get single project
-router.get('/:id', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
-  const project = getProjectById(String(req.params.id));
-  if (!project) return res.status(404).json({ error: 'Project not found' });
-  res.json(project);
+router.get('/:id', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res, next) => {
+  try {
+    const project = isPostgresEnabled()
+      ? await getProjectByIdPg(String(req.params.id))
+      : getProjectById(String(req.params.id));
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+    res.json(project);
+  } catch (err) {
+    next(err);
+  }
 });
 
 // Create project
-router.post('/', requireRole(['owner', 'administrator', 'engineer']), (req, res) => {
+router.post('/', requireRole(['owner', 'administrator', 'engineer']), async (req, res, next) => {
   const parseResult = createProjectSchema.safeParse(req.body);
   if (!parseResult.success) {
     return res.status(400).json({ error: 'Invalid project data', details: parseResult.error.format() });
@@ -176,6 +242,13 @@ router.post('/', requireRole(['owner', 'administrator', 'engineer']), (req, res)
   const targetWorkspaceId = requestedWs || user.workspaceIds[0] || 'ws-default';
 
   try {
+    if (isPostgresEnabled()) {
+      const project = await createProjectPg(
+        { ...parseResult.data, ownerId: user.id, workspaceId: targetWorkspaceId },
+        user
+      );
+      return res.status(201).json(project);
+    }
     const idempotencyKey =
       typeof req.headers['x-idempotency-key'] === 'string'
         ? req.headers['x-idempotency-key']
@@ -190,18 +263,24 @@ router.post('/', requireRole(['owner', 'administrator', 'engineer']), (req, res)
     });
     res.status(201).json(project);
   } catch (error: any) {
-    res.status(400).json({ error: error.message });
+    if (error?.message) return res.status(400).json({ error: error.message });
+    next(error);
   }
 });
 
 // Update project
-router.patch('/:id', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+router.patch('/:id', validateProjectIdParam, authorizeProjectAccess('write'), async (req, res, next) => {
   const parseResult = updateProjectSchema.safeParse(req.body);
   if (!parseResult.success) {
     return res.status(400).json({ error: 'Invalid update data', details: parseResult.error.format() });
   }
 
   try {
+    if (isPostgresEnabled()) {
+      const project = await updateProjectPg(String(req.params.id), parseResult.data, req.authUser!.id);
+      if (!project) return res.status(404).json({ error: 'Project not found' });
+      return res.json(project);
+    }
     const project = updateProject(String(req.params.id), parseResult.data, req.authUser!.id);
     res.json(project);
   } catch (error: any) {
@@ -217,15 +296,22 @@ router.patch('/:id', validateProjectIdParam, authorizeProjectAccess('write'), (r
     if (error.message === 'Project not found') {
       return res.status(404).json({ error: error.message });
     }
-    res.status(400).json({ error: error.message });
+    if (error?.message) return res.status(400).json({ error: error.message });
+    next(error);
   }
 });
 
 // Mark project opened (updates last_opened_at timestamp)
-router.post('/:id/open', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
-  const proj = markProjectOpened(String(req.params.id));
-  if (!proj) return res.status(404).json({ error: 'Project not found' });
-  res.json(proj);
+router.post('/:id/open', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res, next) => {
+  try {
+    const proj = isPostgresEnabled()
+      ? await markProjectOpenedPg(String(req.params.id))
+      : markProjectOpened(String(req.params.id));
+    if (!proj) return res.status(404).json({ error: 'Project not found' });
+    res.json(proj);
+  } catch (err) {
+    next(err);
+  }
 });
 
 // Duplicate project safely with components, revisions & inputs
@@ -270,21 +356,31 @@ router.post('/:id/unarchive', validateProjectIdParam, authorizeProjectAccess('wr
 });
 
 // Soft-delete project (recoverable)
-router.delete('/:id', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+router.delete('/:id', validateProjectIdParam, authorizeProjectAccess('write'), async (req, res, next) => {
   try {
+    if (isPostgresEnabled()) {
+      const ok = await softDeleteProjectPg(String(req.params.id), req.authUser!.id);
+      if (!ok) return res.status(404).json({ error: 'Project not found' });
+      return res.status(200).json({ softDeleted: true });
+    }
     const deleted = softDeleteProject(String(req.params.id), req.authUser!.id);
     res.status(200).json({ softDeleted: true, project: deleted });
   } catch (error: any) {
     if (error.message === 'Project not found') {
       return res.status(404).json({ error: error.message });
     }
-    res.status(400).json({ error: error.message || 'Failed to delete project' });
+    if (error?.message) return res.status(400).json({ error: error.message || 'Failed to delete project' });
+    next(error);
   }
 });
 
 // Restore soft-deleted project
-router.post('/:id/restore', validateProjectIdParam, authorizeProjectAccess('write', true), (req, res) => {
+router.post('/:id/restore', validateProjectIdParam, authorizeProjectAccess('write', true), async (req, res, next) => {
   try {
+    if (isPostgresEnabled()) {
+      const project = await restoreProjectPg(String(req.params.id));
+      return res.json({ message: 'Project restored successfully', project });
+    }
     const result = restoreDeletedProject(String(req.params.id), req.authUser!.id);
     res.json({
       message: 'Project restored successfully',
@@ -294,7 +390,8 @@ router.post('/:id/restore', validateProjectIdParam, authorizeProjectAccess('writ
     if (error.message?.includes('not found')) {
       return res.status(404).json({ error: error.message });
     }
-    res.status(400).json({ error: error.message || 'Failed to restore project' });
+    if (error?.message) return res.status(400).json({ error: error.message || 'Failed to restore project' });
+    next(error);
   }
 });
 
@@ -326,38 +423,52 @@ router.delete('/:id/permanent', validateProjectIdParam, authorizeProjectAccess('
 });
 
 // Get conversations for project
-router.get('/:id/conversations', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
-  const project = getProjectById(String(req.params.id));
-  if (!project) return res.status(404).json({ error: 'Project not found' });
-  
-  const conversations = getConversationsByProjectId(String(req.params.id));
-  const fullConversations = conversations.map(c => ({
-    ...c,
-    messages: getMessagesByConversationId(c.id)
-  }));
-  
-  res.json(fullConversations);
+router.get('/:id/conversations', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res, next) => {
+  try {
+    if (isPostgresEnabled()) {
+      const convs = await getProjectConversationsPg(String(req.params.id));
+      return res.json(convs);
+    }
+    const project = getProjectById(String(req.params.id));
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+    const conversations = getConversationsByProjectId(String(req.params.id));
+    const fullConversations = conversations.map(c => ({
+      ...c,
+      messages: getMessagesByConversationId(c.id)
+    }));
+    res.json(fullConversations);
+  } catch (err) {
+    next(err);
+  }
 });
 
 // Create conversation for project
-router.post('/:id/conversations', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
-  const convSchema = z.object({
-    id: idSchema,
-    title: z.string().min(1).max(200),
-    createdAt: z.string().datetime().optional()
-  });
+router.post('/:id/conversations', validateProjectIdParam, authorizeProjectAccess('write'), async (req, res, next) => {
+  try {
+    const convSchema = z.object({
+      id: idSchema,
+      title: z.string().min(1).max(200),
+      createdAt: z.string().datetime().optional()
+    });
 
-  const parseResult = convSchema.safeParse(req.body);
-  if (!parseResult.success) {
-    return res.status(400).json({ error: 'Invalid conversation data', details: parseResult.error.format() });
+    const parseResult = convSchema.safeParse(req.body);
+    if (!parseResult.success) {
+      return res.status(400).json({ error: 'Invalid conversation data', details: parseResult.error.format() });
+    }
+
+    const { id: convId, title, createdAt } = parseResult.data;
+    if (isPostgresEnabled()) {
+      const conv = await createProjectConversationPg(String(req.params.id), title, req.authUser!.id);
+      return res.status(201).json(conv);
+    }
+    const project = getProjectById(String(req.params.id));
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+
+    const conversation = createConversation(convId, String(req.params.id), title, createdAt || new Date().toISOString(), req.authUser!.id);
+    res.status(201).json({ ...conversation, messages: [] });
+  } catch (err) {
+    next(err);
   }
-
-  const { id: convId, title, createdAt } = parseResult.data;
-  const project = getProjectById(String(req.params.id));
-  if (!project) return res.status(404).json({ error: 'Project not found' });
-
-  const conversation = createConversation(convId, String(req.params.id), title, createdAt || new Date().toISOString(), req.authUser!.id);
-  res.status(201).json({ ...conversation, messages: [] });
 });
 
 // ─── Design Version Endpoints ──────────────────────────────────────
@@ -377,15 +488,20 @@ const createVersionSchema = z.object({
 });
 
 // List all versions for a project
-router.get('/:id/versions', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
-  const project = getProjectById(String(req.params.id));
-  if (!project) return res.status(404).json({ error: 'Project not found' });
-
+router.get('/:id/versions', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res, next) => {
   try {
+    if (isPostgresEnabled()) {
+      const versions = await getProjectVersionsPg(String(req.params.id));
+      return res.json(versions);
+    }
+    const project = getProjectById(String(req.params.id));
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+
     const versions = getVersionsByProjectId(String(req.params.id));
     res.json(versions);
   } catch (err: any) {
-    res.status(500).json({ error: 'Failed to retrieve design versions' });
+    if (!isPostgresEnabled()) return res.status(500).json({ error: 'Failed to retrieve design versions' });
+    next(err);
   }
 });
 
@@ -491,9 +607,15 @@ router.get('/:id/report', validateProjectIdParam, authorizeProjectAccess('read')
 });
 
 // List persisted report records for a project
-router.get('/:id/reports', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
-  const reports = reportService.getReportsByProject(String(req.params.id));
-  res.json({ count: reports.length, reports });
+router.get('/:id/reports', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res, next) => {
+  try {
+    const reports = isPostgresEnabled()
+      ? await getProjectReportsPg(String(req.params.id))
+      : reportService.getReportsByProject(String(req.params.id));
+    res.json({ count: reports.length, reports });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // Generate, store via fileStorageService, and persist a formal report + PDF
@@ -748,10 +870,16 @@ const executeAnalysisSchema = z.object({
 });
 
 // List components for project
-router.get('/:id/components', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
-  const projectId = String(req.params.id);
-  const components = componentService.getComponentsByProject(projectId);
-  res.json({ count: components.length, components });
+router.get('/:id/components', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res, next) => {
+  try {
+    const projectId = String(req.params.id);
+    const components = isPostgresEnabled()
+      ? await getProjectComponentsPg(projectId)
+      : componentService.getComponentsByProject(projectId);
+    res.json({ count: components.length, components });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // Create component
@@ -850,9 +978,15 @@ router.post('/:id/components/:compId/revisions/:revCode/activate', validateProje
 });
 
 // List immutable historical analysis runs for a project
-router.get('/:id/analyses', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
-  const runs = analysisService.getAnalysisRunsByProject(String(req.params.id));
-  res.json({ count: runs.length, analyses: runs });
+router.get('/:id/analyses', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res, next) => {
+  try {
+    const runs = isPostgresEnabled()
+      ? await getProjectAnalysesPg(String(req.params.id))
+      : analysisService.getAnalysisRunsByProject(String(req.params.id));
+    res.json({ count: runs.length, analyses: runs });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // Execute deterministic analysis and save immutable historical record
@@ -993,9 +1127,15 @@ router.post('/:id/cad/generate', validateProjectIdParam, authorizeProjectAccess(
   }
 });
 
-router.get('/:id/cad-models', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
-  const models = cadGenerationService.listCadModelsByProject(String(req.params.id));
-  res.json({ count: models.length, models });
+router.get('/:id/cad-models', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res, next) => {
+  try {
+    const models = isPostgresEnabled()
+      ? await getProjectCadModelsPg(String(req.params.id))
+      : cadGenerationService.listCadModelsByProject(String(req.params.id));
+    res.json({ count: models.length, models });
+  } catch (err) {
+    next(err);
+  }
 });
 
 router.get('/:id/cad-models/:modelId', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
@@ -1028,18 +1168,48 @@ const selectProjectMaterialSchema = z.object({
   materialId: z.string().trim().min(1).max(120),
 });
 
-router.get('/:id/material', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
-  const projectId = String(req.params.id);
-  const selection = resourceService.getProjectMaterialSelection(projectId);
-  res.json({ selection });
+router.get('/:id/material', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res, next) => {
+  try {
+    const projectId = String(req.params.id);
+    if (isPostgresEnabled()) {
+      const row = await getProjectMaterialSelectionPg(projectId);
+      const selection = row
+        ? {
+            id: row.id,
+            projectId: row.project_id,
+            materialId: row.material_id,
+            materialName: row.material_name,
+            verificationStatus: row.verification_status,
+            materialSnapshot: typeof row.material_snapshot_json === 'string'
+              ? JSON.parse(row.material_snapshot_json)
+              : row.material_snapshot_json,
+            selectedBy: row.selected_by,
+            selectedAt: row.selected_at,
+          }
+        : null;
+      return res.json({ selection });
+    }
+    const selection = resourceService.getProjectMaterialSelection(projectId);
+    res.json({ selection });
+  } catch (err) {
+    next(err);
+  }
 });
 
-router.post('/:id/material', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+router.post('/:id/material', validateProjectIdParam, authorizeProjectAccess('write'), async (req, res) => {
   const parsed = selectProjectMaterialSchema.safeParse(req.body || {});
   if (!parsed.success) {
     return res.status(400).json({ error: 'materialId is required', details: parsed.error.format() });
   }
   try {
+    if (isPostgresEnabled()) {
+      const result = await selectProjectMaterialPg(
+        String(req.params.id),
+        parsed.data.materialId,
+        req.authUser!.id
+      );
+      return res.status(200).json(result);
+    }
     const result = resourceService.selectProjectMaterial(
       String(req.params.id),
       parsed.data.materialId,

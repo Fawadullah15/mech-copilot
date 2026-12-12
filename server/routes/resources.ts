@@ -11,6 +11,8 @@ import { manufacturingDecisionService } from '../services/manufacturingDecisionS
 import { costIntelligenceService } from '../services/costIntelligenceService.js';
 import { industrialOnboardingService } from '../services/industrialOnboardingService.js';
 import { requireRole } from '../middleware/auth.js';
+import { isPostgresEnabled } from '../db/pgClient.js';
+import { listMaterialsPg } from '../services/projectPgService.js';
 
 export const resourcesRouter = Router();
 
@@ -417,7 +419,16 @@ resourcesRouter.put('/preferences', (req: Request, res: Response) => {
   res.json(updated);
 });
 
-resourcesRouter.get('/materials', wrapAsync((req: Request, res: Response) => {
+resourcesRouter.get('/materials', wrapAsync(async (req: Request, res: Response) => {
+  if (isPostgresEnabled()) {
+    const materials = await listMaterialsPg({
+      search: qs(req.query.search),
+      category: qs(req.query.category),
+      isoGroup: qs(req.query.isoGroup),
+    });
+    res.json({ count: materials.length, materials });
+    return;
+  }
   const actor = getActor(req);
   const materials = resourceService.getAllMaterials({
     workspaceIds: actor.workspaceIds,
@@ -438,7 +449,17 @@ resourcesRouter.get('/standards', (_req: Request, res: Response) => {
 // MATERIAL EXTENSIONS
 // ═══════════════════════════════════════════════════════════════════════════════
 
-resourcesRouter.get('/materials/:id', wrapAsync((req: Request, res: Response) => {
+resourcesRouter.get('/materials/:id', wrapAsync(async (req: Request, res: Response) => {
+  if (isPostgresEnabled()) {
+    const all = await listMaterialsPg();
+    const material = all.find((m) => m.id === routeParam(req.params.id));
+    if (!material) {
+      res.status(404).json({ error: 'Material not found' });
+      return;
+    }
+    res.json(material);
+    return;
+  }
   const actor = getActor(req);
   const material = resourceService.getMaterialById(routeParam(req.params.id), {
     workspaceIds: actor.workspaceIds,

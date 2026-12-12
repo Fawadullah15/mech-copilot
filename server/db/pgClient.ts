@@ -1,0 +1,447 @@
+import { Pool, type PoolClient, type QueryResultRow } from '@neondatabase/serverless';
+
+let pgPool: Pool | null = null;
+let schemaInitPromise: Promise<void> | null = null;
+
+/**
+ * Returns the configured PostgreSQL connection URL when running with Neon/Postgres.
+ * Local SQLite tests and workstation runs leave DATABASE_URL unset (or as a file path).
+ */
+export function resolvePostgresUrl(): string | null {
+  const candidates = [
+    process.env.POSTGRES_URL,
+    process.env.DATABASE_URL,
+    process.env.POSTGRES_PRISMA_URL,
+  ];
+  for (const raw of candidates) {
+    const val = raw?.trim();
+    if (val && (val.startsWith('postgres://') || val.startsWith('postgresql://'))) {
+      return val;
+    }
+  }
+  return null;
+}
+
+export function isPostgresEnabled(): boolean {
+  return resolvePostgresUrl() !== null;
+}
+
+export function getPgPool(): Pool {
+  if (!pgPool) {
+    const url = resolvePostgresUrl();
+    if (!url) {
+      throw new Error('Postgres URL is not configured (POSTGRES_URL / DATABASE_URL)');
+    }
+    pgPool = new Pool({ connectionString: url });
+  }
+  return pgPool;
+}
+
+export async function ensurePgSchema(): Promise<void> {
+  if (!isPostgresEnabled()) return;
+  if (!schemaInitPromise) {
+    schemaInitPromise = initializePgSchema().catch((err) => {
+      schemaInitPromise = null;
+      throw err;
+    });
+  }
+  return schemaInitPromise;
+}
+
+export async function pgQuery<T extends QueryResultRow = any>(
+  sql: string,
+  params: unknown[] = []
+): Promise<T[]> {
+  await ensurePgSchema();
+  const res = await getPgPool().query<T>(sql, params);
+  return res.rows;
+}
+
+export async function pgQueryOne<T extends QueryResultRow = any>(
+  sql: string,
+  params: unknown[] = []
+): Promise<T | undefined> {
+  const rows = await pgQuery<T>(sql, params);
+  return rows[0];
+}
+
+export async function pgExecute(sql: string, params: unknown[] = []): Promise<number> {
+  await ensurePgSchema();
+  const res = await getPgPool().query(sql, params);
+  return res.rowCount ?? 0;
+}
+
+export async function pgWithTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  await ensurePgSchema();
+  const client = await getPgPool().connect();
+  try {
+    await client.query('BEGIN');
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+async function initializePgSchema(): Promise<void> {
+  const pool = getPgPool();
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      email TEXT NOT NULL UNIQUE,
+      password_hash TEXT,
+      role TEXT NOT NULL DEFAULT 'engineer' CHECK(role IN ('owner', 'administrator', 'engineer', 'viewer')),
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'inactive', 'suspended')),
+      job_title TEXT DEFAULT 'Mechanical Engineer',
+      avatar_initials TEXT DEFAULT 'ME',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      last_login_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS user_sessions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      token_hash TEXT NOT NULL UNIQUE,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      last_used_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_user_sessions_user ON user_sessions(user_id);
+    CREATE INDEX IF NOT EXISTS idx_pg_user_sessions_expires ON user_sessions(expires_at);
+
+    CREATE TABLE IF NOT EXISTS workspaces (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS workspace_members (
+      id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      role TEXT NOT NULL CHECK(role IN ('owner', 'administrator', 'engineer', 'viewer')),
+      joined_at TEXT NOT NULL,
+      UNIQUE(workspace_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_workspace_members_user ON workspace_members(user_id);
+
+    CREATE TABLE IF NOT EXISTS user_preferences (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      theme TEXT NOT NULL DEFAULT 'light',
+      unit_system TEXT NOT NULL DEFAULT 'SI',
+      numerical_precision INTEGER NOT NULL DEFAULT 2,
+      show_datum_grid INTEGER NOT NULL DEFAULT 1,
+      show_3d_dimensions INTEGER NOT NULL DEFAULT 1,
+      default_fit TEXT NOT NULL DEFAULT 'H7/h6',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS application_settings (
+      key TEXT PRIMARY KEY,
+      value_json TEXT NOT NULL,
+      is_sensitive INTEGER NOT NULL DEFAULT 0,
+      updated_by TEXT,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id TEXT PRIMARY KEY,
+      user_id TEXT,
+      project_id TEXT,
+      action_type TEXT NOT NULL,
+      entity_type TEXT NOT NULL,
+      entity_id TEXT,
+      action_summary TEXT NOT NULL,
+      metadata_json TEXT NOT NULL DEFAULT '{}',
+      timestamp TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT 'api'
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_audit_logs_project ON audit_logs(project_id, timestamp DESC);
+    CREATE INDEX IF NOT EXISTS idx_pg_audit_logs_action ON audit_logs(action_type, timestamp DESC);
+
+    CREATE TABLE IF NOT EXISTS projects (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL,
+      type TEXT NOT NULL,
+      status TEXT NOT NULL,
+      progress INTEGER NOT NULL,
+      lastModified TEXT NOT NULL,
+      created TEXT NOT NULL,
+      parameters TEXT NOT NULL,
+      tags TEXT NOT NULL,
+      workspace_id TEXT DEFAULT 'ws-default',
+      owner_id TEXT DEFAULT 'user-default-owner',
+      project_code TEXT,
+      engineering_category TEXT DEFAULT 'Shaft Design',
+      current_version TEXT DEFAULT 'v1.0',
+      last_opened_at TEXT,
+      deleted_at TEXT,
+      deleted_by TEXT,
+      optimistic_version INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_projects_ws_del ON projects(workspace_id, deleted_at, lastModified DESC);
+    CREATE INDEX IF NOT EXISTS idx_pg_projects_owner ON projects(owner_id);
+
+    CREATE TABLE IF NOT EXISTS design_versions (
+      id TEXT PRIMARY KEY,
+      projectId TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      version TEXT NOT NULL,
+      label TEXT NOT NULL,
+      notes TEXT NOT NULL DEFAULT '',
+      createdAt TEXT NOT NULL,
+      author TEXT NOT NULL DEFAULT 'Current User',
+      schemaVersion INTEGER NOT NULL DEFAULT 1,
+      snapshot_json TEXT NOT NULL DEFAULT '{}'
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_design_versions_proj ON design_versions(projectId, createdAt DESC);
+
+    CREATE TABLE IF NOT EXISTS project_components (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      parent_component_id TEXT,
+      component_type TEXT NOT NULL,
+      component_name TEXT NOT NULL,
+      geometry_data TEXT NOT NULL DEFAULT '{}',
+      material_id TEXT,
+      dimensions TEXT NOT NULL DEFAULT '{}',
+      configuration TEXT NOT NULL DEFAULT '{}',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      is_visible INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_project_components_proj ON project_components(project_id, sort_order ASC);
+
+    CREATE TABLE IF NOT EXISTS materials_catalog (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL,
+      designation TEXT,
+      specification TEXT,
+      yield_strength DOUBLE PRECISION NOT NULL,
+      tensile_strength DOUBLE PRECISION NOT NULL,
+      elastic_modulus DOUBLE PRECISION NOT NULL,
+      density DOUBLE PRECISION NOT NULL,
+      poissons_ratio DOUBLE PRECISION DEFAULT 0.29,
+      max_operating_temp_c DOUBLE PRECISION,
+      properties_json TEXT NOT NULL DEFAULT '{}',
+      resource_origin TEXT NOT NULL DEFAULT 'system',
+      created_by TEXT DEFAULT 'system',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      grade TEXT,
+      standard_designation TEXT,
+      manufacturer_or_supplier TEXT,
+      hardness_hb DOUBLE PRECISION,
+      hardness_hrc DOUBLE PRECISION,
+      hardness_hv DOUBLE PRECISION,
+      thermal_conductivity_w_mk DOUBLE PRECISION,
+      specific_heat_j_kgk DOUBLE PRECISION,
+      iso_material_group TEXT,
+      machinability_rating DOUBLE PRECISION,
+      machinability_method TEXT,
+      heat_treatment_conditions TEXT,
+      suitable_processes_json TEXT,
+      workspace_id TEXT,
+      is_archived INTEGER NOT NULL DEFAULT 0,
+      archived_at TEXT,
+      archived_by TEXT,
+      source_id TEXT,
+      source_type TEXT NOT NULL DEFAULT 'catalog',
+      verification_status TEXT NOT NULL DEFAULT 'unverified'
+    );
+
+    CREATE TABLE IF NOT EXISTS project_material_selections (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      material_id TEXT NOT NULL REFERENCES materials_catalog(id) ON DELETE RESTRICT,
+      material_name TEXT NOT NULL,
+      verification_status TEXT NOT NULL,
+      material_snapshot_json TEXT NOT NULL,
+      selected_by TEXT NOT NULL,
+      selected_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_proj_mat_sel_proj ON project_material_selections(project_id, selected_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_pg_proj_mat_sel_mat ON project_material_selections(material_id);
+
+    CREATE TABLE IF NOT EXISTS analysis_runs (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      project_version_id TEXT,
+      analysis_type TEXT NOT NULL,
+      calculation_engine_version TEXT NOT NULL DEFAULT '2.4.0',
+      material_snapshot TEXT NOT NULL DEFAULT '{}',
+      inputs_snapshot TEXT NOT NULL DEFAULT '{}',
+      results_snapshot TEXT NOT NULL DEFAULT '{}',
+      status TEXT NOT NULL,
+      is_outdated INTEGER NOT NULL DEFAULT 0,
+      overall_summary TEXT,
+      started_at TEXT NOT NULL,
+      completed_at TEXT,
+      requested_by TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_analysis_runs_proj ON analysis_runs(project_id, started_at DESC);
+
+    CREATE TABLE IF NOT EXISTS analysis_results (
+      id TEXT PRIMARY KEY,
+      analysis_run_id TEXT NOT NULL REFERENCES analysis_runs(id) ON DELETE CASCADE,
+      metric_name TEXT NOT NULL,
+      metric_value TEXT NOT NULL,
+      unit TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'info',
+      summary TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS files (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      original_filename TEXT NOT NULL,
+      stored_filename TEXT NOT NULL,
+      file_type TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      file_size INTEGER NOT NULL,
+      storage_path TEXT NOT NULL,
+      checksum TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'attachments',
+      uploaded_by TEXT NOT NULL DEFAULT 'user-default-owner',
+      deleted_at TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_files_proj ON files(project_id, deleted_at, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS cad_models (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      project_version_id TEXT,
+      model_format TEXT NOT NULL,
+      geometry_spec TEXT NOT NULL DEFAULT '{}',
+      file_id TEXT,
+      checksum TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_cad_models_proj ON cad_models(project_id, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS reports (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      analysis_run_id TEXT REFERENCES analysis_runs(id) ON DELETE SET NULL,
+      project_version_id TEXT,
+      report_name TEXT NOT NULL,
+      report_type TEXT NOT NULL,
+      report_number TEXT NOT NULL,
+      version INTEGER NOT NULL DEFAULT 1,
+      file_id TEXT REFERENCES files(id) ON DELETE SET NULL,
+      json_file_id TEXT REFERENCES files(id) ON DELETE SET NULL,
+      inputs_snapshot TEXT NOT NULL DEFAULT '{}',
+      material_snapshot TEXT NOT NULL DEFAULT '{}',
+      results_snapshot TEXT NOT NULL DEFAULT '{}',
+      standards_snapshot TEXT NOT NULL DEFAULT '[]',
+      calculation_engine_version TEXT NOT NULL DEFAULT '2.4.0',
+      generation_status TEXT NOT NULL DEFAULT 'completed',
+      ai_assisted INTEGER NOT NULL DEFAULT 0,
+      checksum TEXT,
+      generated_by TEXT NOT NULL DEFAULT 'user-default-owner',
+      generated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_pg_reports_proj ON reports(project_id, generated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS conversations (
+      id TEXT PRIMARY KEY,
+      projectId TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      createdAt TEXT NOT NULL,
+      user_id TEXT DEFAULT 'user-default-owner',
+      updated_at TEXT,
+      deleted_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS messages (
+      id TEXT PRIMARY KEY,
+      conversationId TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      role TEXT NOT NULL,
+      content TEXT NOT NULL,
+      timestamp TEXT NOT NULL,
+      type TEXT,
+      structuredData TEXT,
+      actions TEXT,
+      reasoningChain TEXT,
+      saved INTEGER DEFAULT 0,
+      engineeringResult TEXT,
+      message_type TEXT,
+      operation_state TEXT,
+      tool_execution_logs TEXT,
+      requirements TEXT,
+      proposed_change TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS shaft_requirement_drafts (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL,
+      operation TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      normalized_json TEXT NOT NULL DEFAULT '{}',
+      material_provenance_json TEXT NOT NULL DEFAULT '{}',
+      missing_json TEXT NOT NULL DEFAULT '[]',
+      invalid_json TEXT NOT NULL DEFAULT '[]',
+      unsupported_json TEXT NOT NULL DEFAULT '[]',
+      validation_status TEXT NOT NULL,
+      fingerprint TEXT NOT NULL,
+      confirmed_at TEXT,
+      confirmed_by TEXT,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS shaft_calculation_drafts (
+      id TEXT PRIMARY KEY,
+      requirement_draft_id TEXT NOT NULL REFERENCES shaft_requirement_drafts(id) ON DELETE CASCADE,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL,
+      solver_name TEXT NOT NULL,
+      solver_version TEXT NOT NULL,
+      result_json TEXT NOT NULL,
+      committed_analysis_id TEXT,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS agent_conversation_state (
+      conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL,
+      workflow_state TEXT NOT NULL DEFAULT 'IDLE',
+      active_requirement_draft_id TEXT,
+      active_calculation_draft_id TEXT,
+      provider_history_json TEXT NOT NULL DEFAULT '[]',
+      last_error TEXT,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS idempotency_keys (
+      id TEXT PRIMARY KEY,
+      scope TEXT NOT NULL,
+      idempotency_key TEXT NOT NULL,
+      request_hash TEXT NOT NULL,
+      response_status INTEGER NOT NULL,
+      response_json TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      UNIQUE(scope, idempotency_key)
+    );
+  `);
+}
