@@ -1,15 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { getDb } from '../db/client.js';
-import {
-  getAuthMode,
-  isInitialSetupRequired,
-  listWorkspaceMembers,
-  loginWithPassword,
-  performFirstRunSetup,
-  registerUser,
-  revokeSessionToken,
-} from '../services/authService.js';
+import { authenticateBearerToken, getAuthMode, isInitialSetupRequired, listWorkspaceMembers, loginWithPassword, performFirstRunSetup, registerUser, revokeSessionToken } from '../services/authService.js';
 import { extractRequestToken, requireAuth, requireRole, resolveAuthContext } from '../middleware/auth.js';
 import { recordAuditEvent } from '../services/auditService.js';
 
@@ -80,10 +72,21 @@ authRouter.get('/me', requireAuth, (req: Request, res: Response) => {
   });
 });
 
-authRouter.post('/register', resolveAuthContext, (req: Request, res: Response) => {
+authRouter.post('/register', (req: Request, res: Response) => {
   const parsed = registerSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ error: 'Invalid registration fields', details: parsed.error.format() });
+  }
+
+  const token = extractRequestToken(req);
+  if (token) {
+    const verifiedUser = authenticateBearerToken(token);
+    if (verifiedUser) {
+      req.authUser = verifiedUser;
+      req.authToken = token;
+    } else if (parsed.data.workspaceId || (parsed.data.role && parsed.data.role !== 'engineer')) {
+      return res.status(401).json({ error: 'Invalid or expired authentication session token' });
+    }
   }
 
   // First administrator must be provisioned explicitly via /api/auth/setup before self-registration
