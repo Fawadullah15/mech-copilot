@@ -110,7 +110,7 @@ export default function AuthGate() {
                 minLength={2}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g., Ayesha Khan"
+                placeholder="Enter your full name"
                 className="w-full px-3 py-2 rounded-lg text-sm bg-[#F8FAFC] dark:bg-[#0D1526] border border-[#CBD5E1] dark:border-[#2C3B59] focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
               />
             </div>
