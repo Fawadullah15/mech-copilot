@@ -106,14 +106,21 @@ router.post('/', async (req: Request, res: Response, next: NextFunction) => {
           engineeringResult: turn.activeCalculationResult || undefined,
           operationState: turn.workflowState,
           toolExecutionLogs: turn.toolsExecuted,
-          requirements: turn.activeRequirementDraft
+          requirements: turn.requirements
             ? {
-                missing: turn.activeRequirementDraft.missing || [],
-                invalid: turn.activeRequirementDraft.invalid || [],
-                unsupported: turn.activeRequirementDraft.unsupported || [],
-                validationStatus: turn.activeRequirementDraft.validationStatus,
+                ...turn.requirements,
+                invalid: turn.activeRequirementDraft?.invalid || [],
+                unsupported: turn.activeRequirementDraft?.unsupported || [],
+                validationStatus: turn.activeRequirementDraft?.validationStatus,
               }
-            : undefined,
+            : turn.activeRequirementDraft
+              ? {
+                  missing: turn.activeRequirementDraft.missing || [],
+                  invalid: turn.activeRequirementDraft.invalid || [],
+                  unsupported: turn.activeRequirementDraft.unsupported || [],
+                  validationStatus: turn.activeRequirementDraft.validationStatus,
+                }
+              : undefined,
           action: turn.createdProject
             ? { type: 'project_created', project: turn.createdProject }
             : undefined,
@@ -536,6 +543,7 @@ router.get('/conversations/:conversationId/state', async (req: Request, res: Res
       activeRequirementDraft: state.activeRequirementDraft,
       activeCalculationDraftId: state.activeCalculationDraftId,
       lastError: state.lastError,
+      requirements: state.requirements,
       messages,
     });
     return;
@@ -558,6 +566,7 @@ router.get('/conversations/:conversationId/state', async (req: Request, res: Res
     activeRequirementDraft: state.activeRequirementDraft,
     activeCalculationDraftId: state.activeCalculationDraftId,
     lastError: state.lastError,
+    requirements: state.requirements,
     messages,
   });
 });

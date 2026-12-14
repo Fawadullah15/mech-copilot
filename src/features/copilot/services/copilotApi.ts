@@ -43,6 +43,24 @@ export async function resolveProjectMvpConversationId(projectId: string): Promis
   return mvpConv?.id || '';
 }
 
+export interface ProjectConversationSummary {
+  id: string;
+  title: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+/** Lists persisted conversations for a project (project-scoped endpoint). */
+export async function fetchProjectConversations(projectId: string): Promise<ProjectConversationSummary[]> {
+  const convs = await fetchConversations(projectId).catch(() => []);
+  return (convs || []).map((c: any) => ({
+    id: String(c.id),
+    title: String(c.title || 'Engineering conversation'),
+    createdAt: c.createdAt,
+    updatedAt: c.updatedAt || c.createdAt,
+  }));
+}
+
 export {
   confirmMvpRequirementDraft,
   downloadSavedReportFile,

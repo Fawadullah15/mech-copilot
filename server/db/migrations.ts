@@ -30,6 +30,7 @@ import { migration029_cad_stl_exports } from './migration029.js';
 import { migration030_project_requirements } from './migration030.js';
 import { migration031_cad_jobs } from './migration031.js';
 import { migration032_message_prose_verification } from './migration032.js';
+import { migration033_conversation_requirements } from './migration033.js';
 
 export interface Migration {
   version: number;
@@ -879,6 +880,7 @@ export const migrations: Migration[] = [
   { version: 30, name: '030_project_requirements', up: migration030_project_requirements },
   { version: 31, name: '031_cad_jobs', up: migration031_cad_jobs },
   { version: 32, name: '032_message_prose_verification', up: migration032_message_prose_verification },
+  { version: 33, name: '033_conversation_requirements', up: migration033_conversation_requirements },
 ];
 
 export function ensureMigrationTable(database: DatabaseSync): void {

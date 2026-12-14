@@ -195,20 +195,22 @@ export async function saveAgentConversationStatePg(params: {
   activeCalculationDraftId?: string | null;
   providerHistoryJson: string;
   lastError?: string | null;
+  requirementsJson?: string;
 }) {
   await pgExecute(
     `INSERT INTO agent_conversation_state (
       conversation_id, project_id, user_id, workflow_state,
       active_requirement_draft_id, active_calculation_draft_id,
-      provider_history_json, last_error, updated_at
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      provider_history_json, last_error, updated_at, requirements_json
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
     ON CONFLICT(conversation_id) DO UPDATE SET
       workflow_state = EXCLUDED.workflow_state,
       active_requirement_draft_id = COALESCE(EXCLUDED.active_requirement_draft_id, agent_conversation_state.active_requirement_draft_id),
       active_calculation_draft_id = COALESCE(EXCLUDED.active_calculation_draft_id, agent_conversation_state.active_calculation_draft_id),
       provider_history_json = EXCLUDED.provider_history_json,
       last_error = EXCLUDED.last_error,
-      updated_at = EXCLUDED.updated_at;`,
+      updated_at = EXCLUDED.updated_at,
+      requirements_json = COALESCE(EXCLUDED.requirements_json, agent_conversation_state.requirements_json);`,
     [
       params.conversationId,
       params.projectId,
@@ -219,6 +221,7 @@ export async function saveAgentConversationStatePg(params: {
       params.providerHistoryJson,
       params.lastError ?? null,
       new Date().toISOString(),
+      params.requirementsJson ?? null,
     ]
   );
 }

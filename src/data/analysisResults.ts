@@ -66,6 +66,10 @@ export function computeAnalysis(params: DesignParameters): AnalysisResult {
   if (!mat) {
     return emptyResult();
   }
+  // Incomplete inputs (0 = not provided): no solver run, no substituted defaults.
+  if (!Number.isFinite(params.safetyFactor) || params.safetyFactor <= 0 || !Number.isFinite(params.diameter) || params.diameter <= 0) {
+    return emptyResult();
+  }
 
   // Execute full composite engineering analysis
   const fullAnalysis = calculateFullShaftAnalysis({

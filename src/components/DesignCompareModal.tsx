@@ -50,6 +50,18 @@ export default function DesignCompareModal() {
 
   if (!isCompareModalOpen) return null;
 
+  if (!Number.isFinite(designParams.safetyFactor) || designParams.safetyFactor <= 0 || !Number.isFinite(designParams.diameter) || designParams.diameter <= 0) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" role="dialog" aria-modal="true">
+        <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6 text-sm text-slate-700">
+          <h3 className="font-semibold text-slate-900 mb-2">Design comparison unavailable</h3>
+          <p>Provide a shaft diameter and target factor of safety first. No default values are substituted for missing design inputs.</p>
+          <button onClick={() => setIsCompareModalOpen(false)} className="mt-4 px-3 py-1.5 rounded bg-slate-900 text-white text-xs">Close</button>
+        </div>
+      </div>
+    );
+  }
+
   const altMaterial = getMaterialById(altMaterialId) || selectedMaterial;
   const activeCriterion = designParams.criterion || 'Von Mises';
   const deflectionLimitRatio = designParams.deflectionLimitRatio || 1000;

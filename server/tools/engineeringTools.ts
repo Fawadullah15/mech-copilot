@@ -28,6 +28,7 @@ import { runShaftDesignCalculation } from '../../src/engineering/index.ts';
 import {
   buildShaftDesignInputFromToolArgs,
   catalogMaterialSnapshot,
+  compareShaftDesignResults,
 } from '../services/shaftDesignService.js';
 import { isPostgresEnabled } from '../db/pgClient.js';
 import { projectHistoryService } from '../services/projectHistoryService.js';
@@ -37,7 +38,7 @@ import { checkProjectPermission, getUserById } from '../services/authService.js'
 import { reportService, toVerificationAnalysisResult } from '../services/reportService.ts';
 import { documentService } from '../services/documentService.ts';
 import { cadIngestionService } from '../services/cadIngestionService.js';
-import { cadGenerationService, CadGenerationError } from '../services/cadGenerationService.js';
+import { cadGenerationService, CadGenerationError, deriveGeometrySpecFromAnalysisRun } from '../services/cadGenerationService.js';
 import { camInspectionService } from '../services/cam/camInspectionService.js';
 import { manufacturingResourceService } from '../services/manufacturingResourceService.js';
 import { processPlanningService } from '../services/processPlanning/processPlanningService.js';
@@ -1234,6 +1235,48 @@ export const toolMetadataRegistry: Record<string, ToolMetadata> = {
     name: 'run_shaft_design',
     category: 'Shaft Design',
     description: 'Runs the deterministic solid circular shaft design engine (shaft-design/1.0.0): power/torque operating point with conflict detection, bending/torsional/axial stresses, von Mises or Tresca criterion, factor of safety against target, required/selected/standardized diameters with re-verification. PASS/FAIL results are saved to the target project; INCOMPLETE/INVALID results name the missing or invalid inputs and save nothing.',
+    permission: 'READ_ONLY',
+    requiresApproval: false,
+  },
+  list_project_calculations: {
+    name: 'list_project_calculations',
+    category: 'Project',
+    description: 'Lists saved engineering calculation runs for the active project (id, analysis type, status, date, summary, outdated flag), newest first, with optional analysisType filter and limit (max 50).',
+    permission: 'READ_ONLY',
+    requiresApproval: false,
+  },
+  list_cad_models: {
+    name: 'list_cad_models',
+    category: 'CAD',
+    description: 'Lists CAD models and revisions for the active project (id, revision code, generation job status, validation status, source calculation version, date), newest first.',
+    permission: 'READ_ONLY',
+    requiresApproval: false,
+  },
+  get_cad_job_status: {
+    name: 'get_cad_job_status',
+    category: 'CAD',
+    description: 'Gets the generation job status, job error, revision code, and post-generation bounding-box verification summary for one CAD model of the active project.',
+    permission: 'READ_ONLY',
+    requiresApproval: false,
+  },
+  generate_cad_from_analysis: {
+    name: 'generate_cad_from_analysis',
+    category: 'CAD',
+    description: 'Generates a real OpenCASCADE shaft CAD model from a saved engineering analysis run of the active project. Dimensions are derived server-side from the analysis; failed or incomplete analyses are rejected and no model is fabricated. Valid geometry does not by itself prove mechanical safety.',
+    permission: 'REVERSIBLE',
+    requiresApproval: true,
+  },
+  compare_design_revisions: {
+    name: 'compare_design_revisions',
+    category: 'Shaft Design',
+    description: 'Compares two saved shaft_design revisions of the active project: torque, bending moment, diameters, stresses, factor of safety, status and criterion, with deltas and a factor-of-safety verdict.',
+    permission: 'READ_ONLY',
+    requiresApproval: false,
+  },
+  get_project_history: {
+    name: 'get_project_history',
+    category: 'Project',
+    description: 'Retrieves recent project activity (audit timeline) plus record counts for the active project.',
     permission: 'READ_ONLY',
     requiresApproval: false,
   },
@@ -5734,6 +5777,205 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       });
       const persisted = savedRun.resultsSnapshot as typeof designResult;
       return JSON.stringify(summarize(persisted, true, savedRun.id), null, 2);
+    }
+
+    // Phase 5-brief Slice E2: project/CAD query tools + CAD from analysis.
+    // All are project-scoped: an explicit projectId argument that disagrees
+    // with the execution context project is rejected, never substituted.
+    if (
+      name === 'list_project_calculations' ||
+      name === 'list_cad_models' ||
+      name === 'get_cad_job_status' ||
+      name === 'generate_cad_from_analysis' ||
+      name === 'compare_design_revisions' ||
+      name === 'get_project_history'
+    ) {
+      const fail = (code: string, message: string) =>
+        JSON.stringify({ success: false, code, tool: name, message }, null, 2);
+      if (args.projectId && context?.projectId && args.projectId !== context.projectId) {
+        return fail('PROJECT_ISOLATION_VIOLATION', 'Tool arguments reference a different project than the active execution context.');
+      }
+      const targetProject = resolveTargetProject(args.projectId);
+      if (!targetProject) {
+        return fail('NO_ACTIVE_PROJECT', 'No active project is bound to this execution context. Select or create a project first.');
+      }
+      const projectId = targetProject.id;
+
+      if (name === 'list_project_calculations') {
+        const parsed = z.object({
+          analysisType: z.string().trim().min(1).max(80).optional(),
+          limit: z.number().int().min(1).max(50).optional(),
+        }).safeParse(args);
+        if (!parsed.success) return fail('INVALID_ARGUMENTS', parsed.error.issues.map((e: any) => e.message).join('; '));
+        if (isPostgresEnabled()) {
+          return fail('NOT_AVAILABLE_IN_PG_MODE', 'list_project_calculations runs through the copilot tool executor or GET /api/projects/:id/analyses in Postgres mode.');
+        }
+        let runs = analysisService.getAnalysisRunsByProject(projectId);
+        if (parsed.data.analysisType) runs = runs.filter((r: any) => r.analysisType === parsed.data.analysisType);
+        const calculations = runs.slice(0, parsed.data.limit ?? 20).map((r: any) => ({
+          id: r.id,
+          analysisType: r.analysisType,
+          status: r.resultsSnapshot?.status || r.status,
+          runStatus: r.status,
+          createdAt: r.startedAt,
+          summary: r.overallSummary ?? null,
+          isOutdated: Boolean(r.isOutdated ?? r.isStale),
+          calculationEngineVersion: r.calculationEngineVersion ?? null,
+        }));
+        return JSON.stringify({ success: true, tool: name, projectId, count: calculations.length, total: runs.length, calculations }, null, 2);
+      }
+
+      if (name === 'list_cad_models') {
+        const parsed = z.object({ includeArchived: z.boolean().optional() }).safeParse(args);
+        if (!parsed.success) return fail('INVALID_ARGUMENTS', parsed.error.issues.map((e: any) => e.message).join('; '));
+        if (isPostgresEnabled()) {
+          return fail('NOT_AVAILABLE_IN_PG_MODE', 'list_cad_models runs through the copilot tool executor or GET /api/projects/:id/cad-models in Postgres mode.');
+        }
+        const models = cadGenerationService.listCadModelsByProject(projectId, Boolean(parsed.data.includeArchived));
+        return JSON.stringify({
+          success: true,
+          tool: name,
+          projectId,
+          count: models.length,
+          models: models.map((m) => ({
+            id: m.id,
+            revisionCode: m.revisionCode,
+            jobStatus: m.jobStatus,
+            validationStatus: m.validationStatus,
+            status: m.status,
+            analysisRunId: m.analysisRunId || null,
+            sourceCalculationVersion: m.sourceCalculationVersion ?? null,
+            createdAt: m.createdAt,
+          })),
+        }, null, 2);
+      }
+
+      if (name === 'get_cad_job_status') {
+        const parsed = z.object({ modelId: z.string().trim().min(1).max(200) }).safeParse(args);
+        if (!parsed.success) return fail('INVALID_ARGUMENTS', parsed.error.issues.map((e: any) => e.message).join('; '));
+        if (isPostgresEnabled()) {
+          return fail('NOT_AVAILABLE_IN_PG_MODE', 'get_cad_job_status runs through the copilot tool executor or GET /api/projects/:id/cad-models/:modelId in Postgres mode.');
+        }
+        const model = cadGenerationService.getCadModelById(projectId, parsed.data.modelId, false);
+        if (!model) return fail('CAD_MODEL_NOT_FOUND', 'CAD model not found for the active project.');
+        const verification = (model.validationReport as any)?.verification ?? null;
+        return JSON.stringify({
+          success: true,
+          tool: name,
+          modelId: model.id,
+          revisionCode: model.revisionCode,
+          jobStatus: model.jobStatus,
+          jobError: model.jobError ?? null,
+          validationStatus: model.validationStatus,
+          analysisRunId: model.analysisRunId || null,
+          sourceCalculationVersion: model.sourceCalculationVersion ?? null,
+          verification: verification
+            ? {
+                withinTolerance: verification.withinTolerance ?? null,
+                expectedLengthMm: verification.expectedLengthMm ?? null,
+                actualLengthMm: verification.actualLengthMm ?? null,
+                expectedMaxDiameterMm: verification.expectedMaxDiameterMm ?? null,
+                actualMaxDiameterMm: verification.actualMaxDiameterMm ?? null,
+              }
+            : null,
+          note: 'Valid CAD geometry proves the solid was generated correctly; it does not by itself prove the shaft design is mechanically safe.',
+        }, null, 2);
+      }
+
+      if (name === 'generate_cad_from_analysis') {
+        const parsed = z.object({ analysisRunId: z.string().trim().min(1).max(200) }).safeParse(args);
+        if (!parsed.success) return fail('INVALID_ARGUMENTS', parsed.error.issues.map((e: any) => e.message).join('; '));
+        if (isPostgresEnabled()) {
+          return fail('NOT_AVAILABLE_IN_PG_MODE', 'generate_cad_from_analysis runs through the copilot tool executor or POST /api/projects/:id/cad/generate with fromAnalysisRunId in Postgres mode.');
+        }
+        const run = analysisService.getAnalysisRunById(parsed.data.analysisRunId);
+        if (!run || run.projectId !== projectId) {
+          return fail('ANALYSIS_RUN_NOT_FOUND', 'Analysis run not found for the active project.');
+        }
+        try {
+          const derived = deriveGeometrySpecFromAnalysisRun(run);
+          const model = cadGenerationService.generateShaftCadModelSync({
+            projectId,
+            geometrySpec: {
+              geometryType: 'solid_shaft',
+              unit: 'mm',
+              sections: derived.sections,
+              sourceAnalysisRunId: run.id,
+            },
+            analysisRunId: parsed.data.analysisRunId,
+            requestedBy: context?.userId || 'copilot-agent',
+          });
+          return JSON.stringify({
+            success: true,
+            tool: name,
+            cadModelId: model.id,
+            modelId: model.id,
+            revisionCode: model.revisionCode,
+            jobStatus: model.jobStatus,
+            analysisRunId: model.analysisRunId || null,
+            sourceCalculationVersion: model.sourceCalculationVersion ?? null,
+            manualCad: false,
+            validationStatus: model.validationStatus,
+            volumeMm3: model.volumeMm3,
+            boundingBox: model.boundingBox,
+            stepDownloadUrl: model.stepDownloadUrl,
+            stlDownloadUrl: model.stlDownloadUrl,
+            note: 'Valid CAD geometry proves the solid was generated correctly; it does not by itself prove the shaft design is mechanically safe.',
+          }, null, 2);
+        } catch (err: any) {
+          if (err instanceof CadGenerationError) return fail(err.code, err.message);
+          return fail('CAD_GENERATION_FAILED', err?.message || 'Failed to generate CAD model via OpenCASCADE.');
+        }
+      }
+
+      if (name === 'compare_design_revisions') {
+        const parsed = z.object({
+          leftRunId: z.string().trim().min(1).max(200),
+          rightRunId: z.string().trim().min(1).max(200),
+        }).safeParse(args);
+        if (!parsed.success) return fail('INVALID_ARGUMENTS', parsed.error.issues.map((e: any) => e.message).join('; '));
+        if (isPostgresEnabled()) {
+          return fail('NOT_AVAILABLE_IN_PG_MODE', 'compare_design_revisions runs through the copilot tool executor or POST /api/projects/:id/shaft-design/compare in Postgres mode.');
+        }
+        const loadRun = (runId: string) => {
+          const run = analysisService.getAnalysisRunById(runId);
+          if (!run || run.projectId !== projectId) return null;
+          return run;
+        };
+        const left = loadRun(parsed.data.leftRunId);
+        if (!left) return fail('ANALYSIS_NOT_FOUND', `Analysis run ${parsed.data.leftRunId} not found for this project.`);
+        if (left.analysisType !== 'shaft_design') return fail('NOT_SHAFT_DESIGN_RUN', `Analysis run ${parsed.data.leftRunId} is not a shaft design calculation.`);
+        const right = loadRun(parsed.data.rightRunId);
+        if (!right) return fail('ANALYSIS_NOT_FOUND', `Analysis run ${parsed.data.rightRunId} not found for this project.`);
+        if (right.analysisType !== 'shaft_design') return fail('NOT_SHAFT_DESIGN_RUN', `Analysis run ${parsed.data.rightRunId} is not a shaft design calculation.`);
+        const comparison = compareShaftDesignResults(left.resultsSnapshot as any, right.resultsSnapshot as any, parsed.data.leftRunId, parsed.data.rightRunId);
+        return JSON.stringify({ success: true, tool: name, ...comparison }, null, 2);
+      }
+
+      // get_project_history
+      const parsed = z.object({ limit: z.number().int().min(1).max(50).optional() }).safeParse(args);
+      if (!parsed.success) return fail('INVALID_ARGUMENTS', parsed.error.issues.map((e: any) => e.message).join('; '));
+      if (isPostgresEnabled()) {
+        return fail('NOT_AVAILABLE_IN_PG_MODE', 'get_project_history runs through the copilot tool executor or GET /api/projects/:id/history in Postgres mode.');
+      }
+      const history = projectHistoryService.getCompleteProjectHistory(projectId);
+      if (!history) return fail('PROJECT_NOT_FOUND', 'Project history not found for the active project.');
+      const entries = (history.auditLogs || []).slice(0, parsed.data.limit ?? 20).map((a: any) => ({
+        timestamp: a.timestamp,
+        actionType: a.actionType,
+        actionSummary: a.actionSummary,
+        entityType: a.entityType ?? null,
+        entityId: a.entityId ?? null,
+        source: a.source ?? null,
+      }));
+      return JSON.stringify({
+        success: true,
+        tool: name,
+        projectId,
+        projectName: (history.project as any)?.name ?? null,
+        entries,
+        summaryCounts: history.summaryCounts,
+      }, null, 2);
     }
 
     if (name === 'run_complete_shaft_analysis') {

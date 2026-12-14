@@ -3,12 +3,18 @@ import { useApp } from '../../../context/AppContext';
 import {
   confirmMvpRequirementDraft,
   fetchMvpConversationState,
+  fetchProjectConversations,
   resolveProjectMvpConversationId,
   sendMvpCopilotMessage,
   writeStoredProjectConversationId,
   type MvpCopilotTurnResponse,
 } from '../services/copilotApi';
-import type { CopilotSharedState, CopilotTranscriptMessage } from '../types/copilot.types';
+import type {
+  CopilotConversationSummary,
+  CopilotRequirementsPayload,
+  CopilotSharedState,
+  CopilotTranscriptMessage,
+} from '../types/copilot.types';
 
 export function mapStateMessagesToTranscript(rawMessages: any[]): {
   messages: CopilotTranscriptMessage[];
@@ -46,6 +52,8 @@ interface CopilotContextValue extends CopilotSharedState {
   resumeConversation: () => Promise<void>;
   startNewChat: () => void;
   clearError: () => void;
+  retryLastMessage: () => Promise<void>;
+  switchConversation: (conversationId: string) => Promise<void>;
 }
 
 const CopilotContext = createContext<CopilotContextValue | null>(null);
@@ -58,6 +66,10 @@ export function CopilotProvider({ children }: { children: React.ReactNode }) {
   const [workflowState, setWorkflowState] = useState<string>('IDLE');
   const [activeDraft, setActiveDraft] = useState<any | null>(null);
   const [calcResult, setCalcResult] = useState<any | null>(null);
+  const [requirements, setRequirements] = useState<CopilotRequirementsPayload | null>(null);
+  const [savedAnalysisRunId, setSavedAnalysisRunId] = useState<string | null>(null);
+  const [conversations, setConversations] = useState<CopilotConversationSummary[]>([]);
+  const [lastFailedMessage, setLastFailedMessage] = useState<string | null>(null);
   const [generatedReport, setGeneratedReport] =
     useState<MvpCopilotTurnResponse['generatedReport']>(null);
   const [generatedCadModel, setGeneratedCadModel] =
@@ -87,6 +99,10 @@ export function CopilotProvider({ children }: { children: React.ReactNode }) {
     setWorkflowState('IDLE');
     setActiveDraft(null);
     setCalcResult(null);
+    setRequirements(null);
+    setSavedAnalysisRunId(null);
+    setConversations([]);
+    setLastFailedMessage(null);
     setGeneratedReport(null);
     setGeneratedCadModel(null);
     setError(null);
@@ -109,9 +125,15 @@ export function CopilotProvider({ children }: { children: React.ReactNode }) {
         setConversationId(targetConvId);
         setWorkflowState(state.workflowState);
         setActiveDraft(state.activeRequirementDraft);
+        if ((state as any).requirements) setRequirements((state as any).requirements);
+        if ((state as any).savedAnalysisRunId) setSavedAnalysisRunId((state as any).savedAnalysisRunId);
         const hydrated = mapStateMessagesToTranscript(state.messages || []);
         setMessages(hydrated.messages);
         if (hydrated.lastCalcResult) setCalcResult(hydrated.lastCalcResult);
+        const list = await fetchProjectConversations(projId!).catch(() => []);
+        if (!cancelled && seq === requestSeqRef.current && activeProjectIdRef.current === projId) {
+          setConversations(list);
+        }
       } catch {
         // Clean fresh start if no prior MVP conversation state exists
       }
@@ -133,6 +155,8 @@ export function CopilotProvider({ children }: { children: React.ReactNode }) {
       if (activeProjectIdRef.current !== projId) return;
       setWorkflowState(state.workflowState);
       setActiveDraft(state.activeRequirementDraft);
+      if ((state as any).requirements) setRequirements((state as any).requirements);
+      if ((state as any).savedAnalysisRunId) setSavedAnalysisRunId((state as any).savedAnalysisRunId);
       const hydrated = mapStateMessagesToTranscript(state.messages || []);
       setMessages(hydrated.messages);
       if (hydrated.lastCalcResult) setCalcResult(hydrated.lastCalcResult);
@@ -194,6 +218,9 @@ export function CopilotProvider({ children }: { children: React.ReactNode }) {
 
         setWorkflowState(resp.workflowState);
         setActiveDraft(resp.activeRequirementDraft);
+        if ((resp as any).requirements) setRequirements((resp as any).requirements);
+        if (resp.savedAnalysisRunId) setSavedAnalysisRunId(resp.savedAnalysisRunId);
+        setLastFailedMessage(null);
         if (resp.activeCalculationResult) setCalcResult(resp.activeCalculationResult);
         if (resp.generatedReport) setGeneratedReport(resp.generatedReport);
         if (resp.generatedCadModel) {
@@ -212,6 +239,7 @@ export function CopilotProvider({ children }: { children: React.ReactNode }) {
       } catch (err: any) {
         if (!initialProjId || activeProjectIdRef.current === initialProjId) {
           setError(err?.message || 'Copilot request failed.');
+          setLastFailedMessage(text);
         }
       } finally {
         inFlightSendRef.current = false;
@@ -241,6 +269,8 @@ export function CopilotProvider({ children }: { children: React.ReactNode }) {
       if (res.turn) {
         setWorkflowState(res.turn.workflowState);
         setActiveDraft(res.turn.activeRequirementDraft);
+        if ((res.turn as any).requirements) setRequirements((res.turn as any).requirements);
+        if (res.turn.savedAnalysisRunId) setSavedAnalysisRunId(res.turn.savedAnalysisRunId);
         if (res.turn.activeCalculationResult) setCalcResult(res.turn.activeCalculationResult);
         if (res.turn.generatedReport) setGeneratedReport(res.turn.generatedReport);
         if (res.turn.generatedCadModel) setGeneratedCadModel(res.turn.generatedCadModel);
@@ -277,11 +307,67 @@ export function CopilotProvider({ children }: { children: React.ReactNode }) {
     setWorkflowState('IDLE');
     setActiveDraft(null);
     setCalcResult(null);
+    setRequirements(null);
+    setSavedAnalysisRunId(null);
+    setLastFailedMessage(null);
     setGeneratedReport(null);
     setGeneratedCadModel(null);
     setError(null);
     pendingSendRef.current = null;
   }, []);
+
+  const retryLastMessage = useCallback(async () => {
+    if (!lastFailedMessage || loading) return;
+    const text = lastFailedMessage;
+    setLastFailedMessage(null);
+    setError(null);
+    // Drop the failed attempt's user bubble so the retry does not duplicate it;
+    // sendMessage reuses the stored idempotency key via pendingSendRef.
+    setMessages((prev) => {
+      const idx = [...prev].reverse().findIndex((m) => m.role === 'user' && m.content === text);
+      if (idx === -1) return prev;
+      const removeAt = prev.length - 1 - idx;
+      return prev.filter((_, i) => i !== removeAt);
+    });
+    await sendMessage(text);
+  }, [lastFailedMessage, loading, sendMessage]);
+
+  const switchConversation = useCallback(
+    async (targetConversationId: string) => {
+      const projId = activeProjectIdRef.current;
+      if (!projId || !targetConversationId || targetConversationId === conversationId) return;
+      // Only conversations listed for the active project may be opened:
+      // a conversation belonging to another project is never loaded here.
+      if (!conversations.some((c) => c.id === targetConversationId)) {
+        setError('That conversation belongs to another project and cannot be opened in this context.');
+        return;
+      }
+      setLoading(true);
+      setError(null);
+      try {
+        const state = await fetchMvpConversationState(targetConversationId);
+        if (activeProjectIdRef.current !== projId) return;
+        setConversationId(targetConversationId);
+        writeStoredProjectConversationId(projId, targetConversationId);
+        setWorkflowState(state.workflowState);
+        setActiveDraft(state.activeRequirementDraft);
+        setRequirements((state as any).requirements ?? null);
+        setSavedAnalysisRunId((state as any).savedAnalysisRunId ?? null);
+        const hydrated = mapStateMessagesToTranscript(state.messages || []);
+        setMessages(hydrated.messages);
+        setCalcResult(hydrated.lastCalcResult);
+        setGeneratedReport(null);
+        setGeneratedCadModel(null);
+      } catch (err: any) {
+        if (activeProjectIdRef.current === projId) {
+          setError(err?.message || 'Failed to switch conversation.');
+        }
+      } finally {
+        if (activeProjectIdRef.current === projId) setLoading(false);
+      }
+    },
+    [conversationId, conversations]
+  );
 
   const clearError = useCallback(() => setError(null), []);
 
@@ -293,6 +379,10 @@ export function CopilotProvider({ children }: { children: React.ReactNode }) {
         workflowState,
         activeDraft,
         calcResult,
+        requirements,
+        savedAnalysisRunId,
+        conversations,
+        lastFailedMessage,
         generatedReport,
         generatedCadModel,
         loading,
@@ -303,6 +393,8 @@ export function CopilotProvider({ children }: { children: React.ReactNode }) {
         resumeConversation,
         startNewChat,
         clearError,
+        retryLastMessage,
+        switchConversation,
       }}
     >
       {children}

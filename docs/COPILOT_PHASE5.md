@@ -61,3 +61,52 @@ defaults; complete-input workflows pass unchanged.
 
 Live Gemini behaviour is untested (mock providers only, per the isolated
 testing conditions). Live Neon/Blob deployment proof remains outstanding.
+
+## Formal Phase 5 brief completion (2026-12-14)
+
+### Requirements engine
+
+`server/services/requirementsEngine.ts` deterministically extracts
+structured shaft-design requirements from user text with per-field
+provenance (user-provided, project, verified material DB, calculated,
+unspecified, assumption). It detects missing essentials and
+power/speed/torque conflicts, applies corrections, and invalidates
+dependent results when inputs change — stale calculations are never
+silently retained. State persists in `agent_conversation_state.requirements_json`
+(SQLite migration 033, Postgres v7) on both storage paths.
+
+### Additional tools
+
+`list_project_calculations`, `list_cad_models`, `get_cad_job_status`,
+`generate_cad_from_analysis`, `compare_design_revisions`, and
+`get_project_history` are implemented on the MVP orchestrator (SQLite and
+Postgres executors), the agentic registry, and the legacy engineering-tool
+bridge, each schema-validated server-side with project scoping and
+idempotency where mutating.
+
+### Provider-unavailable fallback
+
+When the AI provider is unavailable (`AI_NOT_CONFIGURED`, `AUTH_ERROR`,
+`RATE_LIMIT`, `AI_QUOTA_EXCEEDED`, `TIMEOUT`, `NETWORK_ERROR`,
+`INVALID_MODEL`), the Copilot continues deterministically: it collects
+requirements, asks only for missing essentials, validates complete input
+into a confirmable draft, and executes `run_shaft_design` /
+`generate_cad_from_analysis` through the same tool layer. Safety blocks
+still stop the turn. No engineering numbers are invented in fallback mode.
+
+### Copilot workspace UI
+
+The Copilot workspace shows a requirements panel with field provenance,
+shaft result cards (FoS, diameters, limitations), CAD job status with
+polling, an actions bar with a real compare-revisions picker, and
+conversation history. Project switches reset conversational state; retries
+reuse idempotency keys.
+
+### Tests
+
+New suites: `requirementsEngine.test.ts`, `copilotE2E.test.ts`,
+`copilotSecurity.test.ts`, `copilotTools.test.ts`,
+`copilotFallback.test.ts`, `copilotUiHelpers.test.ts`. Full regression at
+completion: engineering 265/265, frontend 92/92, server 343/343,
+CAD worker 15/15, `tsc --noEmit` clean, Vite and Vercel builds pass.
+Postgres v7 is exercised by the CI pg-core job.

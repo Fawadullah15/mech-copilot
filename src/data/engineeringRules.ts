@@ -22,6 +22,30 @@ export function evaluateEngineeringWarnings(
   const warnings: EngineeringWarning[] = [];
   const criterion = params.criterion || 'Von Mises';
 
+  // Incomplete design state (0 = not provided yet): report what is missing
+  // instead of running solvers that require these inputs. Sizing must never
+  // throw during render, and no default may be substituted.
+  const missingInputs: string[] = [];
+  if (!Number.isFinite(material?.yieldStrength) || material.yieldStrength <= 0) missingInputs.push('material yield strength');
+  if (!Number.isFinite(params.safetyFactor) || params.safetyFactor <= 0) missingInputs.push('target factor of safety');
+  if (!Number.isFinite(params.diameter) || params.diameter <= 0) missingInputs.push('shaft diameter');
+  if ((!Number.isFinite(params.torque) || params.torque <= 0) && (!Number.isFinite(params.force) || params.force <= 0)) {
+    missingInputs.push('applied torque or radial force');
+  }
+  if (missingInputs.length > 0) {
+    warnings.push({
+      id: 'warn-input-incomplete',
+      severity: 'warning',
+      title: 'Design Inputs Incomplete',
+      reason: `Engineering checks cannot run yet. Missing: ${missingInputs.join(', ')}. No default values were substituted.`,
+      affectedParameter: 'Design inputs',
+      currentValue: 'Incomplete',
+      requiredValue: missingInputs.join(', '),
+      recommendedAction: 'Provide the missing inputs in the Engineering workspace or through the Copilot, then run the analysis.',
+    });
+    return warnings;
+  }
+
   // Minimum diameter check: solves combined bending + torque (or pure torque if force = 0)
   const sizingSolution = solveMinimumShaftDiameterCombined({
     torqueNm: params.torque,

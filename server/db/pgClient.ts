@@ -856,4 +856,16 @@ async function initializePgSchema(): Promise<void> {
       ['006_message_prose_verification', new Date().toISOString()]
     );
   }
+
+  if (!appliedVersions.has(7)) {
+    // Phase 5: structured copilot requirements per conversation
+    // (mirrors SQLite migration 033).
+    await pool.query(`
+      ALTER TABLE agent_conversation_state ADD COLUMN IF NOT EXISTS requirements_json TEXT NOT NULL DEFAULT '{}';
+    `);
+    await pool.query(
+      'INSERT INTO pg_schema_migrations (version, name, applied_at) VALUES (7, $1, $2) ON CONFLICT (version) DO NOTHING;',
+      ['007_conversation_requirements', new Date().toISOString()]
+    );
+  }
 }

@@ -741,16 +741,23 @@ export default function DesignWorkspacePage() {
     targetSafetyFactor: designParams.safetyFactor,
   });
 
-  const minDiameterSol = solveMinimumShaftDiameterCombined({
-    torqueNm: designParams.torque,
-    radialForceN: designParams.force,
-    lengthMm: safeLength,
-    yieldStrengthMPa: selectedMaterial.yieldStrength,
-    targetSafetyFactor: designParams.safetyFactor,
-    criterion,
-    elasticModulusGPa: selectedMaterial.elasticModulus,
-    deflectionLimitRatio: designParams.deflectionLimitRatio,
-  });
+  // Sizing requires yield strength + target FoS; incomplete inputs (0 = not
+  // provided) must render an incomplete state, never throw or substitute.
+  const sizingInputsComplete =
+    Number.isFinite(selectedMaterial.yieldStrength) && selectedMaterial.yieldStrength > 0 &&
+    Number.isFinite(designParams.safetyFactor) && designParams.safetyFactor > 0;
+  const minDiameterSol = sizingInputsComplete
+    ? solveMinimumShaftDiameterCombined({
+        torqueNm: designParams.torque,
+        radialForceN: designParams.force,
+        lengthMm: safeLength,
+        yieldStrengthMPa: selectedMaterial.yieldStrength,
+        targetSafetyFactor: designParams.safetyFactor,
+        criterion,
+        elasticModulusGPa: selectedMaterial.elasticModulus,
+        deflectionLimitRatio: designParams.deflectionLimitRatio,
+      })
+    : null;
 
   // Real ISO 286 fit evaluation for active shaft diameter
   const fitCalculation = useMemo(() => {
@@ -772,7 +779,7 @@ export default function DesignWorkspacePage() {
   const allowableStressMPa = selectedMaterial.yieldStrength / Math.max(designParams.safetyFactor, 0.1);
   const fos = combinedStressCalc.result.factorOfSafety;
   const allowableDeflectionMm = deflectionCalc.result.allowableDeflectionMm || safeLength / 1000;
-  const isUndersized = designParams.diameter < minDiameterSol.requiredDiameterMm;
+  const isUndersized = minDiameterSol !== null && designParams.diameter < minDiameterSol.requiredDiameterMm;
   const hasInvalidInputs = designParams.diameter <= 0 || designParams.length <= 0 || designParams.safetyFactor <= 0;
 
   const isPass = !hasInvalidInputs && combinedStressCalc.status === 'pass' && deflectionCalc.status === 'pass' && !isUndersized;
@@ -1279,7 +1286,7 @@ export default function DesignWorkspacePage() {
                     Shaft Specifications
                   </span>
                   <span className="text-[10px] font-mono text-[#2563EB] tabular-nums">
-                    min ⌀{minDiameterSol.requiredDiameterMm.toFixed(1)}mm
+                    {minDiameterSol ? `min ⌀${minDiameterSol ? minDiameterSol.requiredDiameterMm.toFixed(1) : '—'}mm` : 'min ⌀ — (inputs incomplete)'}
                   </span>
                 </div>
 
@@ -1299,10 +1306,10 @@ export default function DesignWorkspacePage() {
                     <span>Below target yield/deflection min</span>
                     <button
                       type="button"
-                      onClick={() => updateDesignParam('diameter', Math.ceil(minDiameterSol.requiredDiameterMm))}
+                      onClick={() => { if (minDiameterSol) updateDesignParam('diameter', Math.ceil(minDiameterSol.requiredDiameterMm)); }}
                       className="font-bold underline shrink-0 ml-1"
                     >
-                      Set ⌀{Math.ceil(minDiameterSol.requiredDiameterMm)}mm
+                      {minDiameterSol ? `Set ⌀${Math.ceil(minDiameterSol.requiredDiameterMm)}mm` : 'Set ⌀ —'}
                     </button>
                   </div>
                 )}
@@ -1992,7 +1999,7 @@ export default function DesignWorkspacePage() {
               <div className="p-3 rounded-[8px] bg-[#F8FAFC] dark:bg-[#162236] border border-[#E2E8F0] dark:border-[#24344F]">
                 <span className="text-[#64748B] block text-[10px] mb-1">MIN REQ. DIAMETER</span>
                 <span className="text-[17px] font-bold text-[#172033] dark:text-white">
-                  {minDiameterSol.requiredDiameterMm.toFixed(1)}
+                  {minDiameterSol ? minDiameterSol.requiredDiameterMm.toFixed(1) : '—'}
                 </span>
                 <span className="text-[10px] text-[#64748B] ml-1">mm</span>
               </div>

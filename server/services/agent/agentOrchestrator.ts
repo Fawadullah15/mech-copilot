@@ -7,7 +7,7 @@ import { getIdempotencyRecord, recordIdempotencyResult } from '../idempotencySer
 import { finishAgentExecution, startAgentExecution } from '../toolExecutionService.js';
 import { redactSecrets } from '../../utils/security.js';
 import { createLLMProvider } from '../providers/providerFactory.js';
-import { LLMProviderError, type LLMProvider, type ProviderToolResult } from '../providers/types.js';
+import { LLMProviderError, type LLMProvider, type ProviderResponse, type ProviderToolResult } from '../providers/types.js';
 import { SHAFT_AGENT_SYSTEM_INSTRUCTION_V1 } from './systemInstruction.js';
 import { verifyCopilotProse } from '../copilotProseVerifier.js';
 import {
@@ -20,7 +20,24 @@ import {
   MVP_TOOL_PERMISSIONS,
   mvpShaftToolDeclarations,
 } from './mvpShaftTools.js';
-import { isPostgresEnabled } from '../../db/pgClient.js';
+import { isPostgresEnabled, pgExecute, pgQuery } from '../../db/pgClient.js';
+import {
+  applyCorrection,
+  emptyRequirements,
+  extractRequirements,
+  finalizeRequirements,
+  mergeProjectParameters,
+  mergeRequirements,
+  summarizeRequirements,
+  type MaterialRequirementValue,
+  type RequirementField,
+  type StructuredRequirements,
+} from '../requirementsEngine.js';
+import { resourceService } from '../resourceService.js';
+import { analysisService } from '../analysisService.js';
+import { getAnalysisRunByIdPg } from '../pgCoreService.js';
+import { getProjectById } from '../projectService.js';
+import { getProjectByIdPg } from '../projectPgService.js';
 import { checkProjectPermissionPg } from '../authPgService.js';
 import {
   addMessagePg,
@@ -29,6 +46,7 @@ import {
   getAgentConversationStateRowPg,
   getConversationByIdPg,
   getIdempotencyRecordPg,
+  getRequirementDraftByIdPg,
   recordIdempotencyResultPg,
   recordToolAuditPg,
   saveAgentConversationStatePg,
@@ -80,10 +98,234 @@ export interface OrchestratorTurnResult {
   limitReached?: boolean;
   /** Tool rounds actually executed this turn (0 when the model answered directly). */
   roundsUsed?: number;
+  /**
+   * Deterministic structured requirements state after this turn
+   * (requirementsEngine): fields with provenance, missing inputs,
+   * focused questions, conflicts, fields changed by this message, and
+   * analysis runs invalidated by those changes.
+   */
+  requirements?: {
+    fields: StructuredRequirements['fields'];
+    sections?: StructuredRequirements['sections'];
+    operation: StructuredRequirements['operation'];
+    missing: RequirementField[];
+    questions: string[];
+    conflicts: string[];
+    limitations: string[];
+    changedFields: RequirementField[];
+    staleAnalysisRunIds: string[];
+    summary: string;
+  };
 }
 
 const MAX_MESSAGE_CHARS = 4000;
 const MAX_HISTORY_STEPS = 40;
+
+function parseRequirementsJson(raw: unknown): StructuredRequirements | null {
+  if (!raw) return null;
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!parsed || typeof parsed !== 'object' || !parsed.fields) return null;
+    const req: StructuredRequirements = {
+      fields: parsed.fields || {},
+      sections: parsed.sections,
+      operation: parsed.operation || 'unknown',
+      missing: [],
+      conflicts: [],
+      questions: [],
+      limitations: [],
+      lastSavedAnalysisRunId: parsed.lastSavedAnalysisRunId ?? null,
+    } as StructuredRequirements;
+    return finalizeRequirements(req);
+  } catch {
+    return null;
+  }
+}
+
+function enrichMaterialVerification(req: StructuredRequirements): StructuredRequirements {
+  const matField = req.fields.material;
+  if (!matField) return req;
+  const mat = matField.value as MaterialRequirementValue;
+  if (!mat.materialId) return req;
+  try {
+    const dbMat: any = resourceService.getMaterialById(mat.materialId);
+    if (dbMat) {
+      const hasSource = Boolean(dbMat.sourceCitation || dbMat.specification || dbMat.sourceId);
+      mat.verified =
+        dbMat.verificationStatus === 'verified' && hasSource && Boolean(dbMat.designation) && Boolean(dbMat.condition);
+      if (!mat.name) mat.name = dbMat.name;
+    }
+  } catch {
+    // Catalog lookup failure leaves verification unknown; never guessed.
+  }
+  return finalizeRequirements(req);
+}
+
+interface RequirementsTurnOutcome {
+  requirements: StructuredRequirements;
+  changedFields: RequirementField[];
+}
+
+function processRequirementsMessage(
+  messageText: string,
+  previous: StructuredRequirements | null,
+  projectParameters: Record<string, any> | null
+): RequirementsTurnOutcome {
+  const extracted = extractRequirements(messageText);
+  const { merged, changedFields } = mergeRequirements(previous, extracted);
+  let requirements = merged;
+  const correction = applyCorrection(messageText, merged);
+  if (correction) {
+    requirements = correction.updated;
+    if (!changedFields.includes(correction.changedField)) changedFields.push(correction.changedField);
+  }
+  requirements = mergeProjectParameters(requirements, projectParameters);
+  requirements = enrichMaterialVerification(requirements);
+  if (previous?.lastSavedAnalysisRunId) {
+    requirements.lastSavedAnalysisRunId = previous.lastSavedAnalysisRunId;
+  }
+  return { requirements, changedFields };
+}
+
+function requirementsTurnBlock(outcome: RequirementsTurnOutcome, staleAnalysisRunIds: string[]) {
+  const { requirements, changedFields } = outcome;
+  return {
+    fields: requirements.fields,
+    sections: requirements.sections,
+    operation: requirements.operation,
+    missing: requirements.missing,
+    questions: requirements.questions,
+    conflicts: requirements.conflicts,
+    limitations: requirements.limitations,
+    changedFields,
+    staleAnalysisRunIds,
+    summary: summarizeRequirements(requirements),
+  };
+}
+
+function requirementsAssistantNote(
+  outcome: RequirementsTurnOutcome,
+  staleAnalysisRunIds: string[]
+): string {
+  const notes: string[] = [];
+  const { requirements, changedFields } = outcome;
+  if (staleAnalysisRunIds.length > 0) {
+    notes.push(
+      `Inputs changed (${changedFields.join(', ')}), so previous analysis result(s) ${staleAnalysisRunIds.join(', ')} are now marked outdated and must not be used. Recalculation is required before any PASS claim or CAD generation from those results.`
+    );
+  }
+  if (requirements.conflicts.length > 0) {
+    notes.push(...requirements.conflicts);
+  }
+  if (requirements.missing.length > 0 && requirements.questions.length > 0) {
+    notes.push(`To continue the ${requirements.operation === 'verify' ? 'verification' : 'design'}, I still need: ${requirements.questions.join(' ')}`);
+  }
+  return notes.length ? `\n\n${notes.join(' ')}` : '';
+}
+
+/**
+ * Deterministic fallback turn used when the AI provider is unavailable
+ * (not configured, auth, rate limit, timeout, network). The engineering
+ * workflow must not dead-end: requirements are still collected, missing
+ * inputs are asked for, and complete requirements are validated into a
+ * confirmable draft through the same tool path the model would use.
+ * No numbers are invented; every value comes from the requirements state.
+ */
+function isProviderUnavailable(err: unknown): boolean {
+  if (!(err instanceof LLMProviderError)) return false;
+  return ['AI_NOT_CONFIGURED', 'AUTH_ERROR', 'RATE_LIMIT', 'AI_QUOTA_EXCEEDED', 'TIMEOUT', 'NETWORK_ERROR', 'INVALID_MODEL'].includes(err.code);
+}
+
+function requirementsToValidateArgs(req: StructuredRequirements): Record<string, any> {
+  const f = req.fields;
+  const num = (field: RequirementField) => {
+    const v = f[field]?.value;
+    return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+  };
+  const material = (f.material?.value || {}) as MaterialRequirementValue;
+  const args: Record<string, any> = {
+    operation: req.operation === 'unknown' ? (num('diameter') !== undefined ? 'size_and_verify' : 'size') : req.operation,
+  };
+  if (num('power') !== undefined) { args.powerValue = num('power'); args.powerUnit = f.power?.unit || 'kW'; }
+  if (num('speed') !== undefined) { args.rotationalSpeedValue = num('speed'); args.rotationalSpeedUnit = f.speed?.unit || 'RPM'; }
+  if (num('torque') !== undefined) { args.torqueValue = num('torque'); args.torqueUnit = f.torque?.unit || 'Nm'; }
+  else if (num('power') !== undefined && num('speed') !== undefined) {
+    // Derived torque (deterministic, T = 60P/2πN) — the draft validator
+    // requires an explicit torque; provenance stays CALCULATED via the
+    // requirements state, never USER_PROVIDED.
+    const powerW = (f.power?.unit === 'W' ? num('power')! : num('power')! * 1000);
+    const speedRpm = f.speed?.unit === 'rad/s' ? (num('speed')! * 60) / (2 * Math.PI) : num('speed')!;
+    args.torqueValue = (60 * powerW) / (2 * Math.PI * speedRpm);
+    args.torqueUnit = 'Nm';
+  }
+  if (num('bendingMoment') !== undefined) { args.bendingMomentValue = num('bendingMoment'); args.bendingMomentUnit = f.bendingMoment?.unit || 'Nm'; }
+  else if (num('transverseForce') !== undefined && num('length') !== undefined) {
+    // Simply-supported midspan model used by the engine: M = F·L/4.
+    args.bendingMomentValue = (num('transverseForce')! * (num('length')! / 1000)) / 4;
+    args.bendingMomentUnit = 'Nm';
+  } else {
+    // No bending load supplied: pure-torsion case (explicit 0). The
+    // requirements limitations already state bending is not evaluated;
+    // draft provenance records this as an assumption, not user input.
+    args.bendingMomentValue = 0;
+    args.bendingMomentUnit = 'Nm';
+  }
+  if (num('diameter') !== undefined) { args.diameterValue = num('diameter'); args.diameterUnit = 'mm'; }
+  if (material.materialId) args.materialId = material.materialId;
+  if (material.yieldStrengthMPa !== undefined) {
+    args.explicitYieldStrengthMPa = material.yieldStrengthMPa;
+    if (material.name) args.explicitMaterialName = material.name;
+    args.explicitMaterialSource = 'user-confirmed in conversation';
+  }
+  if (num('targetSafetyFactor') !== undefined) args.requiredSafetyFactor = num('targetSafetyFactor');
+  return args;
+}
+
+function requirementsToRunArgs(req: StructuredRequirements): Record<string, any> {
+  const f = req.fields;
+  const num = (field: RequirementField) => {
+    const v = f[field]?.value;
+    return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+  };
+  const material = (f.material?.value || {}) as MaterialRequirementValue;
+  const args: Record<string, any> = {};
+  if (num('power') !== undefined) args.powerKw = f.power?.unit === 'W' ? num('power')! / 1000 : f.power?.unit === 'hp' ? num('power')! * 0.7457 : num('power');
+  if (num('speed') !== undefined) args.speedRpm = f.speed?.unit === 'rad/s' ? (num('speed')! * 60) / (2 * Math.PI) : num('speed');
+  if (num('torque') !== undefined) args.torqueNm = num('torque');
+  if (num('bendingMoment') !== undefined) args.bendingMomentNm = num('bendingMoment');
+  if (num('transverseForce') !== undefined) { args.transverseForceN = num('transverseForce'); if (num('length') !== undefined) args.spanMm = num('length'); }
+  if (num('axialForce') !== undefined) args.axialForceN = num('axialForce');
+  if (num('diameter') !== undefined) args.diameterMm = num('diameter');
+  if (num('length') !== undefined) args.lengthMm = num('length');
+  if (req.sections?.length) args.sections = req.sections.map((s) => ({ diameterMm: s.diameterMm, lengthMm: s.lengthMm }));
+  if (material.materialId) args.materialId = material.materialId;
+  if (material.yieldStrengthMPa !== undefined) {
+    args.manualYieldStrengthMPa = material.yieldStrengthMPa;
+    if (material.name) args.manualMaterialName = material.name;
+  }
+  if (num('targetSafetyFactor') !== undefined) args.targetSafetyFactor = num('targetSafetyFactor');
+  const criterion = f.criterion?.value;
+  if (criterion === 'Tresca') args.criterion = 'tresca';
+  else if (criterion === 'von Mises') args.criterion = 'von_mises';
+  return args;
+}
+
+function deterministicFallbackText(req: StructuredRequirements, draftCreated: boolean, hasProject: boolean): string {
+  const lines: string[] = [
+    'The AI provider is currently unavailable, so I am continuing in deterministic mode: your inputs are collected and validated by the engineering tools directly, with no values invented.',
+    `Collected so far: ${summarizeRequirements(req)}.`,
+  ];
+  if (!hasProject) {
+    lines.push('Select or create a project to save an analysis or generate CAD. General engineering questions can still be answered once the provider is back.');
+  } else if (draftCreated) {
+    lines.push('Your requirements are complete and validated. Use "Run shaft analysis" to confirm and execute the deterministic calculation; results will be saved to this project.');
+  } else if (req.missing.length > 0) {
+    lines.push('Please provide the missing information listed below and I will validate the complete requirement set.');
+  } else {
+    lines.push('Send "run the analysis" once the provider is available, or use the Engineering workspace to run the calculation now.');
+  }
+  return lines.join(' ');
+}
 
 export class AgentOrchestrator {
   private readonly providerFactory: () => LLMProvider;
@@ -109,6 +351,7 @@ export class AgentOrchestrator {
         activeCalculationDraftId: null,
         providerHistory: [] as any[],
         lastError: null as string | null,
+        requirements: null as StructuredRequirements | null,
       };
     }
 
@@ -132,6 +375,7 @@ export class AgentOrchestrator {
       activeCalculationDraftId: (row.active_calculation_draft_id as string | null) || null,
       providerHistory,
       lastError: (row.last_error as string | null) || null,
+      requirements: parseRequirementsJson(row.requirements_json),
     };
   }
 
@@ -144,6 +388,7 @@ export class AgentOrchestrator {
     activeCalculationDraftId?: string | null;
     providerHistory?: any[];
     lastError?: string | null;
+    requirements?: StructuredRequirements | null;
   }) {
     const db = getDb();
     const now = new Date().toISOString();
@@ -155,15 +400,16 @@ export class AgentOrchestrator {
       `INSERT INTO agent_conversation_state (
         conversation_id, project_id, user_id, workflow_state,
         active_requirement_draft_id, active_calculation_draft_id,
-        provider_history_json, last_error, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        provider_history_json, last_error, updated_at, requirements_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(conversation_id) DO UPDATE SET
         workflow_state = excluded.workflow_state,
         active_requirement_draft_id = COALESCE(excluded.active_requirement_draft_id, agent_conversation_state.active_requirement_draft_id),
         active_calculation_draft_id = COALESCE(excluded.active_calculation_draft_id, agent_conversation_state.active_calculation_draft_id),
         provider_history_json = excluded.provider_history_json,
         last_error = excluded.last_error,
-        updated_at = excluded.updated_at;`
+        updated_at = excluded.updated_at,
+        requirements_json = COALESCE(excluded.requirements_json, agent_conversation_state.requirements_json);`
     ).run(
       params.conversationId,
       params.projectId,
@@ -173,8 +419,49 @@ export class AgentOrchestrator {
       params.activeCalculationDraftId ?? null,
       JSON.stringify(redactSecrets(boundedHistory)),
       params.lastError ?? null,
-      now
+      now,
+      params.requirements ? JSON.stringify(params.requirements) : null
     );
+  }
+
+  /**
+   * Mark saved shaft analyses outdated after requirement inputs changed
+   * (same is_outdated mechanism updateProject uses). Returns the run ids
+   * that were invalidated; empty when nothing was stale.
+   */
+  private markStaleAnalyses(projectId: string): string[] {
+    const db = getDb();
+    const rows = db
+      .prepare(
+        `SELECT id FROM analysis_runs
+         WHERE project_id = ? AND is_outdated = 0
+           AND analysis_type IN ('shaft_design', 'shaft_static_design');`
+      )
+      .all(projectId) as Array<{ id: string }>;
+    if (rows.length === 0) return [];
+    db.prepare(
+      `UPDATE analysis_runs SET is_outdated = 1
+       WHERE project_id = ? AND is_outdated = 0
+         AND analysis_type IN ('shaft_design', 'shaft_static_design');`
+    ).run(projectId);
+    return rows.map((r) => r.id);
+  }
+
+  private async markStaleAnalysesPg(projectId: string): Promise<string[]> {
+    const rows = (await pgQuery(
+      `SELECT id FROM analysis_runs
+       WHERE project_id = $1 AND is_outdated = 0
+         AND analysis_type IN ('shaft_design', 'shaft_static_design');`,
+      [projectId]
+    )) as Array<{ id: string }>;
+    if (rows.length === 0) return [];
+    await pgExecute(
+      `UPDATE analysis_runs SET is_outdated = 1
+       WHERE project_id = $1 AND is_outdated = 0
+         AND analysis_type IN ('shaft_design', 'shaft_static_design');`,
+      [projectId]
+    );
+    return rows.map((r) => r.id);
   }
 
   private recordToolAudit(
@@ -352,17 +639,36 @@ export class AgentOrchestrator {
             activeCalculationDraftId: null,
             providerHistory: [] as any[],
             lastError: null as string | null,
+            requirements: null as StructuredRequirements | null,
           };
     const userConfirmedReportRequest = /\b(report|pdf|json|export|generate report)\b/i.test(messageText);
     const userConfirmedCadRequest =
       /\b(cad|3d|step|model|geometry)\b/i.test(messageText) &&
       /\b(generate|create|build|make|confirm|yes|proceed|export|render)\b/i.test(messageText);
 
+    // Deterministic requirements collection (Phase 5): extraction,
+    // corrections, project merge and stale-result invalidation happen in
+    // code before the model sees the turn.
+    const projectParameters = projectId ? (getProjectById(projectId)?.parameters as Record<string, any>) || null : null;
+    const requirementsOutcome = processRequirementsMessage(messageText, prevState.requirements, projectParameters);
+    let staleAnalysisRunIds: string[] = [];
+    if (
+      projectId &&
+      requirementsOutcome.changedFields.length > 0 &&
+      prevState.requirements?.lastSavedAnalysisRunId
+    ) {
+      staleAnalysisRunIds = this.markStaleAnalyses(projectId);
+    }
+
     const provider = this.providerFactory();
     const maxRounds = Math.max(1, Math.min(10, Number(env.GEMINI_MAX_TOOL_ROUNDS) || 6));
 
     let workflowState: AgentWorkflowState =
       prevState.workflowState === 'IDLE' ? 'COLLECTING_INPUTS' : prevState.workflowState;
+    if (staleAnalysisRunIds.length > 0) workflowState = 'COLLECTING_INPUTS';
+    else if (requirementsOutcome.requirements.missing.length > 0 && workflowState === 'COLLECTING_INPUTS') {
+      workflowState = 'NEEDS_CLARIFICATION';
+    }
     let activeRequirementDraftId = prevState.activeRequirementDraft?.id ?? null;
     let activeCalculationDraftId = prevState.activeCalculationDraftId;
     let activeCalculationResult: any = null;
@@ -379,15 +685,99 @@ export class AgentOrchestrator {
     try {
       const contextualUserPrompt = `[ProjectID: ${projectId || 'NONE'}] [WorkflowState: ${workflowState}]${
         activeRequirementDraftId ? ` [ActiveDraftID: ${activeRequirementDraftId}]` : ''
-      }\n${messageText}`;
+      } [StructuredRequirements: ${summarizeRequirements(requirementsOutcome.requirements)}]${
+        staleAnalysisRunIds.length ? ` [StaleAnalysisRunIds: ${staleAnalysisRunIds.join(',')}]` : ''
+      }\nUse the structured requirements above as the source of truth for known inputs; ask only for fields listed as missing, never re-ask known values, and never invent values.\n${messageText}`;
 
-      let providerResp = await provider.generateTurn({
-        conversationId: convId || `pre-${randomUUID().slice(0, 8)}`,
-        userMessage: contextualUserPrompt,
-        history: prevState.providerHistory,
-        systemInstruction: SHAFT_AGENT_SYSTEM_INSTRUCTION_V1,
-        tools: mvpShaftToolDeclarations,
-      });
+      let providerResp: ProviderResponse;
+      try {
+        providerResp = await provider.generateTurn({
+          conversationId: convId || `pre-${randomUUID().slice(0, 8)}`,
+          userMessage: contextualUserPrompt,
+          history: prevState.providerHistory,
+          systemInstruction: SHAFT_AGENT_SYSTEM_INSTRUCTION_V1,
+          tools: mvpShaftToolDeclarations,
+        });
+      } catch (providerErr) {
+        if (!isProviderUnavailable(providerErr)) throw providerErr;
+        let draftCreated = false;
+        if (projectId && convId && requirementsOutcome.requirements.missing.length === 0) {
+          const validateArgs = requirementsToValidateArgs(requirementsOutcome.requirements);
+          const outcome = executeMvpShaftTool('validate_shaft_requirements', validateArgs, {
+            projectId,
+            conversationId: convId,
+            userId: authUser.id,
+            userRole: authUser.role,
+            workspaceIds: authUser.workspaceIds,
+            requirementsState: requirementsOutcome.requirements,
+          });
+          toolsExecuted.push({ tool: 'validate_shaft_requirements', ok: outcome.ok, ...(outcome.ok ? {} : { errorCode: outcome.error?.code }) });
+          executedToolOutputs.push(outcome);
+          executedToolInputs.push({ tool: 'validate_shaft_requirements', arguments: validateArgs });
+          if (outcome.ok && outcome.data?.requirementDraftId) {
+            activeRequirementDraftId = outcome.data.requirementDraftId;
+            draftCreated = outcome.data.validationStatus === 'VALID';
+            workflowState = draftCreated ? 'AWAITING_USER_CONFIRMATION' : 'NEEDS_CLARIFICATION';
+          }
+        }
+        // Explicit run intent (UI confirm auto-execute or "run the
+        // analysis"): execute the deterministic calculation now.
+        const runIntent = /\brun\b|calculate|compute|confirm|proceed|execute/i.test(messageText) || Boolean(prevState.activeRequirementDraft?.confirmedAt);
+        if (draftCreated && runIntent && projectId && convId) {
+          try {
+            const draftNow = getRequirementDraftById(activeRequirementDraftId!);
+            if (draftNow && !draftNow.confirmedAt) {
+              confirmRequirementDraft({ draftId: draftNow.id, fingerprint: draftNow.fingerprint, projectId, userId: authUser.id });
+            }
+          } catch { /* already confirmed or confirmable state changed; run tool validates independently */ }
+          const runArgs = requirementsToRunArgs(requirementsOutcome.requirements);
+          const runOutcome = executeMvpShaftTool('run_shaft_design', runArgs, {
+            projectId,
+            conversationId: convId,
+            userId: authUser.id,
+            userRole: authUser.role,
+            workspaceIds: authUser.workspaceIds,
+            requirementsState: requirementsOutcome.requirements,
+          });
+          toolsExecuted.push({ tool: 'run_shaft_design', ok: runOutcome.ok, ...(runOutcome.ok ? {} : { errorCode: runOutcome.error?.code }) });
+          executedToolOutputs.push(runOutcome);
+          executedToolInputs.push({ tool: 'run_shaft_design', arguments: runArgs });
+          if (runOutcome.ok) {
+            savedAnalysisRunId = runOutcome.data.runId || runOutcome.data.analysisRunId || null;
+            activeCalculationResult = runOutcome.data;
+            requirementsOutcome.requirements.lastSavedAnalysisRunId = savedAnalysisRunId;
+            workflowState = 'RESULT_SAVED';
+          }
+        }
+        // Explicit CAD intent with a current saved run: generate through
+        // the Phase 4 pipeline.
+        const cadIntent = /generate.*(cad|3d|model)|create.*(cad|3d model)|3d model/i.test(messageText);
+        const cadSourceRunId = savedAnalysisRunId || (staleAnalysisRunIds.length === 0 ? requirementsOutcome.requirements.lastSavedAnalysisRunId : null);
+        if (cadIntent && cadSourceRunId && projectId && convId) {
+          const cadOutcome = executeMvpShaftTool('generate_cad_from_analysis', { analysisRunId: cadSourceRunId, wait: true }, {
+            projectId,
+            conversationId: convId,
+            userId: authUser.id,
+            userRole: authUser.role,
+            workspaceIds: authUser.workspaceIds,
+            userConfirmedCadRequest: true,
+            requirementsState: requirementsOutcome.requirements,
+          });
+          toolsExecuted.push({ tool: 'generate_cad_from_analysis', ok: cadOutcome.ok, ...(cadOutcome.ok ? {} : { errorCode: cadOutcome.error?.code }) });
+          executedToolOutputs.push(cadOutcome);
+          if (cadOutcome.ok) generatedCadModel = cadOutcome.data;
+        }
+        const fallbackText = savedAnalysisRunId
+          ? `The AI provider is currently unavailable, so the deterministic calculation was executed directly. Status: ${activeCalculationResult?.status || 'completed'}. Saved as analysis ${savedAnalysisRunId} in this project. Review the structured result panel for stresses, factor of safety, diameters and limitations.${generatedCadModel ? ' CAD geometry generation was started from this saved analysis; see the CAD status panel.' : ''}`
+          : deterministicFallbackText(requirementsOutcome.requirements, draftCreated, Boolean(projectId));
+        providerResp = {
+          assistantText: fallbackText,
+          toolCalls: [],
+          completionStatus: 'completed',
+          updatedHistory: prevState.providerHistory,
+          model: 'deterministic-fallback',
+        };
+      }
 
       let history = providerResp.updatedHistory;
       let totalUsage = providerResp.usage;
@@ -425,6 +815,7 @@ export class AgentOrchestrator {
             userConfirmedReportRequest,
             userConfirmedCadRequest,
             turnIdempotencyKey: idempKey || convId || undefined,
+            requirementsState: requirementsOutcome.requirements,
           });
 
           if (call.name === 'create_project' && outcome.ok && outcome.data?.projectId) {
@@ -471,8 +862,14 @@ export class AgentOrchestrator {
             workflowState = 'ANALYSIS_COMPLETED';
           } else if (call.name === 'save_calculation_result' && outcome.ok) {
             savedAnalysisRunId = outcome.data.analysisRunId;
+            requirementsOutcome.requirements.lastSavedAnalysisRunId = savedAnalysisRunId;
             workflowState = 'RESULT_SAVED';
-          } else if (call.name === 'generate_cad_model' && outcome.ok) {
+          } else if (call.name === 'run_shaft_design' && outcome.ok) {
+            savedAnalysisRunId = outcome.data.runId || outcome.data.analysisRunId || null;
+            activeCalculationResult = outcome.data;
+            requirementsOutcome.requirements.lastSavedAnalysisRunId = savedAnalysisRunId;
+            workflowState = 'RESULT_SAVED';
+          } else if ((call.name === 'generate_cad_model' || call.name === 'generate_cad_from_analysis') && outcome.ok) {
             generatedCadModel = outcome.data;
           } else if (call.name === 'generate_engineering_report' && outcome.ok) {
             generatedReport = outcome.data;
@@ -525,18 +922,43 @@ export class AgentOrchestrator {
           'Engineering workflow step completed. Review the structured output above.';
       }
 
-      // Deterministic prose verification: model text must not invent numbers.
+      if (staleAnalysisRunIds.length > 0 && !savedAnalysisRunId) {
+        // No fresh calculation replaced the invalidated one this turn:
+        // never present the stale result as current.
+        activeCalculationResult = null;
+        activeCalculationDraftId = null;
+      }
+
+      // Deterministic prose verification: model text must not invent
+      // numbers. Explanation turns verify against the conversation's saved
+      // deterministic results and the structured requirements as well.
+      const savedRunSnapshot =
+        requirementsOutcome.requirements.lastSavedAnalysisRunId && staleAnalysisRunIds.length === 0
+          ? analysisService.getAnalysisRunById(requirementsOutcome.requirements.lastSavedAnalysisRunId)
+              ?.resultsSnapshot
+          : undefined;
       const proseVerification = verifyCopilotProse({
         text: assistantText,
-        toolOutputs: activeCalculationResult ? [...executedToolOutputs, activeCalculationResult] : executedToolOutputs,
+        toolOutputs: [
+          ...(activeCalculationResult ? [...executedToolOutputs, activeCalculationResult] : executedToolOutputs),
+          ...(savedRunSnapshot ? [{ tool: 'saved_analysis_result', ok: true, data: savedRunSnapshot }] : []),
+          { tool: 'structured_requirements', ok: true, data: { fields: requirementsOutcome.requirements.fields } },
+        ],
         toolInputs: executedToolInputs,
         userMessage: messageText,
+        projectParameters: projectParameters ?? undefined,
       });
       if (proseVerification.replacementText) {
         assistantText = proseVerification.replacementText;
       } else if (proseVerification.appendedNote) {
         assistantText = `${assistantText}${proseVerification.appendedNote}`;
       }
+
+      // Deterministic requirements note: missing inputs, conflicts and
+      // stale-result invalidation are stated by code, not left to the model.
+      // Appended after prose verification: it is code-generated text and
+      // must never be replaced by the verifier.
+      assistantText += requirementsAssistantNote(requirementsOutcome, staleAnalysisRunIds);
 
       const activeDraft = activeRequirementDraftId ? getRequirementDraftById(activeRequirementDraftId) : null;
 
@@ -561,6 +983,7 @@ export class AgentOrchestrator {
         },
         limitReached,
         roundsUsed,
+        requirements: requirementsTurnBlock(requirementsOutcome, staleAnalysisRunIds),
       };
 
       if (projectId && convId) {
@@ -574,6 +997,7 @@ export class AgentOrchestrator {
             activeCalculationDraftId,
             providerHistory: history,
             lastError: null,
+            requirements: requirementsOutcome.requirements,
           });
 
           addMessage(convId, {
@@ -627,6 +1051,7 @@ export class AgentOrchestrator {
           activeCalculationDraftId,
           providerHistory: prevState.providerHistory,
           lastError: `${classified.code}: ${classified.message}`,
+          requirements: requirementsOutcome.requirements,
         });
       }
 
@@ -688,6 +1113,7 @@ export class AgentOrchestrator {
         activeCalculationDraftId: null,
         providerHistory: [] as any[],
         lastError: null as string | null,
+        requirements: null as StructuredRequirements | null,
       };
     }
     const activeRequirementDraft = row.active_requirement_draft_id
@@ -708,6 +1134,7 @@ export class AgentOrchestrator {
       activeCalculationDraftId: (row.active_calculation_draft_id as string | null) || null,
       providerHistory,
       lastError: (row.last_error as string | null) || null,
+      requirements: parseRequirementsJson(row.requirements_json),
     };
   }
 
@@ -720,6 +1147,7 @@ export class AgentOrchestrator {
     activeCalculationDraftId?: string | null;
     providerHistory?: any[];
     lastError?: string | null;
+    requirements?: StructuredRequirements | null;
   }) {
     const boundedHistory = Array.isArray(params.providerHistory)
       ? params.providerHistory.slice(-MAX_HISTORY_STEPS)
@@ -733,6 +1161,7 @@ export class AgentOrchestrator {
       activeCalculationDraftId: params.activeCalculationDraftId ?? null,
       providerHistoryJson: JSON.stringify(redactSecrets(boundedHistory)),
       lastError: params.lastError ?? null,
+      requirementsJson: params.requirements ? JSON.stringify(params.requirements) : undefined,
     });
   }
 
@@ -898,17 +1327,35 @@ export class AgentOrchestrator {
             activeCalculationDraftId: null,
             providerHistory: [] as any[],
             lastError: null as string | null,
+            requirements: null as StructuredRequirements | null,
           };
     const userConfirmedReportRequest = /\b(report|pdf|json|export|generate report)\b/i.test(messageText);
     const userConfirmedCadRequest =
       /\b(cad|3d|step|model|geometry)\b/i.test(messageText) &&
       /\b(generate|create|build|make|confirm|yes|proceed|export|render)\b/i.test(messageText);
 
+    const projectParameters = projectId
+      ? ((await getProjectByIdPg(projectId))?.parameters as Record<string, any>) || null
+      : null;
+    const requirementsOutcome = processRequirementsMessage(messageText, prevState.requirements, projectParameters);
+    let staleAnalysisRunIds: string[] = [];
+    if (
+      projectId &&
+      requirementsOutcome.changedFields.length > 0 &&
+      prevState.requirements?.lastSavedAnalysisRunId
+    ) {
+      staleAnalysisRunIds = await this.markStaleAnalysesPg(projectId);
+    }
+
     const provider = this.providerFactory();
     const maxRounds = Math.max(1, Math.min(10, Number(env.GEMINI_MAX_TOOL_ROUNDS) || 6));
 
     let workflowState: AgentWorkflowState =
       prevState.workflowState === 'IDLE' ? 'COLLECTING_INPUTS' : prevState.workflowState;
+    if (staleAnalysisRunIds.length > 0) workflowState = 'COLLECTING_INPUTS';
+    else if (requirementsOutcome.requirements.missing.length > 0 && workflowState === 'COLLECTING_INPUTS') {
+      workflowState = 'NEEDS_CLARIFICATION';
+    }
     let activeRequirementDraftId = prevState.activeRequirementDraft?.id ?? null;
     let activeCalculationDraftId = prevState.activeCalculationDraftId;
     let activeCalculationResult: any = null;
@@ -925,15 +1372,95 @@ export class AgentOrchestrator {
     try {
       const contextualUserPrompt = `[ProjectID: ${projectId || 'NONE'}] [WorkflowState: ${workflowState}]${
         activeRequirementDraftId ? ` [ActiveDraftID: ${activeRequirementDraftId}]` : ''
-      }\n${messageText}`;
+      } [StructuredRequirements: ${summarizeRequirements(requirementsOutcome.requirements)}]${
+        staleAnalysisRunIds.length ? ` [StaleAnalysisRunIds: ${staleAnalysisRunIds.join(',')}]` : ''
+      }\nUse the structured requirements above as the source of truth for known inputs; ask only for fields listed as missing, never re-ask known values, and never invent values.\n${messageText}`;
 
-      let providerResp = await provider.generateTurn({
-        conversationId: convId || `pre-${randomUUID().slice(0, 8)}`,
-        userMessage: contextualUserPrompt,
-        history: prevState.providerHistory,
-        systemInstruction: SHAFT_AGENT_SYSTEM_INSTRUCTION_V1,
-        tools: mvpShaftToolDeclarations,
-      });
+      let providerResp: ProviderResponse;
+      try {
+        providerResp = await provider.generateTurn({
+          conversationId: convId || `pre-${randomUUID().slice(0, 8)}`,
+          userMessage: contextualUserPrompt,
+          history: prevState.providerHistory,
+          systemInstruction: SHAFT_AGENT_SYSTEM_INSTRUCTION_V1,
+          tools: mvpShaftToolDeclarations,
+        });
+      } catch (providerErr) {
+        if (!isProviderUnavailable(providerErr)) throw providerErr;
+        let draftCreated = false;
+        if (projectId && convId && requirementsOutcome.requirements.missing.length === 0) {
+          const validateArgs = requirementsToValidateArgs(requirementsOutcome.requirements);
+          const outcome = await executeMvpShaftToolAsync('validate_shaft_requirements', validateArgs, {
+            projectId,
+            conversationId: convId,
+            userId: authUser.id,
+            userRole: authUser.role,
+            workspaceIds: authUser.workspaceIds,
+            requirementsState: requirementsOutcome.requirements,
+          });
+          toolsExecuted.push({ tool: 'validate_shaft_requirements', ok: outcome.ok, ...(outcome.ok ? {} : { errorCode: outcome.error?.code }) });
+          executedToolOutputs.push(outcome);
+          executedToolInputs.push({ tool: 'validate_shaft_requirements', arguments: validateArgs });
+          if (outcome.ok && outcome.data?.requirementDraftId) {
+            activeRequirementDraftId = outcome.data.requirementDraftId;
+            draftCreated = outcome.data.validationStatus === 'VALID';
+            workflowState = draftCreated ? 'AWAITING_USER_CONFIRMATION' : 'NEEDS_CLARIFICATION';
+          }
+        }
+        const runIntent = /\brun\b|calculate|compute|confirm|proceed|execute/i.test(messageText) || Boolean(prevState.activeRequirementDraft?.confirmedAt);
+        if (draftCreated && runIntent && projectId && convId) {
+          try {
+            const draftNow = await getRequirementDraftByIdPg(activeRequirementDraftId!);
+            if (draftNow && !draftNow.confirmedAt) {
+              await confirmRequirementDraftAsync({ draftId: draftNow.id, fingerprint: draftNow.fingerprint, projectId, userId: authUser.id });
+            }
+          } catch { /* run tool validates independently */ }
+          const runArgs = requirementsToRunArgs(requirementsOutcome.requirements);
+          const runOutcome = await executeMvpShaftToolAsync('run_shaft_design', runArgs, {
+            projectId,
+            conversationId: convId,
+            userId: authUser.id,
+            userRole: authUser.role,
+            workspaceIds: authUser.workspaceIds,
+            requirementsState: requirementsOutcome.requirements,
+          });
+          toolsExecuted.push({ tool: 'run_shaft_design', ok: runOutcome.ok, ...(runOutcome.ok ? {} : { errorCode: runOutcome.error?.code }) });
+          executedToolOutputs.push(runOutcome);
+          executedToolInputs.push({ tool: 'run_shaft_design', arguments: runArgs });
+          if (runOutcome.ok) {
+            savedAnalysisRunId = runOutcome.data.runId || runOutcome.data.analysisRunId || null;
+            activeCalculationResult = runOutcome.data;
+            requirementsOutcome.requirements.lastSavedAnalysisRunId = savedAnalysisRunId;
+            workflowState = 'RESULT_SAVED';
+          }
+        }
+        const cadIntent = /generate.*(cad|3d|model)|create.*(cad|3d model)|3d model/i.test(messageText);
+        const cadSourceRunId = savedAnalysisRunId || (staleAnalysisRunIds.length === 0 ? requirementsOutcome.requirements.lastSavedAnalysisRunId : null);
+        if (cadIntent && cadSourceRunId && projectId && convId) {
+          const cadOutcome = await executeMvpShaftToolAsync('generate_cad_from_analysis', { analysisRunId: cadSourceRunId, wait: true }, {
+            projectId,
+            conversationId: convId,
+            userId: authUser.id,
+            userRole: authUser.role,
+            workspaceIds: authUser.workspaceIds,
+            userConfirmedCadRequest: true,
+            requirementsState: requirementsOutcome.requirements,
+          });
+          toolsExecuted.push({ tool: 'generate_cad_from_analysis', ok: cadOutcome.ok, ...(cadOutcome.ok ? {} : { errorCode: cadOutcome.error?.code }) });
+          executedToolOutputs.push(cadOutcome);
+          if (cadOutcome.ok) generatedCadModel = cadOutcome.data;
+        }
+        const fallbackText = savedAnalysisRunId
+          ? `The AI provider is currently unavailable, so the deterministic calculation was executed directly. Status: ${activeCalculationResult?.status || 'completed'}. Saved as analysis ${savedAnalysisRunId} in this project. Review the structured result panel for stresses, factor of safety, diameters and limitations.${generatedCadModel ? ' CAD geometry generation was started from this saved analysis; see the CAD status panel.' : ''}`
+          : deterministicFallbackText(requirementsOutcome.requirements, draftCreated, Boolean(projectId));
+        providerResp = {
+          assistantText: fallbackText,
+          toolCalls: [],
+          completionStatus: 'completed',
+          updatedHistory: prevState.providerHistory,
+          model: 'deterministic-fallback',
+        };
+      }
 
       let history = providerResp.updatedHistory;
       let totalUsage = providerResp.usage;
@@ -971,6 +1498,7 @@ export class AgentOrchestrator {
             userConfirmedReportRequest,
             userConfirmedCadRequest,
             turnIdempotencyKey: idempKey || convId || undefined,
+            requirementsState: requirementsOutcome.requirements,
           });
 
           if (call.name === 'create_project' && outcome.ok && outcome.data?.projectId) {
@@ -1014,8 +1542,14 @@ export class AgentOrchestrator {
             workflowState = 'ANALYSIS_COMPLETED';
           } else if (call.name === 'save_calculation_result' && outcome.ok) {
             savedAnalysisRunId = outcome.data.analysisRunId;
+            requirementsOutcome.requirements.lastSavedAnalysisRunId = savedAnalysisRunId;
             workflowState = 'RESULT_SAVED';
-          } else if (call.name === 'generate_cad_model' && outcome.ok) {
+          } else if (call.name === 'run_shaft_design' && outcome.ok) {
+            savedAnalysisRunId = outcome.data.runId || outcome.data.analysisRunId || null;
+            activeCalculationResult = outcome.data;
+            requirementsOutcome.requirements.lastSavedAnalysisRunId = savedAnalysisRunId;
+            workflowState = 'RESULT_SAVED';
+          } else if ((call.name === 'generate_cad_model' || call.name === 'generate_cad_from_analysis') && outcome.ok) {
             generatedCadModel = outcome.data;
           } else if (call.name === 'generate_engineering_report' && outcome.ok) {
             generatedReport = outcome.data;
@@ -1068,17 +1602,33 @@ export class AgentOrchestrator {
           'Engineering workflow step completed. Review the structured output above.';
       }
 
+      if (staleAnalysisRunIds.length > 0 && !savedAnalysisRunId) {
+        activeCalculationResult = null;
+        activeCalculationDraftId = null;
+      }
+
+      const savedRunSnapshotPg =
+        requirementsOutcome.requirements.lastSavedAnalysisRunId && staleAnalysisRunIds.length === 0
+          ? (await getAnalysisRunByIdPg(requirementsOutcome.requirements.lastSavedAnalysisRunId))?.resultsSnapshot
+          : undefined;
       const proseVerification = verifyCopilotProse({
         text: assistantText,
-        toolOutputs: activeCalculationResult ? [...executedToolOutputs, activeCalculationResult] : executedToolOutputs,
+        toolOutputs: [
+          ...(activeCalculationResult ? [...executedToolOutputs, activeCalculationResult] : executedToolOutputs),
+          ...(savedRunSnapshotPg ? [{ tool: 'saved_analysis_result', ok: true, data: savedRunSnapshotPg }] : []),
+          { tool: 'structured_requirements', ok: true, data: { fields: requirementsOutcome.requirements.fields } },
+        ],
         toolInputs: executedToolInputs,
         userMessage: messageText,
+        projectParameters: projectParameters ?? undefined,
       });
       if (proseVerification.replacementText) {
         assistantText = proseVerification.replacementText;
       } else if (proseVerification.appendedNote) {
         assistantText = `${assistantText}${proseVerification.appendedNote}`;
       }
+      // Deterministic requirements note (code-generated; after verification).
+      assistantText += requirementsAssistantNote(requirementsOutcome, staleAnalysisRunIds);
 
       const activeDraft = activeRequirementDraftId ? await getRequirementDraftByIdAsync(activeRequirementDraftId) : null;
 
@@ -1103,6 +1653,7 @@ export class AgentOrchestrator {
         },
         limitReached,
         roundsUsed,
+        requirements: requirementsTurnBlock(requirementsOutcome, staleAnalysisRunIds),
       };
 
       if (projectId && convId) {
@@ -1115,6 +1666,7 @@ export class AgentOrchestrator {
           activeCalculationDraftId,
           providerHistory: history,
           lastError: null,
+          requirements: requirementsOutcome.requirements,
         });
 
         await addMessagePg(convId, {
@@ -1166,6 +1718,7 @@ export class AgentOrchestrator {
           activeCalculationDraftId,
           providerHistory: prevState.providerHistory,
           lastError: `${classified.code}: ${classified.message}`,
+          requirements: requirementsOutcome.requirements,
         }).catch(() => undefined);
       }
 

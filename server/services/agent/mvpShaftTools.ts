@@ -3,7 +3,13 @@ import { z } from 'zod';
 import { getDb, runInTransaction } from '../../db/client.js';
 import { createProject, getProjectById } from '../projectService.js';
 import { getIdempotencyRecord, recordIdempotencyResult } from '../idempotencyService.js';
-import { cadGenerationService, CadGenerationError } from '../cadGenerationService.js';
+import {
+  cadGenerationService,
+  CadGenerationError,
+  deriveGeometrySpecFromAnalysisRun,
+  type CadModelRecord,
+} from '../cadGenerationService.js';
+import { projectHistoryService } from '../projectHistoryService.js';
 import { recordAuditEvent } from '../auditService.js';
 import { resourceService } from '../resourceService.js';
 import { analysisService, UnsupportedEngineeringError } from '../analysisService.js';
@@ -11,6 +17,8 @@ import { runShaftDesignCalculation } from '../../../src/engineering/index.js';
 import {
   buildShaftDesignInputFromToolArgs,
   catalogMaterialSnapshot,
+  compareShaftDesignResults,
+  compareShaftDesignRuns,
   runShaftDesignForProject,
 } from '../shaftDesignService.js';
 import { reportService } from '../reportService.js';
@@ -46,8 +54,13 @@ import { createProjectPg, getProjectAnalysesPg, getProjectByIdPg } from '../proj
 import {
   executeAndSaveAnalysisPg,
   generateReportPg,
+  generateShaftCadModelFromAnalysisPg,
   generateShaftCadModelPg,
   getAnalysisRunByIdPg,
+  getCadModelPg,
+  getProjectHistoryPg,
+  listCadModelsPg,
+  startShaftCadModelJobFromAnalysisPg,
 } from '../pgCoreService.js';
 
 export interface MvpToolContext {
@@ -59,6 +72,61 @@ export interface MvpToolContext {
   userConfirmedReportRequest?: boolean;
   userConfirmedCadRequest?: boolean;
   turnIdempotencyKey?: string;
+  /** Deterministic structured requirements state for this conversation. */
+  requirementsState?: import('../requirementsEngine.js').StructuredRequirements | null;
+}
+
+/**
+ * Build the per-field provenance map stored on a requirement draft.
+ * A value is USER_PROVIDED only when the conversation requirements state
+ * holds the same value from the user's own text; values that arrive only
+ * through the model's tool call are labelled ASSUMPTION (unconfirmed),
+ * never USER_PROVIDED.
+ */
+export function buildDraftFieldProvenance(
+  args: Record<string, any>,
+  requirementsState?: import('../requirementsEngine.js').StructuredRequirements | null
+): Record<string, { provenance: string; sourceText?: string; note?: string }> {
+  const state = requirementsState?.fields || {};
+  const close = (a: unknown, b: unknown) =>
+    typeof a === 'number' && typeof b === 'number' && Math.abs(a - b) / Math.max(Math.abs(a), Math.abs(b), 1e-9) < 1e-6;
+  const entry = (
+    stateField: string,
+    argValue: unknown,
+    stateValue: unknown
+  ): { provenance: string; sourceText?: string; note?: string } => {
+    const sf: any = (state as any)[stateField];
+    if (sf && (argValue === undefined || close(argValue, stateValue) || argValue === stateValue)) {
+      return { provenance: sf.provenance, sourceText: sf.sourceText };
+    }
+    return {
+      provenance: 'ASSUMPTION',
+      note: 'Supplied by the model tool call; not confirmed in the conversation requirements. User confirmation of this draft is required.',
+    };
+  };
+  const matState: any = state.material?.value || {};
+  const provenance: Record<string, { provenance: string; sourceText?: string; note?: string }> = {};
+  if (args.powerValue !== undefined) provenance.power = entry('power', args.powerUnit === 'W' ? args.powerValue / 1000 : args.powerValue, state.power?.value);
+  if (args.rotationalSpeedValue !== undefined) provenance.speed = entry('speed', args.rotationalSpeedValue, state.speed?.value);
+  if (args.torqueValue !== undefined) provenance.torque = entry('torque', args.torqueValue, state.torque?.value);
+  if (args.bendingMomentValue !== undefined) provenance.bendingMoment = entry('bendingMoment', args.bendingMomentValue, state.bendingMoment?.value);
+  if (args.diameterValue !== undefined) provenance.diameter = entry('diameter', args.diameterValue, state.diameter?.value);
+  if (args.requiredSafetyFactor !== undefined) provenance.targetSafetyFactor = entry('targetSafetyFactor', args.requiredSafetyFactor, state.targetSafetyFactor?.value);
+  if (args.materialId !== undefined || args.explicitYieldStrengthMPa !== undefined) {
+    if (state.material && (args.materialId === matState.materialId || close(args.explicitYieldStrengthMPa, matState.yieldStrengthMPa))) {
+      provenance.material = {
+        provenance: args.explicitYieldStrengthMPa !== undefined ? 'USER_PROVIDED' : 'MATERIAL_DATABASE',
+        sourceText: (state.material as any).sourceText,
+        note: args.explicitYieldStrengthMPa !== undefined ? undefined : 'Catalog material selected by the user; properties come from the material database.',
+      };
+    } else {
+      provenance.material = {
+        provenance: 'ASSUMPTION',
+        note: 'Material supplied by the model tool call; not confirmed in the conversation requirements.',
+      };
+    }
+  }
+  return provenance;
 }
 
 export type MvpToolPermission =
@@ -80,6 +148,12 @@ export const MVP_TOOL_PERMISSIONS: Record<string, MvpToolPermission> = {
   save_calculation_result: 'COMMIT_MUTATION',
   generate_cad_model: 'COMMIT_MUTATION',
   generate_engineering_report: 'REPORT_MUTATION',
+  list_project_calculations: 'QUERY',
+  list_cad_models: 'QUERY',
+  get_cad_job_status: 'QUERY',
+  generate_cad_from_analysis: 'COMMIT_MUTATION',
+  compare_design_revisions: 'QUERY',
+  get_project_history: 'QUERY',
 };
 
 export const MVP_TOOL_NAMES = new Set(Object.keys(MVP_TOOL_PERMISSIONS));
@@ -295,10 +369,239 @@ export const mvpShaftToolDeclarations: ProviderToolDeclaration[] = [
       required: ['diameterMm', 'lengthMm'],
     },
   },
+  {
+    name: 'list_project_calculations',
+    description:
+      'List saved engineering calculation runs for the active project (id, analysis type, status, date, summary, outdated flag), newest first. Use to find analysis run IDs for CAD generation, reports, or revision comparison.',
+    parameters: {
+      type: 'object',
+      properties: {
+        analysisType: { type: 'string', description: 'Optional filter, e.g. shaft_design or shaft_static_design.' },
+        limit: { type: 'number', description: 'Maximum runs to return (1-50, default 20).' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'list_cad_models',
+    description:
+      'List CAD models and revisions for the active project (id, revision code, generation job status, validation status, source calculation version, date), newest first.',
+    parameters: {
+      type: 'object',
+      properties: {
+        includeArchived: { type: 'boolean', description: 'Include archived revisions (default false).' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'get_cad_job_status',
+    description:
+      'Get the generation job status (QUEUED/RUNNING/SUCCEEDED/FAILED/SUPERSEDED), job error, revision code, and post-generation bounding-box verification summary for one CAD model of the active project.',
+    parameters: {
+      type: 'object',
+      properties: {
+        modelId: { type: 'string', description: 'CAD model ID from list_cad_models or a generation result.' },
+      },
+      required: ['modelId'],
+    },
+  },
+  {
+    name: 'generate_cad_from_analysis',
+    description:
+      'Generate a real OpenCASCADE shaft CAD model from a saved engineering analysis run of the active project. Section dimensions are derived server-side from the analysis (evaluated sections or selected/standardized diameter); the source calculation ID and version are preserved on the model. Failed or incomplete analyses are rejected — no model is fabricated. Set wait=true to block until generation finishes; otherwise an asynchronous job is started and get_cad_job_status tracks it. Valid geometry does not by itself prove the design is mechanically safe.',
+    parameters: {
+      type: 'object',
+      properties: {
+        analysisRunId: { type: 'string', description: 'Saved analysis run ID (from list_project_calculations).' },
+        wait: { type: 'boolean', description: 'Wait for generation to finish before returning (default false: returns QUEUED job).' },
+      },
+      required: ['analysisRunId'],
+    },
+  },
+  {
+    name: 'compare_design_revisions',
+    description:
+      'Compare two saved shaft_design revisions of the active project: torque, bending moment, diameters, stresses, factor of safety, status and criterion, with deltas and a factor-of-safety verdict.',
+    parameters: {
+      type: 'object',
+      properties: {
+        leftRunId: { type: 'string', description: 'Baseline shaft_design run ID.' },
+        rightRunId: { type: 'string', description: 'Revised shaft_design run ID.' },
+      },
+      required: ['leftRunId', 'rightRunId'],
+    },
+  },
+  {
+    name: 'get_project_history',
+    description:
+      'Retrieve recent project activity (audit timeline: project creation, analyses, CAD generations, reports, edits) plus record counts for the active project.',
+    parameters: {
+      type: 'object',
+      properties: {
+        limit: { type: 'number', description: 'Maximum timeline entries to return (1-50, default 20).' },
+      },
+      required: [],
+    },
+  },
 ];
 
 function computeDraftFingerprint(payload: unknown): string {
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Phase 5-brief Slice E2: shared summaries for the project/CAD query tools
+// ─────────────────────────────────────────────────────────────────────────────
+
+const GEOMETRY_NOT_SAFETY_NOTE =
+  'Valid CAD geometry proves the solid was generated correctly; it does not by itself prove the shaft design is mechanically safe. Mechanical safety comes only from a saved engineering analysis whose checks passed.';
+
+const MANUAL_CAD_NOTE =
+  'Manual CAD model generated from user-provided dimensions. It is not mechanically verified: no engineering analysis validated these dimensions.';
+
+function summarizeCalculationRun(run: any) {
+  return {
+    id: run.id,
+    analysisType: run.analysisType,
+    status: run.resultsSnapshot?.status || run.status,
+    runStatus: run.status,
+    createdAt: run.startedAt,
+    completedAt: run.completedAt ?? null,
+    summary: run.overallSummary ?? null,
+    isOutdated: Boolean(run.isOutdated ?? run.isStale),
+    calculationEngineVersion: run.calculationEngineVersion ?? null,
+  };
+}
+
+function summarizeCadModel(model: CadModelRecord) {
+  return {
+    id: model.id,
+    revisionCode: model.revisionCode,
+    jobStatus: model.jobStatus,
+    validationStatus: model.validationStatus,
+    status: model.status,
+    analysisRunId: model.analysisRunId || null,
+    sourceCalculationVersion: model.sourceCalculationVersion ?? null,
+    createdAt: model.createdAt,
+    updatedAt: model.updatedAt,
+    archivedAt: model.archivedAt ?? null,
+  };
+}
+
+function cadJobStatusPayload(model: CadModelRecord) {
+  const verification = (model.validationReport as any)?.verification ?? null;
+  return {
+    modelId: model.id,
+    revisionCode: model.revisionCode,
+    jobStatus: model.jobStatus,
+    jobError: model.jobError ?? null,
+    validationStatus: model.validationStatus,
+    status: model.status,
+    analysisRunId: model.analysisRunId || null,
+    sourceCalculationVersion: model.sourceCalculationVersion ?? null,
+    verification: verification
+      ? {
+          withinTolerance: verification.withinTolerance ?? null,
+          expectedLengthMm: verification.expectedLengthMm ?? null,
+          actualLengthMm: verification.actualLengthMm ?? null,
+          expectedMaxDiameterMm: verification.expectedMaxDiameterMm ?? null,
+          actualMaxDiameterMm: verification.actualMaxDiameterMm ?? null,
+        }
+      : null,
+    volumeMm3: model.volumeMm3,
+    boundingBox: model.boundingBox,
+    stepAvailable: Boolean(model.fileId),
+    stlAvailable: Boolean(model.stlFileId),
+    stepDownloadUrl: model.stepDownloadUrl,
+    stlDownloadUrl: model.stlDownloadUrl,
+    createdAt: model.createdAt,
+    updatedAt: model.updatedAt,
+    note: GEOMETRY_NOT_SAFETY_NOTE,
+  };
+}
+
+function cadFromAnalysisPayload(model: CadModelRecord) {
+  return {
+    cadModelId: model.id,
+    modelId: model.id,
+    revisionCode: model.revisionCode,
+    projectId: model.projectId,
+    jobStatus: model.jobStatus,
+    jobError: model.jobError ?? null,
+    analysisRunId: model.analysisRunId || null,
+    sourceCalculationVersion: model.sourceCalculationVersion ?? null,
+    manualCad: false,
+    validationStatus: model.validationStatus,
+    kernelVersion: model.kernelVersion,
+    volumeMm3: model.volumeMm3,
+    boundingBox: model.boundingBox,
+    sections: (model.geometrySpec?.sections || []).map((s: any) => ({
+      sectionId: s.sectionId || null,
+      diameterMm: s.diameterMm,
+      lengthMm: s.lengthMm,
+      provenance: s.provenance,
+    })),
+    stepDownloadUrl: model.stepDownloadUrl,
+    stlDownloadUrl: model.stlDownloadUrl,
+    stlFileId: model.stlFileId,
+    stlChecksum: model.stlChecksum,
+    warnings: model.warnings || [],
+    note: GEOMETRY_NOT_SAFETY_NOTE,
+  };
+}
+
+function mapCadGenerationToolError(toolName: string, err: any) {
+  if (err instanceof CadGenerationError) {
+    return { ok: false, tool: toolName, error: { code: err.code, message: err.message } };
+  }
+  return {
+    ok: false,
+    tool: toolName,
+    error: { code: 'CAD_GENERATION_FAILED', message: err?.message || 'Failed to generate CAD model via OpenCASCADE.' },
+  };
+}
+
+const listCalculationsSchema = z.object({
+  analysisType: z.string().trim().min(1).max(80).optional(),
+  limit: z.number().int().min(1).max(50).optional(),
+});
+
+const listCadModelsSchema = z.object({
+  includeArchived: z.boolean().optional(),
+});
+
+const cadJobStatusSchema = z.object({
+  modelId: z.string().trim().min(1).max(200),
+});
+
+const generateCadFromAnalysisSchema = z.object({
+  analysisRunId: z.string().trim().min(1).max(200),
+  wait: z.boolean().optional(),
+});
+
+const compareRevisionsSchema = z.object({
+  leftRunId: z.string().trim().min(1).max(200),
+  rightRunId: z.string().trim().min(1).max(200),
+});
+
+const projectHistorySchema = z.object({
+  limit: z.number().int().min(1).max(50).optional(),
+});
+
+function invalidArguments(toolName: string, message: string) {
+  return { ok: false, tool: toolName, error: { code: 'INVALID_ARGUMENTS', message } };
+}
+
+function mapHistoryEntries(auditLogs: any[], limit: number) {
+  return (auditLogs || []).slice(0, limit).map((a: any) => ({
+    timestamp: a.timestamp,
+    actionType: a.actionType,
+    actionSummary: a.actionSummary,
+    entityType: a.entityType ?? null,
+    entityId: a.entityId ?? null,
+    source: a.source ?? null,
+  }));
 }
 
 function resolveCatalogMaterialForEngine(matId: string): ShaftStaticMaterialInput | null {
@@ -678,6 +981,7 @@ export function executeMvpShaftTool(
       const now = new Date().toISOString();
       const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
       const fingerprint = computeDraftFingerprint(engineInput);
+      const fieldProvenance = buildDraftFieldProvenance(d, ctx.requirementsState);
 
       db.prepare(
         `INSERT INTO shaft_requirement_drafts (
@@ -691,7 +995,7 @@ export function executeMvpShaftTool(
         ctx.conversationId,
         ctx.userId,
         d.operation,
-        JSON.stringify(engineInput),
+        JSON.stringify({ ...engineInput, fieldProvenance }),
         JSON.stringify(validation.validated || {}),
         JSON.stringify(validation.validated?.material || {}),
         JSON.stringify(validation.missingInputs),
@@ -718,6 +1022,7 @@ export function executeMvpShaftTool(
           warnings: validation.warnings,
           materialProvenance: validation.validated?.material || null,
           normalizedRequirements: validation.validated || null,
+          fieldProvenance,
         },
       };
     }
@@ -777,7 +1082,8 @@ export function executeMvpShaftTool(
         };
       }
 
-      const payload: ShaftStaticInput = { ...draft.payload, projectId: ctx.projectId };
+      const { fieldProvenance: _draftFieldProvenance, ...draftEngineInput } = draft.payload || {};
+      const payload: ShaftStaticInput = { ...draftEngineInput, projectId: ctx.projectId };
       const result =
         toolName === 'size_solid_shaft'
           ? sizeSolidCircularShaft(payload, resolveCatalogMaterialForEngine)
@@ -1079,6 +1385,9 @@ export function executeMvpShaftTool(
           revisionCode: model.revisionCode,
           projectId: model.projectId,
           analysisRunId: model.analysisRunId || null,
+          manualCad: true,
+          engineeringVerification: 'NOT_MECHANICALLY_VERIFIED',
+          note: MANUAL_CAD_NOTE,
           validationStatus: model.validationStatus,
           kernelVersion: model.kernelVersion,
           volumeMm3: model.volumeMm3,
@@ -1172,6 +1481,185 @@ export function executeMvpShaftTool(
           pdfDownloadUrl: saved.pdfDownloadUrl,
           jsonDownloadUrl: `${saved.pdfDownloadUrl}?format=json`,
           overallStatus: saved.reportData.verification.overallStatus,
+        },
+      };
+    }
+
+    case 'list_project_calculations': {
+      const parsed = listCalculationsSchema.safeParse(rawArgs || {});
+      if (!parsed.success) {
+        return invalidArguments(toolName, parsed.error.issues.map((e: any) => e.message).join('; '));
+      }
+      const limit = parsed.data.limit ?? 20;
+      let runs = analysisService.getAnalysisRunsByProject(ctx.projectId!);
+      if (parsed.data.analysisType) {
+        runs = runs.filter((r: any) => r.analysisType === parsed.data.analysisType);
+      }
+      const calculations = runs.slice(0, limit).map(summarizeCalculationRun);
+      return {
+        ok: true,
+        tool: toolName,
+        data: { projectId: ctx.projectId, count: calculations.length, total: runs.length, calculations },
+      };
+    }
+
+    case 'list_cad_models': {
+      const parsed = listCadModelsSchema.safeParse(rawArgs || {});
+      if (!parsed.success) {
+        return invalidArguments(toolName, parsed.error.issues.map((e: any) => e.message).join('; '));
+      }
+      const models = cadGenerationService.listCadModelsByProject(ctx.projectId!, Boolean(parsed.data.includeArchived));
+      return {
+        ok: true,
+        tool: toolName,
+        data: { projectId: ctx.projectId, count: models.length, models: models.map(summarizeCadModel) },
+      };
+    }
+
+    case 'get_cad_job_status': {
+      const parsed = cadJobStatusSchema.safeParse(rawArgs || {});
+      if (!parsed.success) {
+        return invalidArguments(toolName, parsed.error.issues.map((e: any) => e.message).join('; '));
+      }
+      const model = cadGenerationService.getCadModelById(ctx.projectId!, parsed.data.modelId, false);
+      if (!model) {
+        return { ok: false, tool: toolName, error: { code: 'CAD_MODEL_NOT_FOUND', message: 'CAD model not found for the active project.' } };
+      }
+      return { ok: true, tool: toolName, data: cadJobStatusPayload(model) };
+    }
+
+    case 'generate_cad_from_analysis': {
+      const parsed = generateCadFromAnalysisSchema.safeParse(rawArgs || {});
+      if (!parsed.success) {
+        return invalidArguments(toolName, parsed.error.issues.map((e: any) => e.message).join('; '));
+      }
+      if (!ctx.userConfirmedCadRequest) {
+        return {
+          ok: false,
+          tool: toolName,
+          error: {
+            code: 'CAD_GENERATION_NOT_CONFIRMED',
+            message: 'CAD generation requires explicit user confirmation in the current turn.',
+          },
+        };
+      }
+      const idempKey = ctx.turnIdempotencyKey ? `${ctx.turnIdempotencyKey}:${parsed.data.analysisRunId}` : '';
+      if (idempKey) {
+        const existing = getIdempotencyRecord('generate_cad_from_analysis', ctx.projectId!, idempKey);
+        if (existing) {
+          return { ok: true, tool: toolName, data: { ...existing.response, alreadyGenerated: true } };
+        }
+      }
+      try {
+        let model: CadModelRecord;
+        if (parsed.data.wait) {
+          const run = analysisService.getAnalysisRunById(parsed.data.analysisRunId);
+          if (!run || run.projectId !== ctx.projectId) {
+            return { ok: false, tool: toolName, error: { code: 'ANALYSIS_RUN_NOT_FOUND', message: 'Analysis run not found for the active project.' } };
+          }
+          const derived = deriveGeometrySpecFromAnalysisRun(run);
+          model = cadGenerationService.generateShaftCadModelSync({
+            projectId: ctx.projectId!,
+            geometrySpec: {
+              geometryType: 'solid_shaft',
+              unit: 'mm',
+              sections: derived.sections,
+              sourceAnalysisRunId: run.id,
+            },
+            analysisRunId: parsed.data.analysisRunId,
+            requestedBy: ctx.userId,
+          });
+        } else {
+          model = cadGenerationService.startShaftCadModelJobFromAnalysis({
+            projectId: ctx.projectId!,
+            fromAnalysisRunId: parsed.data.analysisRunId,
+            requestedBy: ctx.userId,
+          });
+        }
+        const payload = { ...cadFromAnalysisPayload(model), alreadyGenerated: false };
+        if (idempKey) {
+          recordIdempotencyResult({
+            scope: 'generate_cad_from_analysis',
+            workspaceId: ctx.projectId!,
+            userId: ctx.userId,
+            idempotencyKey: idempKey,
+            payload: parsed.data,
+            entityId: model.id,
+            response: payload,
+          });
+        }
+        return { ok: true, tool: toolName, data: payload };
+      } catch (err: any) {
+        return mapCadGenerationToolError(toolName, err);
+      }
+    }
+
+    case 'compare_design_revisions': {
+      const parsed = compareRevisionsSchema.safeParse(rawArgs || {});
+      if (!parsed.success) {
+        return invalidArguments(toolName, parsed.error.issues.map((e: any) => e.message).join('; '));
+      }
+      const loadRun = (runId: string) => {
+        const run = analysisService.getAnalysisRunById(runId);
+        if (!run || run.projectId !== ctx.projectId) return { error: 'ANALYSIS_NOT_FOUND' as const };
+        if (run.analysisType !== 'shaft_design') return { error: 'NOT_SHAFT_DESIGN_RUN' as const };
+        return { run };
+      };
+      const left = loadRun(parsed.data.leftRunId);
+      if (left.error) {
+        return {
+          ok: false,
+          tool: toolName,
+          error: {
+            code: left.error,
+            message:
+              left.error === 'ANALYSIS_NOT_FOUND'
+                ? `Analysis run ${parsed.data.leftRunId} not found for this project.`
+                : `Analysis run ${parsed.data.leftRunId} is not a shaft design calculation.`,
+          },
+        };
+      }
+      const right = loadRun(parsed.data.rightRunId);
+      if (right.error) {
+        return {
+          ok: false,
+          tool: toolName,
+          error: {
+            code: right.error,
+            message:
+              right.error === 'ANALYSIS_NOT_FOUND'
+                ? `Analysis run ${parsed.data.rightRunId} not found for this project.`
+                : `Analysis run ${parsed.data.rightRunId} is not a shaft design calculation.`,
+          },
+        };
+      }
+      const comparison = compareShaftDesignResults(
+        left.run!.resultsSnapshot as any,
+        right.run!.resultsSnapshot as any,
+        parsed.data.leftRunId,
+        parsed.data.rightRunId
+      );
+      return { ok: true, tool: toolName, data: comparison };
+    }
+
+    case 'get_project_history': {
+      const parsed = projectHistorySchema.safeParse(rawArgs || {});
+      if (!parsed.success) {
+        return invalidArguments(toolName, parsed.error.issues.map((e: any) => e.message).join('; '));
+      }
+      const history = projectHistoryService.getCompleteProjectHistory(ctx.projectId!);
+      if (!history) {
+        return { ok: false, tool: toolName, error: { code: 'PROJECT_NOT_FOUND', message: 'Project history not found for the active project.' } };
+      }
+      const limit = parsed.data.limit ?? 20;
+      return {
+        ok: true,
+        tool: toolName,
+        data: {
+          projectId: ctx.projectId,
+          projectName: (history.project as any)?.name ?? null,
+          entries: mapHistoryEntries(history.auditLogs, limit),
+          summaryCounts: history.summaryCounts,
         },
       };
     }
@@ -1518,6 +2006,7 @@ export async function executeMvpShaftToolAsync(
       const draftId = `req-${randomUUID().slice(0, 12)}`;
       const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
       const fingerprint = computeDraftFingerprint(engineInput);
+      const fieldProvenance = buildDraftFieldProvenance(d, ctx.requirementsState);
 
       await insertRequirementDraftPg({
         id: draftId,
@@ -1525,7 +2014,7 @@ export async function executeMvpShaftToolAsync(
         conversationId: ctx.conversationId!,
         userId: ctx.userId,
         operation: d.operation,
-        payload: engineInput,
+        payload: { ...engineInput, fieldProvenance },
         normalized: validation.validated || {},
         materialProvenance: validation.validated?.material || {},
         missing: validation.missingInputs,
@@ -1550,6 +2039,7 @@ export async function executeMvpShaftToolAsync(
           warnings: validation.warnings,
           materialProvenance: validation.validated?.material || null,
           normalizedRequirements: validation.validated || null,
+          fieldProvenance,
         },
       };
     }
@@ -1602,7 +2092,8 @@ export async function executeMvpShaftToolAsync(
         };
       }
 
-      const payload: ShaftStaticInput = { ...draft.payload, projectId: ctx.projectId };
+      const { fieldProvenance: _draftFieldProvenance, ...draftEngineInput } = (draft.payload || {}) as Record<string, any>;
+      const payload: ShaftStaticInput = { ...draftEngineInput, projectId: ctx.projectId };
       const resolver = await resolveCatalogMaterialForEnginePg(payload.materialId);
       const result =
         toolName === 'size_solid_shaft'
@@ -1860,6 +2351,9 @@ export async function executeMvpShaftToolAsync(
           revisionCode: model.revisionCode,
           projectId: model.projectId,
           analysisRunId: model.analysisRunId || null,
+          manualCad: true,
+          engineeringVerification: 'NOT_MECHANICALLY_VERIFIED',
+          note: MANUAL_CAD_NOTE,
           validationStatus: model.validationStatus,
           kernelVersion: model.kernelVersion,
           volumeMm3: model.volumeMm3,
@@ -1926,6 +2420,141 @@ export async function executeMvpShaftToolAsync(
           pdfDownloadUrl: saved.pdfDownloadUrl,
           jsonDownloadUrl: `${saved.pdfDownloadUrl}?format=json`,
           overallStatus: saved.reportData.verification.overallStatus,
+        },
+      };
+    }
+
+    case 'list_project_calculations': {
+      const parsed = listCalculationsSchema.safeParse(rawArgs || {});
+      if (!parsed.success) {
+        return invalidArguments(toolName, parsed.error.issues.map((e: any) => e.message).join('; '));
+      }
+      const limit = parsed.data.limit ?? 20;
+      let runs = await getProjectAnalysesPg(ctx.projectId!);
+      if (parsed.data.analysisType) {
+        runs = runs.filter((r: any) => r.analysisType === parsed.data.analysisType);
+      }
+      const calculations = runs.slice(0, limit).map(summarizeCalculationRun);
+      return {
+        ok: true,
+        tool: toolName,
+        data: { projectId: ctx.projectId, count: calculations.length, total: runs.length, calculations },
+      };
+    }
+
+    case 'list_cad_models': {
+      const parsed = listCadModelsSchema.safeParse(rawArgs || {});
+      if (!parsed.success) {
+        return invalidArguments(toolName, parsed.error.issues.map((e: any) => e.message).join('; '));
+      }
+      const models = await listCadModelsPg(ctx.projectId!, Boolean(parsed.data.includeArchived));
+      return {
+        ok: true,
+        tool: toolName,
+        data: { projectId: ctx.projectId, count: models.length, models: models.map(summarizeCadModel) },
+      };
+    }
+
+    case 'get_cad_job_status': {
+      const parsed = cadJobStatusSchema.safeParse(rawArgs || {});
+      if (!parsed.success) {
+        return invalidArguments(toolName, parsed.error.issues.map((e: any) => e.message).join('; '));
+      }
+      const model = await getCadModelPg(ctx.projectId!, parsed.data.modelId, false);
+      if (!model) {
+        return { ok: false, tool: toolName, error: { code: 'CAD_MODEL_NOT_FOUND', message: 'CAD model not found for the active project.' } };
+      }
+      return { ok: true, tool: toolName, data: cadJobStatusPayload(model) };
+    }
+
+    case 'generate_cad_from_analysis': {
+      const parsed = generateCadFromAnalysisSchema.safeParse(rawArgs || {});
+      if (!parsed.success) {
+        return invalidArguments(toolName, parsed.error.issues.map((e: any) => e.message).join('; '));
+      }
+      if (!ctx.userConfirmedCadRequest) {
+        return {
+          ok: false,
+          tool: toolName,
+          error: {
+            code: 'CAD_GENERATION_NOT_CONFIRMED',
+            message: 'CAD generation requires explicit user confirmation in the current turn.',
+          },
+        };
+      }
+      const idempKey = ctx.turnIdempotencyKey ? `${ctx.turnIdempotencyKey}:${parsed.data.analysisRunId}` : '';
+      if (idempKey) {
+        const existing = await getIdempotencyRecordPg('generate_cad_from_analysis', ctx.projectId!, idempKey);
+        if (existing) {
+          return { ok: true, tool: toolName, data: { ...existing.response, alreadyGenerated: true } };
+        }
+      }
+      try {
+        const model = parsed.data.wait
+          ? await generateShaftCadModelFromAnalysisPg({
+              projectId: ctx.projectId!,
+              fromAnalysisRunId: parsed.data.analysisRunId,
+              requestedBy: ctx.userId,
+            })
+          : await startShaftCadModelJobFromAnalysisPg({
+              projectId: ctx.projectId!,
+              fromAnalysisRunId: parsed.data.analysisRunId,
+              requestedBy: ctx.userId,
+            });
+        const payload = { ...cadFromAnalysisPayload(model), alreadyGenerated: false };
+        if (idempKey) {
+          await recordIdempotencyResultPg({
+            scope: 'generate_cad_from_analysis',
+            workspaceId: ctx.projectId!,
+            userId: ctx.userId,
+            idempotencyKey: idempKey,
+            entityId: model.id,
+            response: payload,
+          });
+        }
+        return { ok: true, tool: toolName, data: payload };
+      } catch (err: any) {
+        return mapCadGenerationToolError(toolName, err);
+      }
+    }
+
+    case 'compare_design_revisions': {
+      const parsed = compareRevisionsSchema.safeParse(rawArgs || {});
+      if (!parsed.success) {
+        return invalidArguments(toolName, parsed.error.issues.map((e: any) => e.message).join('; '));
+      }
+      try {
+        const comparison = await compareShaftDesignRuns(ctx.projectId!, parsed.data.leftRunId, parsed.data.rightRunId);
+        return { ok: true, tool: toolName, data: comparison };
+      } catch (err: any) {
+        const message = String(err?.message || 'Failed to compare design revisions.');
+        const code = message.includes('not a shaft design')
+          ? 'NOT_SHAFT_DESIGN_RUN'
+          : message.includes('not found')
+            ? 'ANALYSIS_NOT_FOUND'
+            : 'COMPARE_FAILED';
+        return { ok: false, tool: toolName, error: { code, message } };
+      }
+    }
+
+    case 'get_project_history': {
+      const parsed = projectHistorySchema.safeParse(rawArgs || {});
+      if (!parsed.success) {
+        return invalidArguments(toolName, parsed.error.issues.map((e: any) => e.message).join('; '));
+      }
+      const history = await getProjectHistoryPg(ctx.projectId!);
+      if (!history) {
+        return { ok: false, tool: toolName, error: { code: 'PROJECT_NOT_FOUND', message: 'Project history not found for the active project.' } };
+      }
+      const limit = parsed.data.limit ?? 20;
+      return {
+        ok: true,
+        tool: toolName,
+        data: {
+          projectId: ctx.projectId,
+          projectName: (history.project as any)?.name ?? null,
+          entries: mapHistoryEntries(history.auditLogs, limit),
+          summaryCounts: history.summaryCounts,
         },
       };
     }

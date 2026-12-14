@@ -1,7 +1,8 @@
 import React from 'react';
-import { AlertTriangle, Loader2 } from 'lucide-react';
+import { AlertTriangle, Loader2, RefreshCw } from 'lucide-react';
 import type { CopilotTranscriptMessage } from '../types/copilot.types';
 import type { MvpCopilotTurnResponse } from '../services/copilotApi';
+import { activityLabel } from '../services/copilotUiHelpers';
 import CopilotMessage from './CopilotMessage';
 import CopilotActionCard from './CopilotActionCard';
 
@@ -11,15 +12,13 @@ interface CopilotConversationProps {
   loading: boolean;
   error: string | null;
   activeDraft: any | null;
-  calcResult: any | null;
-  generatedCadModel: MvpCopilotTurnResponse['generatedCadModel'];
   generatedReport: MvpCopilotTurnResponse['generatedReport'];
   confirming: boolean;
+  workflowState?: string;
+  lastFailedMessage?: string | null;
+  onRetry?: () => void;
   onConfirmDraft: () => void;
   onStarterPrompt: (prompt: string) => void;
-  onNavigateEngineering: () => void;
-  onNavigateReports: () => void;
-  onNavigateCadWorkspace: () => void;
 }
 
 export default function CopilotConversation({
@@ -28,15 +27,13 @@ export default function CopilotConversation({
   loading,
   error,
   activeDraft,
-  calcResult,
-  generatedCadModel,
   generatedReport,
   confirming,
+  workflowState = 'IDLE',
+  lastFailedMessage = null,
+  onRetry,
   onConfirmDraft,
   onStarterPrompt,
-  onNavigateEngineering,
-  onNavigateReports,
-  onNavigateCadWorkspace,
 }: CopilotConversationProps) {
   return (
     <div className="flex-1 overflow-y-auto p-3 space-y-3 min-h-0">
@@ -51,7 +48,7 @@ export default function CopilotConversation({
           <p className="text-[11px] leading-relaxed">
             {hasActiveProject
               ? 'Describe your solid circular shaft requirements (torque, bending moment, material, safety factor, and diameter if verifying). Missing values will be requested—never fabricated.'
-              : 'No project is currently selected. Ask Copilot to create a persisted shaft engineering project or specify your design requirements to begin.'}
+              : 'No project is currently selected. General engineering questions are answered, but saved analysis and CAD need a project. Select or create a project for saved analysis and CAD.'}
           </p>
           {!hasActiveProject && (
             <button
@@ -79,20 +76,15 @@ export default function CopilotConversation({
           className="p-2.5 rounded-[8px] border border-[#E2E8F0] dark:border-[#24344F] bg-[#F8FAFC] dark:bg-[#142038] text-[#64748B] font-mono text-[11px] flex items-center gap-2"
         >
           <Loader2 size={13} className="animate-spin text-[#2563EB]" />
-          <span>Running deterministic Copilot tools...</span>
+          <span data-testid="copilot-activity-label">{activityLabel(workflowState, loading) || 'Working…'}</span>
         </div>
       )}
 
       <CopilotActionCard
         activeDraft={activeDraft}
-        calcResult={calcResult}
-        generatedCadModel={generatedCadModel}
         generatedReport={generatedReport}
         confirming={confirming}
         onConfirmDraft={onConfirmDraft}
-        onNavigateEngineering={onNavigateEngineering}
-        onNavigateReports={onNavigateReports}
-        onNavigateCadWorkspace={onNavigateCadWorkspace}
       />
 
       {error && (
@@ -101,7 +93,18 @@ export default function CopilotConversation({
           className="p-2.5 rounded-[8px] border border-[#DC2626]/40 bg-[#FEF2F2] dark:bg-[#450A0A]/40 text-[#DC2626] dark:text-[#FCA5A5] flex items-center gap-1.5 text-[11px]"
         >
           <AlertTriangle size={13} className="shrink-0" />
-          <span>{error}</span>
+          <span className="flex-1">{error}</span>
+          {lastFailedMessage && onRetry && (
+            <button
+              type="button"
+              data-testid="copilot-retry-btn"
+              onClick={onRetry}
+              disabled={loading}
+              className="px-2 py-1 rounded bg-white dark:bg-[#0F172A] border border-[#DC2626]/40 text-[#DC2626] font-semibold flex items-center gap-1 disabled:opacity-50 shrink-0"
+            >
+              <RefreshCw size={11} /> Retry
+            </button>
+          )}
         </div>
       )}
     </div>

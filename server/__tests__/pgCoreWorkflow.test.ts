@@ -699,4 +699,74 @@ describe('Postgres core workflow: project -> analysis -> CAD -> report -> restar
     const mem = await memRes.json();
     assert.ok(mem.requirements.some((r: any) => r.key === 'pg-memory-proof'), 'project memory survives restart via Postgres');
   });
+
+  it('Phase 5 tools (Slice E2): list calculations, compare revisions, and generate CAD from analysis in Postgres', async (t) => {
+    const { executeMvpShaftToolAsync } = await import('../services/agent/mvpShaftTools.ts');
+
+    const meRes = await fetch(`${BASE_URL}/api/auth/me`, { headers: authHeaders() });
+    assert.strictEqual(meRes.status, 200);
+    const me = await meRes.json();
+    const ownerId = me.user?.id || me.id;
+    assert.ok(ownerId, 'owner user id resolved');
+
+    const ctx = {
+      projectId,
+      conversationId: copilotConversationId,
+      userId: ownerId,
+      userRole: 'owner',
+      workspaceIds: me.user?.workspaceIds || me.workspaceIds || [],
+      userConfirmedCadRequest: true,
+    };
+
+    const listed = await executeMvpShaftToolAsync('list_project_calculations', { analysisType: 'shaft_design' }, ctx);
+    assert.strictEqual(listed.ok, true, JSON.stringify(listed.error));
+    assert.ok(listed.data.count >= 2, `expected >=2 shaft_design runs, got ${listed.data.count}`);
+    const passRuns = listed.data.calculations.filter((c: any) => c.status === 'PASS');
+    assert.ok(passRuns.length >= 2, 'two PASS shaft_design revisions available');
+
+    const cmp = await executeMvpShaftToolAsync(
+      'compare_design_revisions',
+      { leftRunId: passRuns[1].id, rightRunId: passRuns[0].id },
+      ctx
+    );
+    assert.strictEqual(cmp.ok, true, JSON.stringify(cmp.error));
+    assert.ok(cmp.data.rows.some((r: any) => r.field === 'factorOfSafety'));
+
+    const history = await executeMvpShaftToolAsync('get_project_history', { limit: 5 }, ctx);
+    assert.strictEqual(history.ok, true, JSON.stringify(history.error));
+    assert.ok(history.data.entries.length > 0);
+
+    if (!ocpAvailable) {
+      t.skip('OpenCASCADE unavailable; PG CAD-from-analysis generation skipped');
+      return;
+    }
+
+    const generated = await executeMvpShaftToolAsync(
+      'generate_cad_from_analysis',
+      { analysisRunId: passRuns[0].id, wait: true },
+      ctx
+    );
+    assert.strictEqual(generated.ok, true, JSON.stringify(generated.error));
+    assert.strictEqual(generated.data.jobStatus, 'SUCCEEDED');
+    assert.strictEqual(generated.data.manualCad, false);
+    assert.strictEqual(generated.data.sourceCalculationVersion, 'shaft-design/1.0.0');
+
+    const cadRow = await pgQueryOne(
+      'SELECT job_status, source_calculation_version, analysis_run_id FROM cad_models WHERE id = $1;',
+      [generated.data.modelId]
+    );
+    assert.ok(cadRow, 'CAD model persisted in Postgres');
+    assert.strictEqual(cadRow.job_status, 'SUCCEEDED');
+    assert.strictEqual(cadRow.source_calculation_version, 'shaft-design/1.0.0');
+    assert.strictEqual(cadRow.analysis_run_id, passRuns[0].id);
+
+    const status = await executeMvpShaftToolAsync('get_cad_job_status', { modelId: generated.data.modelId }, ctx);
+    assert.strictEqual(status.ok, true);
+    assert.strictEqual(status.data.jobStatus, 'SUCCEEDED');
+    assert.strictEqual(status.data.verification.withinTolerance, true);
+
+    const models = await executeMvpShaftToolAsync('list_cad_models', {}, ctx);
+    assert.strictEqual(models.ok, true);
+    assert.ok(models.data.models.some((m: any) => m.id === generated.data.modelId));
+  });
 });
