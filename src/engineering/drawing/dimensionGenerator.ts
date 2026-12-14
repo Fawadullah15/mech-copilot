@@ -1,6 +1,38 @@
 import type { DesignParameters } from '../../types';
 import type { DrawingDimension } from './types';
 import type { DrawingLayout } from './drawingGeometry';
+import { calculateHoleLimits, calculateShaftLimits } from '../tolerances/iso286Engine';
+
+const ISO_LOOKUP_UNAVAILABLE_NOTE = 'ISO 286 lookup unavailable for this size';
+
+/**
+ * Resolves ISO 286 limit deviations (mm) from the verified lookup engine.
+ * Returns null when the size/class is outside the verified range — callers
+ * must then omit deviations rather than substitute constants.
+ */
+function shaftDeviationsMm(
+  nominalMm: number,
+  shaftClass: string
+): { upperDevMm: number; lowerDevMm: number } | null {
+  try {
+    const limits = calculateShaftLimits(nominalMm, shaftClass);
+    return { upperDevMm: limits.upperDeviationMm, lowerDevMm: limits.lowerDeviationMm };
+  } catch {
+    return null;
+  }
+}
+
+function holeDeviationsMm(
+  nominalMm: number,
+  holeClass: string
+): { upperDevMm: number; lowerDevMm: number } | null {
+  try {
+    const limits = calculateHoleLimits(nominalMm, holeClass);
+    return { upperDevMm: limits.upperDeviationMm, lowerDevMm: limits.lowerDeviationMm };
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Generates ISO 129-1 compliant technical dimensions linked dynamically to model geometry.
@@ -71,18 +103,20 @@ export function generateDrawingDimensions(
   });
 
   // 3. Left Bearing Seat Journal Diameter (k5 fit ISO 286-2)
+  const journalK5 = shaftDeviationsMm(model.journalDia, 'k5');
+  const journalK5Note = journalK5 ? '' : ` — ${ISO_LOOKUP_UNAVAILABLE_NOTE}`;
   const leftJournalX = leftEdgeX + journalLenPx * 0.45;
   const leftJournalTopY = centerY - journalRadiusPx;
   const leftJournalBotY = centerY + journalRadiusPx;
   dims.push({
     id: 'dim-left-journal-dia',
-    label: 'Left Journal Diameter (Locating Support)',
+    label: `Left Journal Diameter (Locating Support)${journalK5Note}`,
     nominalValue: model.journalDia,
     unit: 'mm',
     dimensionType: 'diameter',
     fitTolerance: 'k5',
-    upperDevMm: 0.011,
-    lowerDevMm: 0.002,
+    upperDevMm: journalK5?.upperDevMm,
+    lowerDevMm: journalK5?.lowerDevMm,
     editable: false,
     view: 'front',
     x1: leftJournalX,
@@ -100,13 +134,13 @@ export function generateDrawingDimensions(
   const rightJournalBotY = centerY + journalRadiusPx;
   dims.push({
     id: 'dim-right-journal-dia',
-    label: 'Right Journal Diameter (Floating Support)',
+    label: `Right Journal Diameter (Floating Support)${journalK5Note}`,
     nominalValue: model.journalDia,
     unit: 'mm',
     dimensionType: 'diameter',
     fitTolerance: 'k5',
-    upperDevMm: 0.011,
-    lowerDevMm: 0.002,
+    upperDevMm: journalK5?.upperDevMm,
+    lowerDevMm: journalK5?.lowerDevMm,
     editable: false,
     view: 'front',
     x1: rightJournalX,
@@ -204,14 +238,15 @@ export function generateDrawingDimensions(
   const kwWidthPx = model.keywayWidth * s;
   const kwDepthPx = model.keywayDepth * s;
   const kwTopY = sideView.cy - mainRadiusPx;
+  const keywayP9 = holeDeviationsMm(model.keywayWidth, 'P9');
   dims.push({
     id: 'dim-keyway-width',
-    label: 'Keyway Width (DIN 6885-1 P9)',
+    label: `Keyway Width (DIN 6885-1 P9)${keywayP9 ? '' : ` — ${ISO_LOOKUP_UNAVAILABLE_NOTE}`}`,
     nominalValue: model.keywayWidth,
     unit: 'mm',
     fitTolerance: 'P9',
-    upperDevMm: -0.012,
-    lowerDevMm: -0.042,
+    upperDevMm: keywayP9?.upperDevMm,
+    lowerDevMm: keywayP9?.lowerDevMm,
     dimensionType: 'linear-length',
     editable: false,
     view: 'side',

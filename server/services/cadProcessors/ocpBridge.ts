@@ -88,7 +88,18 @@ export interface OcpAnalysisResponse {
   error?: string;
   reason?: string;
   sourceUnits?: string;
+  sourceLengthUnit?: string;
   unitScaleToMm?: number;
+  limits?: {
+    maxSolidsAnalyzed: number;
+    maxTriangles: number;
+  };
+  truncation?: {
+    solidsTruncated: boolean;
+    trianglesTruncated: boolean;
+    solidsTotal: number;
+    solidsAnalyzed: number;
+  };
   isValidBrep?: boolean;
   validityIssues?: string[];
   solidCount?: number;
@@ -229,9 +240,14 @@ async function runOcpWorkerViaHttp(
 
   try {
     const endpoint = new URL('/analyze', workersBaseUrl);
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const workerSecret = process.env.CAD_WORKER_SECRET?.trim();
+    if (workerSecret) {
+      headers['x-cad-worker-secret'] = workerSecret;
+    }
     const res = await fetch(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         fileContentBase64: fileBuffer.toString('base64'),
         format,

@@ -1,6 +1,8 @@
 import test, { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { generateManufacturingSpec } from '../drawing/manufacturingSpecs';
+import { computeShaftGeometryModel } from '../drawing/drawingGeometry';
+import { calculateShaftLimits } from '../tolerances/iso286Engine';
 import type { DesignParameters, Material } from '../../types';
 
 describe('Manufacturing Specification & Process Routing Generator Tests', () => {
@@ -47,11 +49,16 @@ describe('Manufacturing Specification & Process Routing Generator Tests', () => 
 
     assert.strictEqual(spec.bearingSeats.length, 2);
     assert.strictEqual(spec.bearingSeats[0].fitClass, 'ISO k5');
-    assert.strictEqual(spec.bearingSeats[0].upperDevUm, 11);
-    assert.strictEqual(spec.bearingSeats[0].lowerDevUm, 2);
+    // Deviations come from the ISO 286 lookup for the actual journal size
+    const geom = computeShaftGeometryModel(sampleParams);
+    const expectedK5 = calculateShaftLimits(geom.journalDia, 'k5');
+    assert.strictEqual(spec.bearingSeats[0].upperDevUm, expectedK5.upperDeviationUm);
+    assert.strictEqual(spec.bearingSeats[0].lowerDevUm, expectedK5.lowerDeviationUm);
     assert.strictEqual(spec.bearingSeats[0].surfaceFinishRa, 0.8);
 
     assert.strictEqual(spec.bearingSeats[1].fitClass, 'ISO k5');
+    assert.strictEqual(spec.bearingSeats[1].upperDevUm, expectedK5.upperDeviationUm);
+    assert.strictEqual(spec.bearingSeats[1].lowerDevUm, expectedK5.lowerDeviationUm);
     assert.strictEqual(spec.bearingSeats[1].surfaceFinishRa, 0.8);
   });
 
@@ -77,5 +84,17 @@ describe('Manufacturing Specification & Process Routing Generator Tests', () => 
     assert.ok(ops.some((o) => o.includes('Heat Treatment')));
     assert.ok(ops.some((o) => o.includes('Keyway Slot Milling')));
     assert.ok(ops.some((o) => o.includes('Precision Cylindrical Grinding')));
+
+    // Grinding step states the k5 deviations from the ISO 286 lookup
+    const geom = computeShaftGeometryModel(sampleParams);
+    const expectedK5 = calculateShaftLimits(geom.journalDia, 'k5');
+    const fmt = (mm: number) => `${mm < 0 ? '-' : '+'}${Math.abs(mm).toFixed(3)}`;
+    const grinding = spec.processRouting.find((r) => r.step === 60)!;
+    assert.ok(
+      grinding.description.includes(
+        `k5 (${fmt(expectedK5.upperDeviationMm)}/${fmt(expectedK5.lowerDeviationMm)} mm)`
+      ),
+      `Grinding description carries lookup deviations: ${grinding.description}`
+    );
   });
 });

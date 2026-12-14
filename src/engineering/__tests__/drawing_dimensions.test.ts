@@ -2,6 +2,7 @@ import test, { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { computeDrawingLayout } from '../drawing/drawingGeometry';
 import { generateDrawingDimensions } from '../drawing/dimensionGenerator';
+import { calculateHoleLimits, calculateShaftLimits } from '../tolerances/iso286Engine';
 import type { DesignParameters } from '../../types';
 
 describe('2D Drawing Dimension Associativity & Generator Tests', () => {
@@ -38,21 +39,40 @@ describe('2D Drawing Dimension Associativity & Generator Tests', () => {
     assert.strictEqual(mainDiaDim.editable, true);
     assert.strictEqual(mainDiaDim.dimensionType, 'diameter');
 
-    // 3. Left Bearing Journal (k5 fit)
+    // 3. Left Bearing Journal (k5 fit) — deviations from the ISO 286 lookup
     const leftJournalDim = dimensions.find((d) => d.id === 'dim-left-journal-dia');
     assert.ok(leftJournalDim, 'Left journal dimension exists');
     assert.strictEqual(leftJournalDim.nominalValue, 45); // 90% of 50mm
     assert.strictEqual(leftJournalDim.fitTolerance, 'k5');
-    assert.strictEqual(leftJournalDim.upperDevMm, 0.011);
-    assert.strictEqual(leftJournalDim.lowerDevMm, 0.002);
+    const expectedK5 = calculateShaftLimits(45, 'k5');
+    assert.strictEqual(leftJournalDim.upperDevMm, expectedK5.upperDeviationMm);
+    assert.strictEqual(leftJournalDim.lowerDevMm, expectedK5.lowerDeviationMm);
 
-    // 4. Keyway Dimension (DIN 6885-1 P9)
+    const rightJournalDim = dimensions.find((d) => d.id === 'dim-right-journal-dia');
+    assert.ok(rightJournalDim, 'Right journal dimension exists');
+    assert.strictEqual(rightJournalDim.upperDevMm, expectedK5.upperDeviationMm);
+    assert.strictEqual(rightJournalDim.lowerDevMm, expectedK5.lowerDeviationMm);
+
+    // 4. Keyway Dimension (DIN 6885-1 P9) — deviations from the ISO 286 lookup
     const keywayDim = dimensions.find((d) => d.id === 'dim-keyway-width');
     assert.ok(keywayDim, 'Keyway width dimension exists');
     assert.strictEqual(keywayDim.fitTolerance, 'P9');
     assert.strictEqual(keywayDim.nominalValue, 12.5); // 25% of 50mm
-    assert.strictEqual(keywayDim.upperDevMm, -0.012);
-    assert.strictEqual(keywayDim.lowerDevMm, -0.042);
+    let expectedP9: ReturnType<typeof calculateHoleLimits> | null = null;
+    try {
+      expectedP9 = calculateHoleLimits(12.5, 'P9');
+    } catch {
+      expectedP9 = null;
+    }
+    if (expectedP9) {
+      assert.strictEqual(keywayDim.upperDevMm, expectedP9.upperDeviationMm);
+      assert.strictEqual(keywayDim.lowerDevMm, expectedP9.lowerDeviationMm);
+    } else {
+      // Outside the verified lookup range: deviations omitted, never constants
+      assert.strictEqual(keywayDim.upperDevMm, undefined);
+      assert.strictEqual(keywayDim.lowerDevMm, undefined);
+      assert.ok(keywayDim.label.includes('ISO 286 lookup unavailable for this size'));
+    }
   });
 
   it('dynamically adapts dimensions when design parameters change', () => {
@@ -73,5 +93,9 @@ describe('2D Drawing Dimension Associativity & Generator Tests', () => {
 
     const leftJournalDim = dimensions.find((d) => d.id === 'dim-left-journal-dia')!;
     assert.strictEqual(leftJournalDim.nominalValue, 58.5); // 90% of 65mm
+    // Deviations follow the lookup for the new size step, not a constant
+    const expectedK5 = calculateShaftLimits(58.5, 'k5');
+    assert.strictEqual(leftJournalDim.upperDevMm, expectedK5.upperDeviationMm);
+    assert.strictEqual(leftJournalDim.lowerDevMm, expectedK5.lowerDeviationMm);
   });
 });

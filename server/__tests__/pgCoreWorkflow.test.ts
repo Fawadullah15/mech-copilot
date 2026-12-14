@@ -302,12 +302,28 @@ describe('Postgres core workflow: project -> analysis -> CAD -> report -> restar
   });
 
   it('after server restart, project/analysis/CAD/report re-read from Postgres', async () => {
+    // Drop pooled keep-alive sockets first: undici would otherwise reuse a
+    // socket belonging to the closed listener and fail with UND_ERR_SOCKET.
+    (server as any).closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await new Promise<void>((resolve) => {
       server = app.listen(PORT, () => resolve());
     });
 
-    const projRes = await fetch(`${BASE_URL}/api/projects/${projectId}`, { headers: authHeaders() });
+    const fetchAfterRestart = async (path: string): Promise<Response> => {
+      let lastErr: unknown;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          return await fetch(`${BASE_URL}${path}`, { headers: authHeaders() });
+        } catch (err) {
+          lastErr = err;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+      }
+      throw lastErr;
+    };
+
+    const projRes = await fetchAfterRestart(`/api/projects/${projectId}`);
     assert.strictEqual(projRes.status, 200);
 
     const runRes = await fetch(`${BASE_URL}/api/projects/${projectId}/analyses/${analysisRunId}`, { headers: authHeaders() });

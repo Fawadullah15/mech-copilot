@@ -6,6 +6,9 @@ import { computeDrawingLayout } from '../../src/engineering/drawing/drawingGeome
 import { generateDrawingDimensions } from '../../src/engineering/drawing/dimensionGenerator.ts';
 import { fileStorageService, type StoredFileRecord } from './fileStorageService.js';
 import { documentService } from './documentService.ts';
+import { cadGenerationService } from './cadGenerationService.js';
+import { buildShaftSectionsModel, type ShaftSectionInput } from '../../src/engineering/drawing/sectionsModel.ts';
+import { generateShaftDxf } from '../../src/engineering/drawing/dxfExport.ts';
 
 function escapeXml(str: string): string {
   return String(str)
@@ -178,6 +181,87 @@ export function generateOrthographicSvgForProject(
     scaleLabel: layout.scaleLabel,
     projectName: project.name,
     revision,
+  };
+}
+
+export interface DxfExportResult {
+  dxf: string;
+  filename: string;
+  sectionsCount: number;
+  totalLengthMm: number;
+}
+
+function validCadSections(raw: unknown): ShaftSectionInput[] {
+  if (!Array.isArray(raw)) return [];
+  const sections: ShaftSectionInput[] = [];
+  for (const entry of raw as Array<Record<string, any>>) {
+    const diameterMm = Number(entry?.diameterMm);
+    const lengthMm = Number(entry?.lengthMm);
+    if (Number.isFinite(diameterMm) && diameterMm > 0 && Number.isFinite(lengthMm) && lengthMm > 0) {
+      sections.push({ diameterMm, lengthMm });
+    }
+  }
+  return sections;
+}
+
+export function generateProjectDxf(projectId: string): DxfExportResult {
+  const project = getProjectById(projectId);
+  if (!project) {
+    throw new Error(`Project '${projectId}' was not found for drawing export.`);
+  }
+  const versions = getVersionsByProjectId(project.id);
+  let cadSections: ShaftSectionInput[] = [];
+  try {
+    const models = cadGenerationService.listCadModelsByProject(project.id);
+    if (models.length > 0) {
+      cadSections = validCadSections(models[0].geometrySpec?.sections);
+    }
+  } catch {
+    cadSections = [];
+  }
+  return generateDxfForProject(project, versions, cadSections);
+}
+
+export function generateDxfForProject(
+  project: { id: string; name: string; currentVersion?: string; parameters?: Record<string, any> },
+  versions: Array<{ version: string }> = [],
+  cadSections: ShaftSectionInput[] = []
+): DxfExportResult {
+  const params = { ...(project.parameters || {}) } as Record<string, any>;
+
+  let sections = validCadSections(cadSections);
+  if (sections.length === 0) {
+    const missing: string[] = [];
+    if (!(Number(params.diameter) > 0)) missing.push('diameter');
+    if (!(Number(params.length) > 0)) missing.push('length');
+    if (missing.length > 0) {
+      const err: any = new Error(
+        `DXF drawing export requires shaft section geometry (latest CAD model sections) or project parameters: ${missing.join(', ')}. No default shaft dimensions were substituted.`
+      );
+      err.code = 'INPUT_INCOMPLETE';
+      err.missingInputs = missing;
+      throw err;
+    }
+    sections = [{ diameterMm: Number(params.diameter), lengthMm: Number(params.length) }];
+  }
+
+  const model = buildShaftSectionsModel(sections);
+  const revision = versions[0]?.version || project.currentVersion || 'v1.0';
+  const materialName = params.materialId
+    ? resolveEngineeringMaterial(params.materialId)?.name || String(params.materialId)
+    : undefined;
+
+  const dxf = generateShaftDxf(model, {
+    title: `${project.name} - Shaft Drawing`,
+    materialName,
+    revision,
+  });
+
+  return {
+    dxf,
+    filename: `shaft-drawing-${project.id}.dxf`,
+    sectionsCount: model.sections.length,
+    totalLengthMm: model.totalLengthMm,
   };
 }
 

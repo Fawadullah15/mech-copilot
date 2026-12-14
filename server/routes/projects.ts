@@ -93,7 +93,7 @@ import {
   readReportArtifactPg,
 } from '../services/pgCoreService.js';
 import { getPgFileById, listPgFilesByProject, readPgArtifact, StorageNotConfiguredError } from '../services/pgArtifactStorage.js';
-import { generateOrthographicSvgForProject } from '../services/drawingExportService.js';
+import { generateOrthographicSvgForProject, generateDxfForProject, generateProjectDxf } from '../services/drawingExportService.js';
 import { computeDrawingLayout } from '../../src/engineering/drawing/drawingGeometry.ts';
 import { generateDrawingDimensions } from '../../src/engineering/drawing/dimensionGenerator.ts';
 
@@ -1027,13 +1027,21 @@ router.get('/:id/drawing/export', validateProjectIdParam, authorizeProjectAccess
     const project = await getProjectByIdPg(String(req.params.id));
     if (!project) return res.status(404).json({ error: 'Project not found' });
     if (rawFormatEarly === 'png') {
-      return res.status(501).json({ error: 'PNG rasterization is not supported on the server; use format=svg or format=json.', status: 'NOT_IMPLEMENTED' });
+      return res.status(501).json({ error: 'PNG rasterization is not supported on the server; use format=svg, format=dxf or format=json.', status: 'NOT_IMPLEMENTED' });
     }
-    if (rawFormatEarly !== 'svg' && rawFormatEarly !== 'json') {
-      return res.status(400).json({ error: 'Invalid drawing format; expected svg or json.' });
+    if (rawFormatEarly !== 'svg' && rawFormatEarly !== 'json' && rawFormatEarly !== 'dxf') {
+      return res.status(400).json({ error: 'Invalid drawing format; expected svg, dxf or json.' });
     }
     try {
       const versions = await getProjectVersionsPg(String(req.params.id));
+      if (rawFormatEarly === 'dxf') {
+        const models = await listCadModelsPg(String(req.params.id));
+        const cadSections = models.length > 0 ? (models[0].geometrySpec?.sections || []) : [];
+        const generatedDxf = generateDxfForProject(project as any, versions as any, cadSections as any);
+        res.setHeader('Content-Type', 'application/dxf');
+        res.setHeader('Content-Disposition', `attachment; filename="${generatedDxf.filename}"`);
+        return res.send(generatedDxf.dxf);
+      }
       if (rawFormatEarly === 'json') {
         const layout = computeDrawingLayout(project.parameters as any, 'A3', 'landscape', 'first-angle');
         const dimensions = generateDrawingDimensions(layout, project.parameters as any);
@@ -1047,7 +1055,7 @@ router.get('/:id/drawing/export', validateProjectIdParam, authorizeProjectAccess
       res.setHeader('Content-Disposition', `attachment; filename="${generated.filename}"`);
       return res.send(generated.svg);
     } catch (err: any) {
-      if (err?.code === 'INPUT_INCOMPLETE') return res.status(400).json({ error: err.message, code: 'INPUT_INCOMPLETE' });
+      if (err?.code === 'INPUT_INCOMPLETE') return res.status(400).json({ error: err.message, code: 'INPUT_INCOMPLETE', missingInputs: err.missingInputs || [] });
       return res.status(500).json({ error: err.message || 'Failed to export drawing' });
     }
   }
@@ -1057,15 +1065,21 @@ router.get('/:id/drawing/export', validateProjectIdParam, authorizeProjectAccess
   const rawFormat = String(req.query.format || 'svg').toLowerCase();
   if (rawFormat === 'png') {
     return res.status(501).json({
-      error: 'PNG rasterization is not supported on the server; use format=svg or format=json.',
+      error: 'PNG rasterization is not supported on the server; use format=svg, format=dxf or format=json.',
       status: 'NOT_IMPLEMENTED',
     });
   }
-  if (rawFormat !== 'svg' && rawFormat !== 'json') {
-    return res.status(400).json({ error: 'Invalid drawing format; expected svg or json.' });
+  if (rawFormat !== 'svg' && rawFormat !== 'json' && rawFormat !== 'dxf') {
+    return res.status(400).json({ error: 'Invalid drawing format; expected svg, dxf or json.' });
   }
 
   try {
+    if (rawFormat === 'dxf') {
+      const generatedDxf = generateProjectDxf(String(req.params.id));
+      res.setHeader('Content-Type', 'application/dxf');
+      res.setHeader('Content-Disposition', `attachment; filename="${generatedDxf.filename}"`);
+      return res.send(generatedDxf.dxf);
+    }
     const exported = exportProjectDrawing(String(req.params.id), rawFormat);
     if (!exported.success || !exported.content) {
       return res.status(500).json({ error: exported.message });
@@ -1074,6 +1088,9 @@ router.get('/:id/drawing/export', validateProjectIdParam, authorizeProjectAccess
     res.setHeader('Content-Disposition', `attachment; filename="${exported.filename || 'drawing.svg'}"`);
     res.send(exported.content);
   } catch (err: any) {
+    if (err?.code === 'INPUT_INCOMPLETE') {
+      return res.status(400).json({ error: err.message, code: 'INPUT_INCOMPLETE', missingInputs: err.missingInputs || [] });
+    }
     res.status(500).json({ error: err.message || 'Failed to export drawing' });
   }
 });

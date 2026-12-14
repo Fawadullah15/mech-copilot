@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { PoolClient } from '@neondatabase/serverless';
+import type { PoolClient } from 'pg';
 import { pgExecute, pgQuery, pgQueryOne, pgWithTransaction } from '../db/pgClient.js';
 import { sha256Hex } from './cryptoService.js';
 import { AuthUser, hashPassword, UserRole, verifyPassword } from './authService.js';

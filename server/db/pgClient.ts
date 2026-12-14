@@ -1,4 +1,25 @@
-import { Pool, type PoolClient, type QueryResultRow } from '@neondatabase/serverless';
+import { Pool, type PoolClient, type QueryResultRow } from 'pg';
+
+// Standard TCP Postgres driver: works against Neon (which accepts normal
+// pg connections) and against plain Postgres (CI service containers,
+// local development). The Neon serverless WebSocket driver cannot talk
+// to a plain Postgres server, which is why CI's pg-core job failed at
+// schema initialization before this change.
+function pgSslConfig(url: string): { rejectUnauthorized: boolean } | undefined {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname;
+    const sslmode = parsed.searchParams.get('sslmode');
+    if (sslmode === 'disable') return undefined;
+    if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return undefined;
+    if (sslmode === 'require' || sslmode === 'verify-ca' || sslmode === 'verify-full' || host.endsWith('.neon.tech')) {
+      return { rejectUnauthorized: sslmode === 'verify-full' };
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 let pgPool: Pool | null = null;
 let schemaInitPromise: Promise<void> | null = null;
@@ -32,7 +53,7 @@ export function getPgPool(): Pool {
     if (!url) {
       throw new Error('Postgres URL is not configured (POSTGRES_URL / DATABASE_URL)');
     }
-    pgPool = new Pool({ connectionString: url });
+    pgPool = new Pool({ connectionString: url, ssl: pgSslConfig(url) });
   }
   return pgPool;
 }

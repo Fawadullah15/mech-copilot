@@ -81,6 +81,36 @@ def binary_stl_metrics(data: bytes):
     }
 
 
+MAX_SOLIDS_ANALYZED = 30
+
+
+def detect_source_length_unit(file_path, fmt):
+    """Detect the length unit declared by a STEP file's unit entities.
+
+    OCCT's cascade transfer is forced to MM before reading, so geometry is
+    always normalized to millimetres; this reports what the source file
+    declared ("inch", "mm", or "unknown") for honest provenance.
+    """
+    if fmt != "STEP" or not file_path or not os.path.exists(file_path):
+        return "unknown"
+    try:
+        with open(file_path, "rb") as fh:
+            text = fh.read().decode("utf-8", "ignore").upper()
+    except OSError:
+        return "unknown"
+    # Inch files carry a CONVERSION_BASED_UNIT('INCH', ...) length unit
+    # (usually alongside an SI base unit), so inch markers win first.
+    if ".INCH." in text or "'INCH'" in text or (
+        "INCH" in text and ("CONVERSION_BASED_UNIT" in text or "LENGTH_MEASURE" in text)
+    ):
+        return "inch"
+    if ".MILLI." in text and ".METRE." in text:
+        return "mm"
+    if "SI_UNIT" in text and "METRE" in text:
+        return "mm"
+    return "unknown"
+
+
 def analyze_geometry(req: dict) -> dict:
     temp_file_path = None
     try:
@@ -99,6 +129,8 @@ def analyze_geometry(req: dict) -> dict:
                 tmp.close()
             temp_file_path = tmp.name
             file_path = temp_file_path
+
+        source_length_unit = detect_source_length_unit(file_path, fmt)
 
         try:
             import OCP
@@ -244,11 +276,13 @@ def analyze_geometry(req: dict) -> dict:
         # Map solids for assembly & interference analysis
         solid_map = TopTools_IndexedMapOfShape()
         TopExp.MapShapes_s(shape, TopAbs_SOLID, solid_map)
+        solids_total = solid_map.Extent()
+        solids_analyzed = min(solids_total, MAX_SOLIDS_ANALYZED)
         assembly_components = []
         interference_pairs = []
         if solid_map.Extent() > 1:
             solids = []
-            for idx in range(1, min(solid_map.Extent(), 30) + 1):
+            for idx in range(1, solids_analyzed + 1):
                 sol = (TopoDS.Solid if hasattr(TopoDS, "Solid") else TopoDS.Solid_s)(solid_map.FindKey(idx))
                 solids.append(sol)
                 sb = Bnd_Box()
@@ -855,7 +889,18 @@ def analyze_geometry(req: dict) -> dict:
             "ok": True,
             "kernelVersion": kernel_version,
             "sourceUnits": "mm",
+            "sourceLengthUnit": source_length_unit,
             "unitScaleToMm": 1.0,
+            "limits": {
+                "maxSolidsAnalyzed": MAX_SOLIDS_ANALYZED,
+                "maxTriangles": max_triangles,
+            },
+            "truncation": {
+                "solidsTruncated": solids_total > MAX_SOLIDS_ANALYZED,
+                "trianglesTruncated": tri_count >= max_triangles,
+                "solidsTotal": solids_total,
+                "solidsAnalyzed": solids_analyzed,
+            },
             "isValidBrep": is_valid_brep,
             "validityIssues": validity_issues,
             "solidCount": solid_count,

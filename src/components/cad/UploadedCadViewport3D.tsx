@@ -11,8 +11,14 @@ import {
   Play,
   Repeat,
   RotateCcw,
+  Ruler,
   SkipForward,
 } from 'lucide-react';
+import {
+  formatMeasurement,
+  measurementDelta,
+  type MeasurePoint,
+} from './measureUtils';
 import type { ViewerMeshPayload, ViewerToolpathPayload } from '../../services/cadFilesApi';
 import {
   advanceSimulationTick,
@@ -86,6 +92,23 @@ export const UploadedCadViewport3D: React.FC<UploadedCadViewport3DProps> = ({
 
   const [wireframe, setWireframe] = useState(false);
   const [modelVisible, setModelVisible] = useState(true);
+
+  // Measurement tool: points are stored in payload millimetre coordinates
+  const [measureMode, setMeasureMode] = useState(false);
+  const [measurePoints, setMeasurePoints] = useState<MeasurePoint[]>([]);
+  const measureModeRef = useRef(false);
+  measureModeRef.current = measureMode;
+  const measureGroupRef = useRef<THREE.Group | null>(null);
+  const modelLocalGroupRef = useRef<THREE.Group | null>(null);
+
+  const clearMeasurement = () => setMeasurePoints([]);
+
+  const toggleMeasureMode = () => {
+    setMeasureMode((on) => {
+      if (on) setMeasurePoints([]);
+      return !on;
+    });
+  };
   const [showJointMarkers, setShowJointMarkers] = useState(true);
   const [hiddenComponents, setHiddenComponents] = useState<Record<string, boolean>>({});
   const [viewPreset, setViewPreset] = useState<ViewPreset>('Iso');
@@ -297,6 +320,14 @@ export const UploadedCadViewport3D: React.FC<UploadedCadViewport3DProps> = ({
     const modelLocalGroup = new THREE.Group();
     modelLocalGroup.position.set(-center.x, -center.y, -center.z);
     pivotGroup.add(modelLocalGroup);
+    modelLocalGroupRef.current = modelLocalGroup;
+
+    // Measurement markers live in model-local (payload mm) space so they
+    // track the model through any pivot pose.
+    const measureGroup = new THREE.Group();
+    measureGroup.name = 'measurement-markers';
+    modelLocalGroup.add(measureGroup);
+    measureGroupRef.current = measureGroup;
 
     const grid = new THREE.GridHelper(Math.max(diag * 2, 50), 16, '#334155', '#1E293B');
     grid.position.set(center.x, bbox.min[1], center.z);
@@ -609,6 +640,57 @@ export const UploadedCadViewport3D: React.FC<UploadedCadViewport3DProps> = ({
     controls.target.copy(center);
     controls.update();
 
+    // Measurement picking: a pointer press+release with < 5px movement is a
+    // pick; larger movement is an orbit drag and never places a point.
+    const raycaster = new THREE.Raycaster();
+    let pointerDownPos: { x: number; y: number } | null = null;
+
+    const handlePointerDown = (event: PointerEvent) => {
+      pointerDownPos = { x: event.clientX, y: event.clientY };
+    };
+
+    const handlePointerUp = (event: PointerEvent) => {
+      const down = pointerDownPos;
+      pointerDownPos = null;
+      if (!down || !measureModeRef.current) return;
+      const movedPx = Math.hypot(event.clientX - down.x, event.clientY - down.y);
+      if (movedPx >= 5) return;
+
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return;
+      const ndc = new THREE.Vector2(
+        ((event.clientX - rect.left) / rect.width) * 2 - 1,
+        -((event.clientY - rect.top) / rect.height) * 2 + 1
+      );
+      raycaster.setFromCamera(ndc, camera);
+
+      const pickTargets: THREE.Object3D[] = [];
+      rootGroup.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          let node: THREE.Object3D | null = obj;
+          let isMarker = false;
+          while (node) {
+            if (node === measureGroup) {
+              isMarker = true;
+              break;
+            }
+            node = node.parent;
+          }
+          if (!isMarker) pickTargets.push(obj);
+        }
+      });
+      const intersections = raycaster.intersectObjects(pickTargets, false);
+      if (intersections.length === 0) return;
+
+      // Convert the world-space hit back to payload millimetre coordinates
+      const local = modelLocalGroup.worldToLocal(intersections[0].point.clone());
+      const point: MeasurePoint = { x: local.x, y: local.y, z: local.z };
+      setMeasurePoints((prev) => (prev.length >= 2 ? [point] : [...prev, point]));
+    };
+
+    renderer.domElement.addEventListener('pointerdown', handlePointerDown);
+    renderer.domElement.addEventListener('pointerup', handlePointerUp);
+
     let animId = 0;
     let lastTimeMs = performance.now();
     let lastHudSyncMs = 0;
@@ -730,6 +812,8 @@ export const UploadedCadViewport3D: React.FC<UploadedCadViewport3DProps> = ({
 
     return () => {
       window.removeEventListener('resize', handleResize);
+      renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
+      renderer.domElement.removeEventListener('pointerup', handlePointerUp);
       cancelAnimationFrame(animId);
       disposableGeometries.forEach((g) => g.dispose());
       disposableMaterials.forEach((m) => m.dispose());
@@ -750,6 +834,51 @@ export const UploadedCadViewport3D: React.FC<UploadedCadViewport3DProps> = ({
     toolpathMovements,
     kinematicsConfig,
   ]);
+
+  // Draw measurement markers + connecting line whenever picked points change
+  useEffect(() => {
+    const group = measureGroupRef.current;
+    if (!group) return;
+    while (group.children.length > 0) {
+      const child = group.children[0];
+      group.remove(child);
+      const mesh = child as THREE.Mesh;
+      mesh.geometry?.dispose();
+      const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+      if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+      else mat?.dispose();
+    }
+    if (measurePoints.length === 0) return;
+
+    const markerRadius = Math.max(modelBoundsRef.current.radius * 0.02, 0.8);
+    const colors = ['#38BDF8', '#F59E0B'];
+    measurePoints.forEach((p, i) => {
+      const marker = new THREE.Mesh(
+        new THREE.SphereGeometry(markerRadius, 16, 16),
+        new THREE.MeshBasicMaterial({ color: colors[i] || '#F59E0B', depthTest: false })
+      );
+      marker.renderOrder = 999;
+      marker.position.set(p.x, p.y, p.z);
+      group.add(marker);
+    });
+
+    if (measurePoints.length === 2) {
+      const [a, b] = measurePoints;
+      const lineGeom = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(a.x, a.y, a.z),
+        new THREE.Vector3(b.x, b.y, b.z),
+      ]);
+      const line = new THREE.Line(
+        lineGeom,
+        new THREE.LineBasicMaterial({ color: '#F59E0B', depthTest: false })
+      );
+      line.renderOrder = 998;
+      group.add(line);
+    }
+  }, [measurePoints, payload]);
+
+  const measureResult =
+    measurePoints.length === 2 ? measurementDelta(measurePoints[0], measurePoints[1]) : null;
 
   const stateBadgeClass =
     simHud.playbackState === 'playing'
@@ -820,10 +949,60 @@ export const UploadedCadViewport3D: React.FC<UploadedCadViewport3DProps> = ({
             {modelVisible ? <Eye size={11} /> : <EyeOff size={11} />}
             {modelVisible ? 'Hide' : 'Show'}
           </button>
+          <button
+            type="button"
+            data-testid="measure-toggle"
+            onClick={toggleMeasureMode}
+            className={`px-2 py-0.5 rounded text-[10px] flex items-center gap-1 ${
+              measureMode ? 'bg-[#F59E0B] text-[#0F172A] font-bold' : 'bg-[#1E293B] text-[#CBD5E1] hover:bg-[#334155]'
+            }`}
+            title="Measure distance between two points on the model surface (mm)"
+          >
+            <Ruler size={11} /> Measure
+          </button>
+          {measurePoints.length > 0 && (
+            <button
+              type="button"
+              data-testid="measure-clear"
+              onClick={clearMeasurement}
+              className="px-2 py-0.5 rounded text-[10px] bg-[#1E293B] text-[#CBD5E1] hover:bg-[#334155]"
+            >
+              Clear
+            </button>
+          )}
         </div>
       </div>
 
-      <div ref={mountRef} className="w-full h-[360px]" />
+      <div ref={mountRef} className={`w-full h-[360px] ${measureMode ? 'cursor-crosshair' : ''}`} />
+
+      {measureMode && (
+        <div
+          data-testid="measure-readout"
+          className="px-3 py-2 bg-[#162236] border-t border-[#1E2D45] text-[11px] font-mono text-[#CBD5E1] flex flex-wrap items-center gap-x-4 gap-y-1"
+        >
+          <span className="flex items-center gap-1 font-bold text-[#FBBF24]">
+            <Ruler size={12} /> Measurement
+          </span>
+          {measurePoints.length === 0 && <span>Click a point on the model surface to set point A.</span>}
+          {measurePoints.length === 1 && (
+            <span>
+              Point A set ({formatMeasurement(measurePoints[0].x)}, {formatMeasurement(measurePoints[0].y)},{' '}
+              {formatMeasurement(measurePoints[0].z)}). Click a second point to set point B.
+            </span>
+          )}
+          {measureResult && (
+            <>
+              <span>
+                Distance: <span className="font-bold text-white">{formatMeasurement(measureResult.distance)}</span>
+              </span>
+              <span>ΔX: {formatMeasurement(measureResult.dx)}</span>
+              <span>ΔY: {formatMeasurement(measureResult.dy)}</span>
+              <span>ΔZ: {formatMeasurement(measureResult.dz)}</span>
+              <span className="text-[#64748B]">Click again to start a new measurement.</span>
+            </>
+          )}
+        </div>
+      )}
 
       {/* Unified Interactive 3D Simulation & Playback Toolbar */}
       <div className="px-3 py-2.5 bg-[#162236] border-t border-[#1E2D45] space-y-2 text-[10px] font-mono text-[#CBD5E1]">

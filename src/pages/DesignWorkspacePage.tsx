@@ -43,6 +43,7 @@ import {
   downloadCadModelStlApi,
   type CadModelDTO,
 } from '../services/cadModelsApi';
+import { authorizedFetch, API_BASE_URL } from '../services/authApi';
 import { EngineeringDrawingWorkspace } from '../components/drawing/EngineeringDrawingWorkspace';
 import { ManufacturingInfoPanel } from '../components/drawing/ManufacturingInfoPanel';
 import { DesignVerificationPanel } from '../components/drawing/DesignVerificationPanel';
@@ -149,7 +150,62 @@ export default function DesignWorkspacePage() {
   const [isGeneratingCad, setIsGeneratingCad] = useState(false);
   const [isExportingStep, setIsExportingStep] = useState(false);
   const [isExportingStl, setIsExportingStl] = useState(false);
+  const [isExportingDxf, setIsExportingDxf] = useState(false);
   const [cadError, setCadError] = useState<string | null>(null);
+
+  // ─── Parametric shaft sections for CAD generation ──────────────────────
+  const [cadSections, setCadSections] = useState<Array<{ diameterMm: number; lengthMm: number }>>([
+    { diameterMm: Number(designParams.diameter) || 0, lengthMm: Number(designParams.length) || 0 },
+  ]);
+  const cadSectionsTouchedRef = React.useRef(false);
+
+  // Follow analysis dimensions until the user edits sections manually
+  useEffect(() => {
+    if (cadSectionsTouchedRef.current) return;
+    setCadSections([
+      { diameterMm: Number(designParams.diameter) || 0, lengthMm: Number(designParams.length) || 0 },
+    ]);
+  }, [designParams.diameter, designParams.length]);
+
+  const cadSectionsValid =
+    cadSections.length > 0 &&
+    cadSections.every(
+      (s) =>
+        Number.isFinite(s.diameterMm) && s.diameterMm > 0 && Number.isFinite(s.lengthMm) && s.lengthMm > 0
+    );
+  const cadSectionsTotalLength = cadSections.reduce(
+    (sum, s) => sum + (Number.isFinite(s.lengthMm) ? s.lengthMm : 0),
+    0
+  );
+  const cadSectionsMaxDiameter = cadSections.reduce(
+    (max, s) => Math.max(max, Number.isFinite(s.diameterMm) ? s.diameterMm : 0),
+    0
+  );
+
+  const updateCadSection = (index: number, field: 'diameterMm' | 'lengthMm', value: number) => {
+    cadSectionsTouchedRef.current = true;
+    setCadSections((prev) => prev.map((s, i) => (i === index ? { ...s, [field]: value } : s)));
+  };
+
+  const addCadSection = () => {
+    cadSectionsTouchedRef.current = true;
+    setCadSections((prev) => [
+      ...prev,
+      { diameterMm: prev[prev.length - 1]?.diameterMm || 0, lengthMm: 0 },
+    ]);
+  };
+
+  const removeCadSection = (index: number) => {
+    cadSectionsTouchedRef.current = true;
+    setCadSections((prev) => (prev.length <= 1 ? prev : prev.filter((_, i) => i !== index)));
+  };
+
+  const resetCadSections = () => {
+    cadSectionsTouchedRef.current = false;
+    setCadSections([
+      { diameterMm: Number(designParams.diameter) || 0, lengthMm: Number(designParams.length) || 0 },
+    ]);
+  };
   const [selectedFeatureId, setSelectedFeatureId] = useState<string | null>(null);
 
   const activeProjectIdRef = React.useRef<string | undefined>(activeProject?.id);
@@ -197,8 +253,8 @@ export default function DesignWorkspacePage() {
       setCadError('Run and persist a passing/warning engineering analysis first.');
       return;
     }
-    if (!Number.isFinite(designParams.diameter) || designParams.diameter <= 0 || !Number.isFinite(designParams.length) || designParams.length <= 0) {
-      setCadError('Confirmed positive nominal diameter (mm) and length (mm) are required.');
+    if (!cadSectionsValid) {
+      setCadError('Every shaft section needs a positive diameter (mm) and length (mm) before CAD generation.');
       return;
     }
     setCadError(null);
@@ -210,13 +266,11 @@ export default function DesignWorkspacePage() {
         geometrySpec: {
           geometryType: 'solid_shaft',
           unit: 'mm',
-          sections: [
-            {
-              diameterMm: Number(designParams.diameter),
-              lengthMm: Number(designParams.length),
-              provenance: 'USER_PROVIDED',
-            },
-          ],
+          sections: cadSections.map((s) => ({
+            diameterMm: Number(s.diameterMm),
+            lengthMm: Number(s.lengthMm),
+            provenance: 'USER_PROVIDED',
+          })),
           sourceAnalysisRunId: latestValidAnalysis.id,
         },
       });
@@ -227,7 +281,7 @@ export default function DesignWorkspacePage() {
     } finally {
       setIsGeneratingCad(false);
     }
-  }, [activeProject?.id, latestValidAnalysis, activeProjectComponent?.id, designParams.diameter, designParams.length]);
+  }, [activeProject?.id, latestValidAnalysis, activeProjectComponent?.id, cadSections, cadSectionsValid]);
 
   const handleExportStep = useCallback(async () => {
     if (!activeProject?.id || !activeCadModel) return;
@@ -266,6 +320,34 @@ export default function DesignWorkspacePage() {
       setIsExportingStl(false);
     }
   }, [activeProject?.id, activeCadModel]);
+
+  const handleExportDxf = useCallback(async () => {
+    if (!activeProject?.id) return;
+    setIsExportingDxf(true);
+    setCadError(null);
+    try {
+      const res = await authorizedFetch(
+        `${API_BASE_URL}/api/projects/${encodeURIComponent(activeProject.id)}/drawing/export?format=dxf`
+      );
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || `DXF export failed (HTTP ${res.status})`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `shaft-drawing-${activeProject.id}.dxf`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch (err: any) {
+      setCadError(err?.message || 'DXF export failed.');
+    } finally {
+      setIsExportingDxf(false);
+    }
+  }, [activeProject?.id]);
 
   // ─── Deterministic Engineering Physics Calculations ──────────────────────
   const safeDiameter = Math.max(designParams.diameter || 0.1, 0.1);
@@ -588,6 +670,17 @@ export default function DesignWorkspacePage() {
                     >
                       {isExportingStl ? <Loader2 size={11} className="animate-spin" /> : <Download size={11} />}
                       <span>Export STL</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="export-dxf"
+                      onClick={handleExportDxf}
+                      disabled={isExportingDxf}
+                      title="Download the 2D shaft drawing as DXF (mm)"
+                      className="px-2.5 py-1 rounded-[5px] bg-white hover:bg-[#F1F5F9] dark:bg-[#101A2B] dark:hover:bg-[#1E293B] text-[#0F172A] dark:text-[#F0F4FA] border border-[#CBD5E1] dark:border-[#334155] font-semibold flex items-center gap-1 shrink-0 disabled:opacity-50"
+                    >
+                      {isExportingDxf ? <Loader2 size={11} className="animate-spin" /> : <Download size={11} />}
+                      <span>Export DXF</span>
                     </button>
                   </div>
                 )}
@@ -1033,10 +1126,86 @@ export default function DesignWorkspacePage() {
             )}
           </button>
 
+          <div
+            data-testid="cad-sections-editor"
+            className="rounded-[6px] border border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#101A2B] p-2.5 space-y-2"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-[#0F172A] dark:text-[#F0F4FA]">
+                Shaft Sections (CAD)
+              </span>
+              <button
+                type="button"
+                onClick={resetCadSections}
+                className="px-2 py-0.5 rounded border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#0D1526] text-[10px] font-semibold text-[#334155] dark:text-[#CBD5E1] hover:bg-[#EFF6FF] hover:text-[#2563EB]"
+              >
+                Reset to analysis dimensions
+              </button>
+            </div>
+
+            <div className="grid grid-cols-[1fr_1fr_auto] gap-1.5 text-[9px] font-semibold uppercase tracking-wide text-[#64748B]">
+              <span>Diameter (mm)</span>
+              <span>Length (mm)</span>
+              <span />
+            </div>
+
+            {cadSections.map((section, index) => (
+              <div key={index} className="grid grid-cols-[1fr_1fr_auto] gap-1.5 items-center">
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  aria-label={`Section ${index + 1} diameter in mm`}
+                  value={Number.isFinite(section.diameterMm) ? section.diameterMm : ''}
+                  onChange={(e) => updateCadSection(index, 'diameterMm', Number(e.target.value))}
+                  className="w-full px-2 py-1 rounded border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#0D1526] text-[11px] font-mono text-[#0F172A] dark:text-[#F0F4FA]"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  aria-label={`Section ${index + 1} length in mm`}
+                  value={Number.isFinite(section.lengthMm) ? section.lengthMm : ''}
+                  onChange={(e) => updateCadSection(index, 'lengthMm', Number(e.target.value))}
+                  className="w-full px-2 py-1 rounded border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#0D1526] text-[11px] font-mono text-[#0F172A] dark:text-[#F0F4FA]"
+                />
+                <button
+                  type="button"
+                  onClick={() => removeCadSection(index)}
+                  disabled={cadSections.length <= 1}
+                  title="Remove this section"
+                  className="px-2 py-1 rounded border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#0D1526] text-[10px] font-semibold text-[#B91C1C] disabled:opacity-40"
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
+
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={addCadSection}
+                className="px-2 py-1 rounded bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[10px] font-semibold"
+              >
+                Add section
+              </button>
+              <span className="text-[10px] font-mono text-[#475569] dark:text-[#94A3B8]">
+                {cadSections.length} section{cadSections.length === 1 ? '' : 's'} · Total length{' '}
+                {cadSectionsTotalLength.toFixed(1)} mm · Max Ø {cadSectionsMaxDiameter.toFixed(1)} mm
+              </span>
+            </div>
+
+            {!cadSectionsValid && (
+              <div className="text-[10px] text-[#B91C1C] dark:text-[#FCA5A5]">
+                Every section needs a diameter and length greater than 0 mm.
+              </div>
+            )}
+          </div>
+
           <button
             type="button"
             onClick={handleGenerateCadModel}
-            disabled={isGeneratingCad || !activeProject || !latestValidAnalysis}
+            disabled={isGeneratingCad || !activeProject || !latestValidAnalysis || !cadSectionsValid}
             className="w-full py-1.5 px-3 rounded-[6px] bg-[#0F766E] hover:bg-[#0D9488] text-white font-semibold text-[11px] flex items-center justify-center gap-1.5 shadow-xs transition-colors disabled:opacity-50"
             title={
               !latestValidAnalysis

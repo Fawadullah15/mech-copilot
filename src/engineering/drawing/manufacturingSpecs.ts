@@ -1,6 +1,26 @@
 import type { DesignParameters, Material } from '../../types';
 import type { ManufacturingSpec } from './types';
 import { computeShaftGeometryModel } from './drawingGeometry';
+import { calculateShaftLimits } from '../tolerances/iso286Engine';
+import type { ToleranceLimit } from '../tolerances/types';
+
+/**
+ * Resolves ISO 286 shaft limit deviations from the verified lookup engine.
+ * Returns null outside the verified range — deviations are then reported as
+ * unavailable (NaN) rather than substituted with constants.
+ */
+function shaftLimitsOrNull(nominalMm: number, shaftClass: string): ToleranceLimit | null {
+  try {
+    return calculateShaftLimits(nominalMm, shaftClass);
+  } catch {
+    return null;
+  }
+}
+
+function formatSignedMm(deviationMm: number): string {
+  const sign = deviationMm < 0 ? '-' : '+';
+  return `${sign}${Math.abs(deviationMm).toFixed(3)}`;
+}
 
 export function generateManufacturingSpec(
   params: DesignParameters,
@@ -8,6 +28,13 @@ export function generateManufacturingSpec(
 ): ManufacturingSpec {
   const geom = computeShaftGeometryModel(params);
   const densityKgM3 = material.density || 7850;
+
+  // ISO 286 fit deviations from the verified lookup engine (never constants)
+  const journalK5 = shaftLimitsOrNull(geom.journalDia, 'k5');
+  const gearSeatM5 = shaftLimitsOrNull(geom.mainDia, 'm5');
+  const journalK5Text = journalK5
+    ? `k5 (${formatSignedMm(journalK5.upperDeviationMm)}/${formatSignedMm(journalK5.lowerDeviationMm)} mm)`
+    : 'k5 (deviations per ISO 286 lookup unavailable for this size)';
 
   // Mass calculations
   // Rough stock: Bar stock Ø(D + 6mm) x (L + 10mm)
@@ -62,8 +89,8 @@ export function generateManufacturingSpec(
         journal: 'Left (Locating Support)',
         nominalDiaMm: geom.journalDia,
         fitClass: 'ISO k5',
-        upperDevUm: 11,
-        lowerDevUm: 2,
+        upperDevUm: journalK5 ? journalK5.upperDeviationUm : Number.NaN,
+        lowerDevUm: journalK5 ? journalK5.lowerDeviationUm : Number.NaN,
         surfaceFinishRa: 0.8,
         widthMm: geom.journalLength,
       },
@@ -71,8 +98,8 @@ export function generateManufacturingSpec(
         journal: 'Right (Floating Support)',
         nominalDiaMm: geom.journalDia,
         fitClass: 'ISO k5',
-        upperDevUm: 11,
-        lowerDevUm: 2,
+        upperDevUm: journalK5 ? journalK5.upperDeviationUm : Number.NaN,
+        lowerDevUm: journalK5 ? journalK5.lowerDeviationUm : Number.NaN,
         surfaceFinishRa: 0.8,
         widthMm: geom.journalLength,
       },
@@ -80,8 +107,8 @@ export function generateManufacturingSpec(
     gearSeat: {
       nominalDiaMm: geom.mainDia,
       fitClass: 'ISO m5 (Light Press Fit)',
-      upperDevUm: 15,
-      lowerDevUm: 4,
+      upperDevUm: gearSeatM5 ? gearSeatM5.upperDeviationUm : Number.NaN,
+      lowerDevUm: gearSeatM5 ? gearSeatM5.lowerDeviationUm : Number.NaN,
       surfaceFinishRa: 1.6,
       widthMm: geom.gearWidth,
     },
@@ -155,7 +182,7 @@ export function generateManufacturingSpec(
         step: 60,
         operation: 'Precision Cylindrical Grinding',
         machine: 'CNC Cylindrical Grinder',
-        description: `Grind left and right bearing journals to Ø${geom.journalDia.toFixed(2)} k5 (+0.011/+0.002 mm), achieving mirror finish Ra 0.8 µm.`,
+        description: `Grind left and right bearing journals to Ø${geom.journalDia.toFixed(2)} ${journalK5Text}, achieving mirror finish Ra 0.8 µm.`,
       },
     ],
     generalNotes: [
