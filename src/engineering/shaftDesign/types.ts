@@ -66,16 +66,56 @@ export interface ShaftDesignInput {
   };
 }
 
+export interface ShaftMaterialYieldOption {
+  /** Design value used for sizing/verification (range minimum for ranges). */
+  yieldStrengthMPa: number;
+  basis: 'minimum_specified' | 'typical' | 'range' | 'maximum_specified' | 'user_provided' | 'estimated';
+  provenanceTier: 'verified' | 'manufacturer' | 'user' | 'estimated';
+  /** True only for a sourced specified minimum (PASS-eligible). */
+  passEligible: boolean;
+  conditionLabel: string | null;
+  sizeRange: string | null;
+  /** Parsed applicability window in mm; null bound = open. */
+  sizeRangeMm: { minMm: number | null; maxMm: number | null } | null;
+  sourceName: string | null;
+  sourceRef: string | null;
+  revision: number | null;
+  isDesignBasis: boolean;
+}
+
+export interface ShaftMaterialPropertyRecord {
+  propertyKey: string;
+  designValue: number | null;
+  valueMin: number | null;
+  valueMax: number | null;
+  unit: string;
+  basis: string;
+  provenanceTier: string;
+  sourceName: string | null;
+  sourceRef: string | null;
+  conditionLabel: string | null;
+  sizeRange: string | null;
+  revision: number | null;
+}
+
 export interface ShaftDesignMaterialSnapshot {
   materialId: string | null;
   name: string;
   grade: string | null;
-  yieldStrengthMPa: number;
+  /** Null when no yield strength is on record (missing or not applicable). */
+  yieldStrengthMPa: number | null;
   ultimateTensileStrengthMPa: number | null;
   elasticModulusMPa: number | null;
   provenance: 'DATABASE_VERIFIED' | 'DATABASE_UNVERIFIED' | 'USER_SUPPLIED';
   source: string | null;
-  propertyBasis: 'minimum_specified' | 'typical' | 'user_supplied';
+  propertyBasis: 'minimum_specified' | 'typical' | 'range_reference' | 'user_supplied';
+  // Phase 6 property-level provenance (optional for legacy lookups).
+  condition?: string | null;
+  productForm?: string | null;
+  propertyVersion?: number | null;
+  yieldOptions?: ShaftMaterialYieldOption[];
+  yieldMissingReason?: string | null;
+  properties?: ShaftMaterialPropertyRecord[];
 }
 
 export type ShaftDesignMaterialLookup = (materialId: string) => ShaftDesignMaterialSnapshot | null;

@@ -645,6 +645,13 @@ export class AgentOrchestrator {
     const userConfirmedCadRequest =
       /\b(cad|3d|step|model|geometry)\b/i.test(messageText) &&
       /\b(generate|create|build|make|confirm|yes|proceed|export|render)\b/i.test(messageText);
+    // Phase 6: material assignment requires the user's own clear choice
+    // (an assign/select/use verb with a material reference), mirroring the
+    // CAD confirmation gate.
+    const userConfirmedMaterialAssignment =
+      /\b(assign|select|use|apply|choose|set)\b/i.test(messageText) &&
+      /(material|steel|alloy|stainless|aluminum|aluminium|cast iron|4140|1045|1020|4340|304|316|6061|7075|titanium|inconel|bronze)/i.test(messageText);
+
 
     // Deterministic requirements collection (Phase 5): extraction,
     // corrections, project merge and stale-result invalidation happen in
@@ -814,6 +821,7 @@ export class AgentOrchestrator {
             workspaceIds: authUser.workspaceIds,
             userConfirmedReportRequest,
             userConfirmedCadRequest,
+            userConfirmedMaterialAssignment,
             turnIdempotencyKey: idempKey || convId || undefined,
             requirementsState: requirementsOutcome.requirements,
           });
@@ -1333,6 +1341,13 @@ export class AgentOrchestrator {
     const userConfirmedCadRequest =
       /\b(cad|3d|step|model|geometry)\b/i.test(messageText) &&
       /\b(generate|create|build|make|confirm|yes|proceed|export|render)\b/i.test(messageText);
+    // Phase 6: material assignment requires the user's own clear choice
+    // (an assign/select/use verb with a material reference), mirroring the
+    // CAD confirmation gate.
+    const userConfirmedMaterialAssignment =
+      /\b(assign|select|use|apply|choose|set)\b/i.test(messageText) &&
+      /(material|steel|alloy|stainless|aluminum|aluminium|cast iron|4140|1045|1020|4340|304|316|6061|7075|titanium|inconel|bronze)/i.test(messageText);
+
 
     const projectParameters = projectId
       ? ((await getProjectByIdPg(projectId))?.parameters as Record<string, any>) || null
@@ -1497,6 +1512,7 @@ export class AgentOrchestrator {
             workspaceIds: authUser.workspaceIds,
             userConfirmedReportRequest,
             userConfirmedCadRequest,
+            userConfirmedMaterialAssignment,
             turnIdempotencyKey: idempKey || convId || undefined,
             requirementsState: requirementsOutcome.requirements,
           });

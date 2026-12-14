@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { pgExecute, pgQuery, pgQueryOne, pgWithTransaction } from '../db/pgClient.js';
-import { getProjectAnalysesPg, getProjectByIdPg, getProjectVersionsPg } from './projectPgService.js';
+import { getMaterialPg, getProjectAnalysesPg, getProjectByIdPg, getProjectMaterialSelectionPg, getProjectVersionsPg } from './projectPgService.js';
 import {
   analysisService,
   type AnalysisExecutionInput,
@@ -8,6 +8,7 @@ import {
 } from './analysisService.js';
 import { SHAFT_STATIC_SOLVER_VERSION } from '../../src/engineering/shaftStatic/index.ts';
 import { materials as systemMaterials } from '../../src/data/materials.ts';
+import { buildMaterialSnapshot, getMaterialPropertiesPg } from './materialIntelligence.js';
 import {
   cadGenerationService,
   CadGenerationError,
@@ -102,6 +103,7 @@ async function pgMaterialById(id: string): Promise<any | null> {
     sourceCitation: props.sourceCitation || row.specification || null,
     sourceOrganization: props.sourceOrganization || null,
     sourceId: row.source_id || null,
+    properties: await getMaterialPropertiesPg(row.id).catch(() => []),
   };
 }
 
@@ -117,7 +119,9 @@ async function buildPgMaterialResolver(input: AnalysisExecutionInput, baseParams
 
   const resolved = new Map<string, any>();
   for (const id of candidateIds) {
-    const mat = staticMaterialById(id) || (await pgMaterialById(id));
+    // Phase 6: the database record (with property-level provenance) wins
+    // over the bundled static catalog.
+    const mat = (await pgMaterialById(id)) || staticMaterialById(id);
     if (mat) resolved.set(id, mat);
   }
   return (materialId: string) => resolved.get(materialId) || staticMaterialById(materialId);
@@ -344,7 +348,46 @@ function mapPgCadRow(row: any): CadModelRecord {
     changedParameters: parseJsonSafe(row.changed_parameters, null),
     sourceCalculationVersion: row.source_calculation_version || null,
     archivedAt: row.archived_at || null,
+    materialId: row.material_id || null,
+    materialSnapshot: parseJsonSafe(row.material_snapshot_json, null),
   };
+}
+
+export async function assignCadMaterialPg(
+  projectId: string,
+  modelId: string,
+  materialId: string,
+  actorUserId: string
+): Promise<{ model: CadModelRecord; warnings: string[] }> {
+  const existing = await getCadModelPg(projectId, modelId, false);
+  if (!existing) {
+    throw new CadGenerationError('CAD_MODEL_NOT_FOUND', 404, `CAD model '${modelId}' was not found for project '${projectId}'.`);
+  }
+  const material = await getMaterialPg(materialId);
+  if (!material) {
+    throw new CadGenerationError('MATERIAL_NOT_FOUND', 404, `Material '${materialId}' was not found in the materials catalog.`);
+  }
+  const snapshot = buildMaterialSnapshot(material, material.properties || []);
+  const now = new Date().toISOString();
+  await pgExecute(
+    'UPDATE cad_models SET material_id = $1, material_snapshot_json = $2, updated_at = $3 WHERE id = $4 AND project_id = $5;',
+    [materialId, JSON.stringify(snapshot), now, modelId, projectId]
+  );
+  const warnings: string[] = [];
+  let sourceMaterialId: string | null = null;
+  if (existing.analysisRunId) {
+    const runRow = await pgQueryOne('SELECT material_snapshot FROM analysis_runs WHERE id = $1 LIMIT 1;', [existing.analysisRunId]);
+    const snap = parseJsonSafe<any>(runRow?.material_snapshot, null);
+    sourceMaterialId = snap?.id || snap?.materialId || null;
+  }
+  if (sourceMaterialId && sourceMaterialId !== materialId) {
+    warnings.push(
+      `Assigned material differs from the source analysis material (${sourceMaterialId}). The source analysis results do not cover ${material.name}; re-run the shaft analysis with this material before relying on its factor of safety. Geometry was not changed.`
+    );
+  }
+  warnings.push('Material assignment records engineering properties for reporting; it does not perform finite-element or stress simulation.');
+  const model = await getCadModelPg(projectId, modelId, false);
+  return { model: model!, warnings };
 }
 
 export async function listCadModelsPg(projectId: string, includeArchived = false): Promise<CadModelRecord[]> {
@@ -505,6 +548,17 @@ async function createQueuedCadJobPg(
   const previous = prevRow ? mapPgCadRow(prevRow) : null;
   const changedParameters = computeChangedParameters(previous, prepared.normalizedSpec, prepared.analysisRunId);
 
+  // Phase 6: preserve the engineering material association (source
+  // analysis snapshot wins; otherwise the project material selection).
+  const runMaterialId = (run as any)?.materialSnapshot?.id || (run as any)?.materialSnapshot?.materialId || null;
+  const selection = runMaterialId ? null : await getProjectMaterialSelectionPg(input.projectId);
+  const cadMaterialId = runMaterialId || selection?.material_id || null;
+  const cadMaterialSnapshot = runMaterialId
+    ? (run as any).materialSnapshot
+    : selection
+      ? parseJsonSafe(selection.material_snapshot_json, null)
+      : null;
+
   await pgExecute(
     `INSERT INTO cad_models (
        id, project_id, project_version_id, component_id, analysis_run_id,
@@ -512,8 +566,9 @@ async function createQueuedCadJobPg(
        file_id, tessellation_file_id, checksum, stl_file_id, stl_checksum,
        validation_status, validation_report, kernel_version,
        volume_mm3, bounding_box, status, created_by, created_at, updated_at,
-       job_status, job_error, job_sequence, changed_parameters, source_calculation_version, archived_at
-     ) VALUES ($1, $2, $3, $4, $5, $6, 'STEP', 'solid_shaft', $7, '', '', '', NULL, NULL, 'PENDING', '{}', 'OCP', NULL, '{}', 'GENERATING', $8, $9, $9, 'QUEUED', NULL, $10, $11, $12, NULL);`,
+       job_status, job_error, job_sequence, changed_parameters, source_calculation_version, archived_at,
+       material_id, material_snapshot_json
+     ) VALUES ($1, $2, $3, $4, $5, $6, 'STEP', 'solid_shaft', $7, '', '', '', NULL, NULL, 'PENDING', '{}', 'OCP', NULL, '{}', 'GENERATING', $8, $9, $9, 'QUEUED', NULL, $10, $11, $12, NULL, $13, $14);`,
     [
       modelId,
       input.projectId,
@@ -527,6 +582,8 @@ async function createQueuedCadJobPg(
       jobSequence,
       JSON.stringify(changedParameters),
       prepared.sourceCalculationVersion,
+      cadMaterialId,
+      cadMaterialSnapshot ? JSON.stringify(cadMaterialSnapshot) : null,
     ]
   );
   const created = await getCadModelPg(input.projectId, modelId, false);

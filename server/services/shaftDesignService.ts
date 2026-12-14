@@ -7,29 +7,15 @@ import {
 import { analysisService, type AnalysisRunRecord } from './analysisService.js';
 import { executeAndSaveAnalysisPg, getAnalysisRunByIdPg } from './pgCoreService.js';
 import { resourceService } from './resourceService.js';
+import { buildShaftMaterialSnapshot } from '../../src/engineering/materials/materialSnapshot.ts';
 import { isPostgresEnabled } from '../db/pgClient.js';
 
 export function catalogMaterialSnapshot(matId: string): ShaftDesignMaterialSnapshot | null {
   const dbMat = resourceService.getMaterialById(matId);
   if (!dbMat) return null;
-  const hasSource = Boolean(dbMat.sourceCitation || dbMat.specification || dbMat.sourceId);
-  const verified =
-    dbMat.verificationStatus === 'verified' &&
-    hasSource &&
-    Boolean(dbMat.designation) &&
-    Boolean(dbMat.condition);
-  const eRaw = Number(dbMat.elasticModulus);
-  return {
-    materialId: dbMat.id,
-    name: dbMat.name,
-    grade: dbMat.designation || dbMat.grade || null,
-    yieldStrengthMPa: Number(dbMat.yieldStrength),
-    ultimateTensileStrengthMPa: dbMat.tensileStrength != null ? Number(dbMat.tensileStrength) : null,
-    elasticModulusMPa: Number.isFinite(eRaw) && eRaw > 0 ? (eRaw < 1000 ? eRaw * 1000 : eRaw) : null,
-    provenance: verified ? 'DATABASE_VERIFIED' : 'DATABASE_UNVERIFIED',
-    source: dbMat.sourceCitation || dbMat.specification || null,
-    propertyBasis: verified ? 'minimum_specified' : 'typical',
-  };
+  // Phase 6: PASS gating is property-level — DATABASE_VERIFIED only for a
+  // sourced specified-minimum yield (see buildShaftMaterialSnapshot).
+  return buildShaftMaterialSnapshot(dbMat, dbMat.properties);
 }
 
 export interface ShaftDesignToolArgs {

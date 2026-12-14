@@ -21,7 +21,9 @@ import {
   ProjectConflictError,
 } from '../services/projectService.js';
 import { createDesignVersion, getVersionsByProjectId } from '../services/versionService.js';
-import { resolveEngineeringMaterial } from '../services/resourceService.js';
+import { resourceService, resolveEngineeringMaterial } from '../services/resourceService.js';
+import { compareMaterials } from '../../src/engineering/materials/materialComparison.js';
+import { selectShaftMaterials } from '../../src/engineering/materials/materialSelection.js';
 import { componentService } from '../services/componentService.js';
 import { analysisService } from '../services/analysisService.js';
 import { runShaftDesignCalculation } from '../../src/engineering/index.ts';
@@ -1279,6 +1281,27 @@ export const toolMetadataRegistry: Record<string, ToolMetadata> = {
     description: 'Retrieves recent project activity (audit timeline) plus record counts for the active project.',
     permission: 'READ_ONLY',
     requiresApproval: false,
+  },
+  select_material_candidates: {
+    name: 'select_material_candidates',
+    category: 'Materials',
+    description: 'Deterministically evaluates shaft material candidates with the shaft-design engine: PASS gating by sourced yield basis and size range, mass estimation, eligible candidates ordered by mass. Candidates are not a confirmed selection.',
+    permission: 'READ_ONLY',
+    requiresApproval: false,
+  },
+  get_project_material: {
+    name: 'get_project_material',
+    category: 'Materials',
+    description: 'Retrieves the material assigned to the active project with its preserved property snapshot.',
+    permission: 'READ_ONLY',
+    requiresApproval: false,
+  },
+  assign_material_to_project: {
+    name: 'assign_material_to_project',
+    category: 'Materials',
+    description: 'Assigns a catalog material to the active project after user confirmation, storing the sourced property snapshot and marking dependent analyses outdated.',
+    permission: 'REVERSIBLE',
+    requiresApproval: true,
   },
   validate_design_results: {
     name: 'validate_design_results',
@@ -3537,32 +3560,30 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'search_materials') {
       const parsed = searchMaterialsSchema.parse(args);
-      let matches = materials;
-
-      if (parsed.query) {
-        const q = parsed.query.toLowerCase();
-        matches = matches.filter((m) => m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q) || m.category.toLowerCase().includes(q));
+      if (isPostgresEnabled()) {
+        return JSON.stringify({ success: false, code: 'NOT_AVAILABLE_IN_PG_MODE', tool: name, message: 'search_materials runs through the copilot tool executor or GET /api/materials in Postgres mode.' }, null, 2);
       }
-      if (parsed.category) {
-        matches = matches.filter((m) => m.category.toLowerCase() === parsed.category!.toLowerCase());
-      }
+      let matches = resourceService.getAllMaterials({ search: parsed.query, category: parsed.category });
       if (parsed.minYieldStrengthMPa) {
-        matches = matches.filter((m) => m.yieldStrength !== null && m.yieldStrength !== undefined && m.yieldStrength >= parsed.minYieldStrengthMPa!);
+        matches = matches.filter((m: any) => m.yieldStrength !== null && m.yieldStrength !== undefined && m.yieldStrength >= parsed.minYieldStrengthMPa!);
       }
-
       return JSON.stringify({
         success: true,
         tool: name,
         permission: meta.permission,
         matchCount: matches.length,
-        materials: matches.map((m) => ({
+        materials: matches.map((m: any) => ({
           id: m.id,
           name: m.name,
           category: m.category,
+          family: m.family ?? null,
+          condition: m.condition ?? null,
           yieldStrengthMPa: m.yieldStrength,
           tensileStrengthMPa: m.tensileStrength,
           elasticModulusGPa: m.elasticModulus,
           densityKgM3: m.density,
+          verificationStatus: m.verificationStatus,
+          note: 'Yield basis and PASS eligibility are available from get_material_details; unverified values must not be presented as verified.',
         })),
       }, null, 2);
     }
@@ -5150,8 +5171,10 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'get_material_details') {
       const parsed = getMaterialDetailsSchema.parse(args);
-      const q = parsed.materialId.toLowerCase().trim();
-      const mat = materials.find((m) => m.id.toLowerCase() === q || m.name.toLowerCase().includes(q) || (m.designation && m.designation.toLowerCase().includes(q)));
+      if (isPostgresEnabled()) {
+        return JSON.stringify({ success: false, code: 'NOT_AVAILABLE_IN_PG_MODE', tool: name, message: 'get_material_details runs through the copilot tool executor or GET /api/materials/:id in Postgres mode.' }, null, 2);
+      }
+      const mat = resourceService.getMaterialById(parsed.materialId, { includeArchived: true });
       if (!mat) {
         return JSON.stringify({ error: `Material '${parsed.materialId}' not found.` });
       }
@@ -5163,8 +5186,10 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           id: mat.id,
           name: mat.name,
           category: mat.category,
+          family: mat.family ?? null,
           designation: mat.designation,
           condition: mat.condition,
+          productForm: mat.productForm ?? null,
           specification: mat.specification,
           yieldStrengthMPa: mat.yieldStrength,
           tensileStrengthMPa: mat.tensileStrength,
@@ -5174,47 +5199,104 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           poissonsRatio: mat.poissonsRatio,
           hardnessHB: mat.hardnessHB,
           maxOperatingTempC: mat.maxOperatingTempC,
-          machinabilityPercent: mat.machinabilityPercent,
+          verificationStatus: mat.verificationStatus,
+          propertyVersion: mat.propertyVersion ?? null,
+          properties: mat.properties ?? [],
+          completeness: mat.completeness ?? null,
+          prices: mat.prices ?? [],
           description: mat.description,
+          note: 'Properties carry basis and provenance; missing values are unavailable, never estimated silently. Pricing is unavailable unless dated supplier quotations are listed.',
         },
       }, null, 2);
     }
 
     if (name === 'compare_materials') {
       const parsed = compareMaterialsSchema.parse(args);
-      const found = parsed.materialIds.map((id) => {
-        const q = id.toLowerCase().trim();
-        return materials.find((m) => m.id.toLowerCase() === q || m.name.toLowerCase().includes(q));
-      }).filter(Boolean) as typeof materials;
+      if (isPostgresEnabled()) {
+        return JSON.stringify({ success: false, code: 'NOT_AVAILABLE_IN_PG_MODE', tool: name, message: 'compare_materials runs through the copilot tool executor or POST /api/materials/compare in Postgres mode.' }, null, 2);
+      }
+      const candidates: any[] = [];
+      for (const id of parsed.materialIds) {
+        const mat = resourceService.getMaterialById(id, { includeArchived: true });
+        if (!mat) return JSON.stringify({ success: false, code: 'MATERIAL_NOT_FOUND', tool: name, message: `Material '${id}' not found.` }, null, 2);
+        candidates.push({ material: mat, properties: mat.properties || [] });
+      }
+      return JSON.stringify({ success: true, tool: name, permission: meta.permission, ...compareMaterials(candidates) }, null, 2);
+    }
 
-      const base = found[0];
-      const comparison = found.map((m) => ({
-        id: m.id,
-        name: m.name,
-        yieldStrengthMPa: m.yieldStrength,
-        deltaYieldStrengthMPa:
-          base && m.yieldStrength !== null && base.yieldStrength !== null ? m.yieldStrength - base.yieldStrength : null,
-        densityKgM3: m.density,
-        elasticModulusGPa: m.elasticModulus,
-        strengthToWeightRatio:
-          m.yieldStrength !== null && m.density !== null && m.density > 0
-            ? Math.round((m.yieldStrength / (m.density / 1000)) * 10) / 10
-            : null,
-        missingProperties: [
-          ...(m.yieldStrength === null ? ['yield_strength'] : []),
-          ...(m.tensileStrength === null ? ['tensile_strength'] : []),
-          ...(m.elasticModulus === null ? ['elastic_modulus'] : []),
-          ...(m.density === null ? ['density'] : []),
-        ],
-      }));
-
+    if (name === 'select_material_candidates') {
+      if (isPostgresEnabled()) {
+        return JSON.stringify({ success: false, code: 'NOT_AVAILABLE_IN_PG_MODE', tool: name, message: 'select_material_candidates runs through the copilot tool executor or POST /api/materials/select-for-shaft in Postgres mode.' }, null, 2);
+      }
+      const a: any = args || {};
+      if (a.powerKw === undefined && a.torqueNm === undefined) {
+        return JSON.stringify({ success: false, code: 'MISSING_INPUT', tool: name, message: 'Material selection needs powerKw+speedRpm or torqueNm. Ask the user for the operating load instead of assuming one.' }, null, 2);
+      }
+      const all = Array.isArray(a.candidateMaterialIds) && a.candidateMaterialIds.length > 0
+        ? a.candidateMaterialIds.map((id: string) => resourceService.getMaterialById(id, { includeArchived: true })).filter(Boolean)
+        : resourceService.getAllMaterials({});
+      const candidates = all.map((material: any) => ({ material, properties: material.properties || [] }));
+      const selection = selectShaftMaterials(candidates, {
+        powerKw: a.powerKw,
+        speedRpm: a.speedRpm,
+        torqueNm: a.torqueNm,
+        bendingMomentNm: a.bendingMomentNm,
+        transverseForceN: a.transverseForceN,
+        spanMm: a.spanMm,
+        axialForceN: a.axialForceN ?? a.axialLoadN,
+        diameterMm: a.diameterMm,
+        lengthMm: a.lengthMm ?? 320,
+        targetSafetyFactor: a.targetSafetyFactor ?? a.requiredSafetyFactor ?? 2,
+        criterion: a.criterion,
+        maxMassKg: a.maxMassKg,
+        userConfirmedYields: a.userConfirmedYields,
+      });
       return JSON.stringify({
         success: true,
         tool: name,
         permission: meta.permission,
-        count: found.length,
-        comparison,
+        orderingCriterion: selection.orderingCriterion,
+        scopeNote: selection.scopeNote,
+        eligible: selection.eligible.map((e: any) => ({ materialId: e.materialId, name: e.name, grade: e.grade, condition: e.condition, status: e.status, requiredDiameterMm: e.requiredDiameterMm, selectedDiameterMm: e.selectedDiameterMm, standardizedDiameterMm: e.standardizedDiameterMm, factorOfSafety: e.factorOfSafety, estimatedMassKg: e.estimatedMassKg, yieldUsedMPa: e.yieldUsedMPa, yieldBasis: e.yieldBasis, yieldSource: e.yieldSource, yieldSizeRange: e.yieldSizeRange, warnings: e.warnings })),
+        ineligible: selection.ineligible.map((e: any) => ({ materialId: e.materialId, name: e.name, grade: e.grade, condition: e.condition, status: e.status, reasons: e.reasons, yieldUsedMPa: e.yieldUsedMPa, yieldBasis: e.yieldBasis, yieldSource: e.yieldSource })),
+        note: 'Candidates are deterministic evaluations, not a confirmed selection. Assign a material only after the user chooses it.',
       }, null, 2);
+    }
+
+    if (name === 'get_project_material') {
+      if (isPostgresEnabled()) {
+        return JSON.stringify({ success: false, code: 'NOT_AVAILABLE_IN_PG_MODE', tool: name, message: 'get_project_material runs through the copilot tool executor in Postgres mode.' }, null, 2);
+      }
+      const p = resolveTargetProject((args as any)?.projectId);
+      if (!p) return JSON.stringify({ success: false, code: 'NO_ACTIVE_PROJECT', tool: name, message: 'No active project is bound to this execution context.' }, null, 2);
+      const selection = resourceService.getProjectMaterialSelection(p.id);
+      if (!selection) return JSON.stringify({ success: true, tool: name, assigned: false, note: 'No material is assigned to this project yet.' }, null, 2);
+      return JSON.stringify({ success: true, tool: name, assigned: true, ...selection }, null, 2);
+    }
+
+    if (name === 'assign_material_to_project') {
+      if (isPostgresEnabled()) {
+        return JSON.stringify({ success: false, code: 'NOT_AVAILABLE_IN_PG_MODE', tool: name, message: 'assign_material_to_project runs through the copilot tool executor in Postgres mode.' }, null, 2);
+      }
+      const a: any = args || {};
+      if (!a.materialId) return JSON.stringify({ success: false, code: 'INVALID_ARGUMENTS', tool: name, message: 'materialId is required.' }, null, 2);
+      const p = resolveTargetProject(a.projectId);
+      if (!p) return JSON.stringify({ success: false, code: 'NO_ACTIVE_PROJECT', tool: name, message: 'No active project is bound to this execution context.' }, null, 2);
+      try {
+        const result = resourceService.selectProjectMaterial(p.id, a.materialId, context?.userId || 'copilot-agent');
+        return JSON.stringify({
+          success: true,
+          tool: name,
+          assigned: true,
+          materialId: result.material.id,
+          materialName: result.material.name,
+          verificationStatus: result.material.verificationStatus,
+          snapshot: result.selection?.materialSnapshot ?? result.selection?.snapshot ?? null,
+          note: 'Material assigned with its sourced property snapshot. Dependent analyses were marked outdated where the material changed.',
+        }, null, 2);
+      } catch (err: any) {
+        return JSON.stringify({ success: false, code: 'MATERIAL_ASSIGNMENT_FAILED', tool: name, message: err?.message || 'Material assignment failed.' }, null, 2);
+      }
     }
 
     if (name === 'select_material') {

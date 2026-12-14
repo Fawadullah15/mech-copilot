@@ -73,12 +73,73 @@ preservation, pricing honesty, snapshot preservation, outdated marking,
 cast-iron rejection and incomplete-record review. The pg-core suite adds
 a Postgres materials test (v8 seed, properties API, snapshot, PKR price).
 
+## Slice F2 — comparison, selection, calculation & CAD integration, Copilot tools
+
+### Deterministic engines (`src/engineering/materials/`)
+
+- `materialSnapshot.ts` builds the shaft-engine material snapshot from
+  catalog records + property rows identically for SQLite, Postgres and
+  selection, so PASS gating cannot drift. Yield options carry basis,
+  provenance tier, size range (parsed to mm bounds), source and revision.
+  A yield supports PASS only as a sourced specified minimum
+  (`minimum_specified` + verified/manufacturer + source).
+- The shaft engine now gates on property-level data: missing or
+  not-applicable yield returns INCOMPLETE with the reason; a diameter
+  outside every sourced yield size range returns INCOMPLETE
+  (`MATERIAL_SIZE_RANGE`); typical/range/unverified yields stay
+  preliminary. The selected/standardized diameter is re-checked against
+  the verified yield's size range after sizing.
+- `materialComparison.ts` compares 2–6 materials over 18 properties:
+  display values carry basis, missing and not-applicable values are
+  explicit, incompatible conditions and typical-vs-minimum mixing are
+  flagged, and deterministic trade-offs (required diameter, deflection
+  ratio, mass at sized diameter) are explained. No arbitrary scores.
+- `materialSelection.ts` evaluates every candidate through the Phase 3
+  shaft engine: eligibility requires an engine PASS with no fail reasons
+  (mass-limit breaches and unverifiable mass fail explicitly);
+  user-confirmed yields are labelled user-provided. Eligible candidates
+  are ordered by estimated mass, then required diameter, then name —
+  the criterion is stated verbatim in the result. Static scope limits
+  (fatigue, stress concentrations, buckling, critical speed, toughness,
+  corrosion, wear, temperature, manufacturability) are named.
+
+### Integration
+
+- Saved shaft-design runs preserve the full material snapshot (yield
+  options, property records, condition, product form, property version);
+  later property corrections mark runs outdated
+  (`MATERIAL_PROPERTIES_CHANGED`) without altering the stored snapshot.
+- CAD models carry `materialId` + `materialSnapshot`: creation attaches
+  the source analysis material (or the project selection), and
+  `POST /projects/:id/cad-models/:modelId/material` reassigns with a
+  sourced snapshot, an audit event, and warnings when the material
+  differs from the source analysis. Assignment never changes geometry
+  and is never presented as FEA or stress simulation. The report summary
+  returns the stored snapshot.
+- APIs: `POST /resources/materials/compare` and
+  `POST /resources/materials/select-for-shaft` (SQLite + Postgres).
+- Copilot tools `search_materials`, `get_material_details`,
+  `compare_materials`, `select_material_candidates`,
+  `get_project_material`, `assign_material_to_project` run in both
+  executors, the tool registry and the legacy bridge. Assignment
+  requires the user's own clear material choice; candidates are never
+  presented as a confirmed selection. The system instruction now
+  carries explicit material-honesty rules (tool-sourced properties only,
+  no invented specifications or prices, PASS only from sourced minima
+  or user-confirmed yield).
+
+### Tests
+
+`materials_phase6.test.ts` (14 engineering tests) covers snapshot
+building, PASS gating, size-range INCOMPLETE, comparison honesty and
+selection ordering/eligibility. `materialsPhase6F2.test.ts` (5 server
+tests) covers the compare/select APIs, snapshot preservation with
+outdated marking, CAD assignment without geometry change, and Copilot
+tool gating. The pg-core suite adds Postgres compare/select, Copilot
+material tools and CAD assignment tests.
+
 ## Remaining slices
 
-- F2: deterministic comparison + shaft material-selection engines,
-  property-aware calculation snapshots (PASS gating by yield basis,
-  size-range applicability), CAD material assignment, Copilot material
-  tools.
 - F3: Materials Library UI completion (comparison, selection workflow,
   per-property sources, pricing, incomplete review), CAD/engineering
   integration, 15-step workflow verification.

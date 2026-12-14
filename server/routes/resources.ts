@@ -13,6 +13,8 @@ import { industrialOnboardingService } from '../services/industrialOnboardingSer
 import { requireRole } from '../middleware/auth.js';
 import { isPostgresEnabled } from '../db/pgClient.js';
 import { getMaterialPg, listMaterialsPg } from '../services/projectPgService.js';
+import { compareMaterials } from '../../src/engineering/materials/materialComparison.ts';
+import { selectShaftMaterials } from '../../src/engineering/materials/materialSelection.ts';
 import {
   addMaterialPricePg,
   addMaterialPropertyPg,
@@ -625,6 +627,101 @@ resourcesRouter.post('/materials/:id/prices', requireEngineerPlus, wrapAsync(asy
     ? await addMaterialPricePg(routeParam(req.params.id), data, getActor(req))
     : materialIntelligence.addPrice(routeParam(req.params.id), data, getActor(req));
   res.status(201).json(price);
+}));
+
+const materialCompareSchema = z.object({
+  materialIds: z.array(z.string().trim().min(1).max(120)).min(2).max(6),
+  propertyKeys: z.array(z.string().trim().min(1).max(60)).max(30).optional(),
+});
+
+resourcesRouter.post('/materials/compare', wrapAsync(async (req: Request, res: Response) => {
+  const data = validateBody(materialCompareSchema, req.body, res);
+  if (!data) return;
+  const actor = getActor(req);
+  const candidates: any[] = [];
+  for (const id of data.materialIds) {
+    if (isPostgresEnabled()) {
+      const material = await getMaterialPg(id);
+      if (!material) {
+        res.status(404).json({ error: `Material "${id}" not found` });
+        return;
+      }
+      candidates.push({ material, properties: material.properties || [] });
+    } else {
+      const material = resourceService.getMaterialById(id, { workspaceIds: actor.workspaceIds, includeArchived: true });
+      if (!material) {
+        res.status(404).json({ error: `Material "${id}" not found` });
+        return;
+      }
+      candidates.push({ material, properties: material.properties || [] });
+    }
+  }
+  res.json(compareMaterials(candidates, data.propertyKeys));
+}));
+
+const materialSelectSchema = z.object({
+  powerKw: z.number().positive().optional(),
+  speedRpm: z.number().positive().optional(),
+  torqueNm: z.number().nonnegative().optional(),
+  bendingMomentNm: z.number().nonnegative().optional(),
+  transverseForceN: z.number().nonnegative().optional(),
+  spanMm: z.number().positive().optional(),
+  axialForceN: z.number().optional(),
+  diameterMm: z.number().positive().optional(),
+  lengthMm: z.number().positive(),
+  targetSafetyFactor: z.number().positive(),
+  criterion: z.enum(['von_mises', 'tresca']).optional(),
+  maxMassKg: z.number().positive().optional(),
+  candidateMaterialIds: z.array(z.string().trim().min(1).max(120)).max(40).optional(),
+  userConfirmedYields: z.record(z.string(), z.number().positive()).optional(),
+});
+
+resourcesRouter.post('/materials/select-for-shaft', wrapAsync(async (req: Request, res: Response) => {
+  const data = validateBody(materialSelectSchema, req.body, res);
+  if (!data) return;
+  const actor = getActor(req);
+  let candidates: any[] = [];
+  if (isPostgresEnabled()) {
+    const all = data.candidateMaterialIds && data.candidateMaterialIds.length > 0
+      ? await Promise.all(data.candidateMaterialIds.map((id) => getMaterialPg(id)))
+      : await listMaterialsPg();
+    for (const material of all) {
+      if (!material) continue;
+      const properties = material.properties || (await getMaterialPropertiesPg(material.id));
+      candidates.push({ material, properties });
+    }
+  } else {
+    const all = data.candidateMaterialIds && data.candidateMaterialIds.length > 0
+      ? data.candidateMaterialIds.map((id) => resourceService.getMaterialById(id, { workspaceIds: actor.workspaceIds, includeArchived: true })).filter(Boolean)
+      : resourceService.getAllMaterials({ workspaceIds: actor.workspaceIds });
+    candidates = all.map((material: any) => ({
+      material,
+      properties: material.properties || materialIntelligence.getProperties(material.id),
+    }));
+  }
+  const selection = selectShaftMaterials(candidates, {
+    powerKw: data.powerKw,
+    speedRpm: data.speedRpm,
+    torqueNm: data.torqueNm,
+    bendingMomentNm: data.bendingMomentNm,
+    transverseForceN: data.transverseForceN,
+    spanMm: data.spanMm,
+    axialForceN: data.axialForceN,
+    diameterMm: data.diameterMm,
+    lengthMm: data.lengthMm,
+    targetSafetyFactor: data.targetSafetyFactor,
+    criterion: data.criterion,
+    maxMassKg: data.maxMassKg,
+    userConfirmedYields: data.userConfirmedYields,
+  });
+  // Strip full engine results from the list payload; keep the decision data.
+  const strip = (e: any) => ({ ...e, result: e.result ? { status: e.result.status, diameters: e.result.diameters, factorOfSafety: e.result.factorOfSafety, stresses: e.result.stresses, warnings: e.result.warnings, limitations: e.result.limitations } : null });
+  res.json({
+    orderingCriterion: selection.orderingCriterion,
+    eligible: selection.eligible.map(strip),
+    ineligible: selection.ineligible.map(strip),
+    scopeNote: selection.scopeNote,
+  });
 }));
 
 resourcesRouter.get('/materials/:id', wrapAsync(async (req: Request, res: Response) => {

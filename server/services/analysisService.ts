@@ -41,6 +41,7 @@ import {
   type GearRatingInput,
 } from '../../src/engineering/gears/index.ts';
 import { resourceService } from './resourceService.js';
+import { buildShaftMaterialSnapshot } from '../../src/engineering/materials/materialSnapshot.ts';
 import { fileStorageService } from './fileStorageService.js';
 import { recordAuditEvent } from './auditService.js';
 
@@ -314,25 +315,7 @@ export class AnalysisService {
         (matId: string): ShaftDesignMaterialSnapshot | null => {
           const dbMat = resolveMaterial(matId);
           if (!dbMat) return null;
-          const hasSource = Boolean(dbMat.sourceCitation || dbMat.specification || dbMat.sourceId);
-          const verified =
-            dbMat.verificationStatus === 'verified' &&
-            hasSource &&
-            Boolean(dbMat.designation) &&
-            Boolean(dbMat.condition);
-          const eRaw = Number(dbMat.elasticModulus);
-          return {
-            materialId: dbMat.id,
-            name: dbMat.name,
-            grade: dbMat.designation || dbMat.grade || null,
-            yieldStrengthMPa: Number(dbMat.yieldStrength),
-            ultimateTensileStrengthMPa: dbMat.tensileStrength != null ? Number(dbMat.tensileStrength) : null,
-            // Catalog sources store E in GPa (e.g. 205) or MPa (e.g. 205000); normalize to MPa.
-            elasticModulusMPa: Number.isFinite(eRaw) && eRaw > 0 ? (eRaw < 1000 ? eRaw * 1000 : eRaw) : null,
-            provenance: verified ? 'DATABASE_VERIFIED' : 'DATABASE_UNVERIFIED',
-            source: dbMat.sourceCitation || dbMat.specification || null,
-            propertyBasis: verified ? 'minimum_specified' : 'typical',
-          };
+          return buildShaftMaterialSnapshot(dbMat, dbMat.properties);
         }
       );
 
@@ -376,6 +359,11 @@ export class AnalysisService {
                 ? 'user_supplied'
                 : 'unverified',
             sourceDocument: designResult.material.source ?? undefined,
+            condition: designResult.material.condition ?? null,
+            productForm: designResult.material.productForm ?? null,
+            propertyVersion: designResult.material.propertyVersion ?? null,
+            yieldOptions: designResult.material.yieldOptions ?? [],
+            properties: designResult.material.properties ?? [],
           }
         : null;
       status = designResult.status === 'FAIL' ? 'fail' : 'pass';
@@ -556,6 +544,24 @@ export class AnalysisService {
               reason: `Material '${params.materialId}' must exist in the certified materials catalog.`,
             },
           ]
+        );
+      }
+
+      // Missing core properties (e.g. gray cast iron has no specified
+      // yield strength) block the analysis explicitly — never substitute.
+      const missingMatProps: string[] = [];
+      if (material.yieldStrength === null || material.yieldStrength === undefined || !(Number(material.yieldStrength) > 0)) missingMatProps.push('yieldStrength');
+      if (material.elasticModulus === null || material.elasticModulus === undefined || !(Number(material.elasticModulus) > 0)) missingMatProps.push('elasticModulus');
+      if (missingMatProps.length > 0) {
+        throw new EngineeringInputError(
+          `INPUT_INCOMPLETE: Material '${material.name}' is missing ${missingMatProps.join(', ')}; a yield-based shaft analysis cannot run on invented defaults.`,
+          missingMatProps.map((parameter) => ({
+            parameter,
+            expectedUnit: parameter === 'yieldStrength' ? 'MPa' : 'GPa',
+            requirement: 'mandatory',
+            reason: `Sourced ${parameter} is required for material '${material.id}'.`,
+          })),
+          []
         );
       }
 
@@ -965,19 +971,29 @@ export class AnalysisService {
     if (r.is_outdated === 1) {
       staleReasons.push('PROJECT_INPUTS_UPDATED');
     }
-    if (r.analysis_type === 'shaft_static_design') {
-      if (engineVer !== SHAFT_STATIC_SOLVER_VERSION) {
+    if (r.analysis_type === 'shaft_static_design' || r.analysis_type === 'shaft_design') {
+      if (r.analysis_type === 'shaft_static_design' && engineVer !== SHAFT_STATIC_SOLVER_VERSION) {
         staleReasons.push('SOLVER_VERSION_CHANGED');
       }
       const matId = materialSnapshot?.id || materialSnapshot?.materialId;
-      if (matId && typeof matId === 'string') {
+      // Catalog stale checks apply only to database-sourced snapshots;
+      // manual/user-supplied materials never go stale from catalog changes.
+      const catalogSourced =
+        materialSnapshot?.provenance === 'DATABASE_VERIFIED' ||
+        materialSnapshot?.provenance === 'DATABASE_UNVERIFIED' ||
+        materialSnapshot?.dataQualityStatus === 'verified' ||
+        materialSnapshot?.dataQualityStatus === 'unverified';
+      if (catalogSourced && matId && typeof matId === 'string') {
         try {
           const currentMat = resourceService.getMaterialById(matId);
           if (!currentMat) {
             staleReasons.push('MATERIAL_REMOVED_OR_ARCHIVED');
           } else if (
             Number(currentMat.yieldStrength) !== Number(materialSnapshot.yieldStrength ?? materialSnapshot.yieldStrengthMPa) ||
-            (materialSnapshot.dataQualityStatus === 'verified' && currentMat.verificationStatus !== 'verified')
+            (materialSnapshot.dataQualityStatus === 'verified' && currentMat.verificationStatus !== 'verified') ||
+            (materialSnapshot.propertyVersion != null &&
+              currentMat.propertyVersion != null &&
+              Number(currentMat.propertyVersion) !== Number(materialSnapshot.propertyVersion))
           ) {
             staleReasons.push('MATERIAL_PROPERTIES_CHANGED');
           }

@@ -5,6 +5,8 @@ import { getProjectById } from './projectService.js';
 import { analysisService } from './analysisService.js';
 import { fileStorageService } from './fileStorageService.js';
 import { recordAuditEvent } from './auditService.js';
+import { resourceService } from './resourceService.js';
+import { buildMaterialSnapshot, materialIntelligence } from './materialIntelligence.js';
 import {
   generateShaftViaOcpWorker,
   generateShaftViaOcpWorkerSync,
@@ -93,6 +95,10 @@ export interface CadModelRecord {
   changedParameters: CadChangedParameters | null;
   sourceCalculationVersion: string | null;
   archivedAt: string | null;
+  // Phase 6: assigned engineering material (geometry remains material-agnostic;
+  // assignment never implies FEA/stress simulation).
+  materialId: string | null;
+  materialSnapshot: Record<string, any> | null;
 }
 
 export class CadGenerationError extends Error {
@@ -428,6 +434,18 @@ export class CadGenerationService {
       })(),
       sourceCalculationVersion: row.source_calculation_version || null,
       archivedAt: row.archived_at || null,
+      materialId: row.material_id || null,
+      materialSnapshot: (() => {
+        try {
+          return row.material_snapshot_json
+            ? typeof row.material_snapshot_json === 'string'
+              ? JSON.parse(row.material_snapshot_json)
+              : row.material_snapshot_json
+            : null;
+        } catch {
+          return null;
+        }
+      })(),
     };
   }
 
@@ -767,6 +785,15 @@ export class CadGenerationService {
       const previous = this.previousSucceededRevision(input.projectId, componentId);
       const changedParameters = computeChangedParameters(previous, normalizedSpec, analysisRunId);
 
+      // Phase 6: preserve the engineering material association. The source
+      // analysis snapshot wins; otherwise the project's selected material.
+      const runMaterialId = (run as any)?.materialSnapshot?.id || (run as any)?.materialSnapshot?.materialId || null;
+      const selection = runMaterialId ? null : resourceService.getProjectMaterialSelection(input.projectId);
+      const cadMaterialId = runMaterialId || selection?.materialId || null;
+      const cadMaterialSnapshot = runMaterialId
+        ? (run as any).materialSnapshot
+        : selection?.materialSnapshot || null;
+
       this.db
         .prepare(
           `INSERT INTO cad_models (
@@ -775,8 +802,9 @@ export class CadGenerationService {
             file_id, tessellation_file_id, checksum, stl_file_id, stl_checksum,
             validation_status, validation_report, kernel_version,
             volume_mm3, bounding_box, status, created_by, created_at, updated_at,
-            job_status, job_error, job_sequence, changed_parameters, source_calculation_version, archived_at
-          ) VALUES (?, ?, ?, ?, ?, ?, 'STEP', 'solid_shaft', ?, '', '', '', NULL, NULL, 'PENDING', '{}', 'OCP', NULL, '{}', 'GENERATING', ?, ?, ?, 'QUEUED', NULL, ?, ?, ?, NULL);`
+            job_status, job_error, job_sequence, changed_parameters, source_calculation_version, archived_at,
+            material_id, material_snapshot_json
+          ) VALUES (?, ?, ?, ?, ?, ?, 'STEP', 'solid_shaft', ?, '', '', '', NULL, NULL, 'PENDING', '{}', 'OCP', NULL, '{}', 'GENERATING', ?, ?, ?, 'QUEUED', NULL, ?, ?, ?, NULL, ?, ?);`
         )
         .run(
           modelId,
@@ -791,7 +819,9 @@ export class CadGenerationService {
           now,
           jobSequence,
           JSON.stringify(changedParameters),
-          sourceCalculationVersion
+          sourceCalculationVersion,
+          cadMaterialId,
+          cadMaterialSnapshot ? JSON.stringify(cadMaterialSnapshot) : null
         );
       const row = this.db.prepare('SELECT * FROM cad_models WHERE id = ? LIMIT 1;').get(modelId);
       created = { ...this.mapRow(row), warnings: prepared.warnings };
@@ -1111,6 +1141,63 @@ export class CadGenerationService {
         reason,
       };
     });
+  }
+
+  /**
+   * Assign an engineering material to a CAD model (Phase 6). Geometry is
+   * unchanged; the assignment records grade/condition/properties for
+   * reports and downstream checks. It does not perform FEA or stress
+   * simulation, and a material differing from the source analysis is
+   * flagged because that analysis does not cover the new material.
+   */
+  public assignCadMaterial(projectId: string, modelId: string, materialId: string, actorUserId: string): { model: CadModelRecord; warnings: string[] } {
+    const existing = this.getCadModelById(projectId, modelId, false);
+    if (!existing) {
+      throw new CadGenerationError('CAD_MODEL_NOT_FOUND', 404, `CAD model '${modelId}' was not found for project '${projectId}'.`);
+    }
+    const material = resourceService.getMaterialById(materialId, { includeArchived: true });
+    if (!material) {
+      throw new CadGenerationError('MATERIAL_NOT_FOUND', 404, `Material '${materialId}' was not found in the materials catalog.`);
+    }
+    if (material.isArchived) {
+      throw new CadGenerationError('MATERIAL_ARCHIVED', 400, `Material '${material.name}' is archived and cannot be assigned.`);
+    }
+    const snapshot = buildMaterialSnapshot(material, materialIntelligence.getProperties(materialId));
+    const now = new Date().toISOString();
+    this.db
+      .prepare('UPDATE cad_models SET material_id = ?, material_snapshot_json = ?, updated_at = ? WHERE id = ? AND project_id = ?;')
+      .run(materialId, JSON.stringify(snapshot), now, modelId, projectId);
+    recordAuditEvent(
+      {
+        userId: actorUserId,
+        projectId,
+        actionType: 'cad_material_assigned',
+        entityType: 'cad_model',
+        entityId: modelId,
+        actionSummary: `Assigned material "${material.name}" to CAD model ${existing.revisionCode}`,
+        metadata: { materialId, propertyVersion: snapshot.propertyVersion },
+      },
+      this.db
+    );
+    const warnings: string[] = [];
+    const sourceMaterialId = existing.analysisRunId
+      ? (() => {
+          const runRow = this.db.prepare('SELECT material_snapshot FROM analysis_runs WHERE id = ? LIMIT 1;').get(existing.analysisRunId) as any;
+          try {
+            const snap = runRow?.material_snapshot ? JSON.parse(runRow.material_snapshot) : null;
+            return snap?.id || snap?.materialId || null;
+          } catch {
+            return null;
+          }
+        })()
+      : null;
+    if (sourceMaterialId && sourceMaterialId !== materialId) {
+      warnings.push(
+        `Assigned material differs from the source analysis material (${sourceMaterialId}). The source analysis results do not cover ${material.name}; re-run the shaft analysis with this material before relying on its factor of safety. Geometry was not changed.`
+      );
+    }
+    warnings.push('Material assignment records engineering properties for reporting; it does not perform finite-element or stress simulation.');
+    return { model: this.getCadModelById(projectId, modelId, false)!, warnings };
   }
 
   public archiveCadModel(projectId: string, modelId: string): CadModelRecord {

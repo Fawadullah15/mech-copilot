@@ -51,7 +51,16 @@ import {
   searchMaterialsPg,
   findReusableRequirementDraftPg,
 } from '../pgChatService.js';
-import { createProjectPg, getProjectAnalysesPg, getProjectByIdPg } from '../projectPgService.js';
+import {
+  buildMaterialSnapshot,
+  getMaterialPricesPg,
+  getMaterialPropertiesPg,
+  materialIntelligence,
+} from '../materialIntelligence.js';
+import { buildShaftMaterialSnapshot } from '../../../src/engineering/materials/materialSnapshot.ts';
+import { compareMaterials } from '../../../src/engineering/materials/materialComparison.ts';
+import { selectShaftMaterials } from '../../../src/engineering/materials/materialSelection.ts';
+import { createProjectPg, getMaterialPg, getProjectAnalysesPg, getProjectByIdPg, getProjectMaterialSelectionPg, listMaterialsPg, selectProjectMaterialPg } from '../projectPgService.js';
 import {
   executeAndSaveAnalysisPg,
   generateReportPg,
@@ -72,6 +81,8 @@ export interface MvpToolContext {
   workspaceIds: string[];
   userConfirmedReportRequest?: boolean;
   userConfirmedCadRequest?: boolean;
+  /** True only when the user's own message clearly asks to assign/select a material. */
+  userConfirmedMaterialAssignment?: boolean;
   turnIdempotencyKey?: string;
   /** Deterministic structured requirements state for this conversation. */
   requirementsState?: import('../requirementsEngine.js').StructuredRequirements | null;
@@ -155,6 +166,12 @@ export const MVP_TOOL_PERMISSIONS: Record<string, MvpToolPermission> = {
   generate_cad_from_analysis: 'COMMIT_MUTATION',
   compare_design_revisions: 'QUERY',
   get_project_history: 'QUERY',
+  search_materials: 'QUERY',
+  get_material_details: 'QUERY',
+  compare_materials: 'QUERY',
+  select_material_candidates: 'QUERY',
+  get_project_material: 'QUERY',
+  assign_material_to_project: 'COMMIT_MUTATION',
 };
 
 export const MVP_TOOL_NAMES = new Set(Object.keys(MVP_TOOL_PERMISSIONS));
@@ -445,10 +462,118 @@ export const mvpShaftToolDeclarations: ProviderToolDeclaration[] = [
       required: [],
     },
   },
+  {
+    name: 'search_materials',
+    description:
+      'Search the sourced materials database by name, grade, standard designation or family. Returns catalog summaries with yield basis and PASS eligibility. Never invent material properties; report only returned values.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Search text (name, grade, designation).' },
+        family: { type: 'string', description: 'Material family filter (e.g. Alloy Steel, Stainless Steel, Cast Iron).' },
+        passEligibleOnly: { type: 'boolean', description: 'Only materials whose yield is a sourced specified minimum.' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'get_material_details',
+    description:
+      'Retrieve full sourced property records for one material: values, units, basis (minimum/typical/range), provenance tier, sources, conditions, size ranges, completeness and pricing status. Missing properties are reported as missing.',
+    parameters: {
+      type: 'object',
+      properties: {
+        materialId: { type: 'string', description: 'Exact catalog material ID.' },
+      },
+      required: ['materialId'],
+    },
+  },
+  {
+    name: 'compare_materials',
+    description:
+      'Compare 2-6 materials property by property using sourced values only. Shows missing values explicitly, flags incompatible conditions, and states trade-offs. Does not rank materials with arbitrary scores.',
+    parameters: {
+      type: 'object',
+      properties: {
+        materialIds: { type: 'array', items: { type: 'string' }, description: 'Material IDs to compare (2-6).' },
+        propertyKeys: { type: 'array', items: { type: 'string' }, description: 'Optional subset of property keys.' },
+      },
+      required: ['materialIds'],
+    },
+  },
+  {
+    name: 'select_material_candidates',
+    description:
+      'Deterministically evaluate shaft material candidates with the shaft-design engine: sizes or verifies each candidate, applies PASS gating by sourced yield basis and size range, estimates mass, and orders eligible candidates by mass. Use for "which material should I consider" questions. Candidates are not a confirmed selection until the user chooses one.',
+    parameters: {
+      type: 'object',
+      properties: {
+        powerKw: { type: 'number' },
+        speedRpm: { type: 'number' },
+        torqueNm: { type: 'number' },
+        bendingMomentNm: { type: 'number' },
+        diameterMm: { type: 'number', description: 'Verify at this diameter; omit to size each candidate.' },
+        lengthMm: { type: 'number' },
+        targetSafetyFactor: { type: 'number' },
+        maxMassKg: { type: 'number' },
+        candidateMaterialIds: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['lengthMm', 'targetSafetyFactor'],
+    },
+  },
+  {
+    name: 'get_project_material',
+    description:
+      'Retrieve the material currently assigned to the active project, with its preserved property snapshot.',
+    parameters: { type: 'object', properties: {}, required: [] },
+  },
+  {
+    name: 'assign_material_to_project',
+    description:
+      'Assign a catalog material to the active project after the user has clearly chosen it. Stores the sourced property snapshot and marks dependent analyses outdated. Do not call this for a mere candidate suggestion.',
+    parameters: {
+      type: 'object',
+      properties: {
+        materialId: { type: 'string', description: 'Exact catalog material ID chosen by the user.' },
+      },
+      required: ['materialId'],
+    },
+  },
 ];
 
 function computeDraftFingerprint(payload: unknown): string {
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+}
+
+/**
+ * Canonical draft fingerprint over the normalized validated inputs, so
+ * equivalent requirements expressed differently (unit aliases such as
+ * 'N·m' vs 'Nm', omitted optional fields, power-derived torque) reuse the
+ * existing unconfirmed draft instead of minting a new draft ID. Falls back
+ * to the raw engine input when validation produced no normalized result.
+ */
+function computeCanonicalDraftFingerprint(engineInput: ShaftStaticInput, validation: { validated?: any }): string {
+  const v = validation?.validated;
+  if (!v) return computeDraftFingerprint(engineInput);
+  const round = (n: number | null | undefined) => (typeof n === 'number' && Number.isFinite(n) ? Math.round(n * 1e6) / 1e6 : null);
+  return computeDraftFingerprint({
+    mode: v.mode,
+    diameterMm: round(v.diameterMm),
+    torqueNmm: round(v.torqueNmm),
+    bendingMomentNmm: round(v.bendingMomentNmm),
+    rotationalSpeedRpm: round(v.rotationalSpeedRpm),
+    suppliedPowerW: round(v.suppliedPowerW),
+    requiredSafetyFactor: round(v.requiredSafetyFactor),
+    material: v.material
+      ? {
+          materialId: v.material.materialId ?? null,
+          yieldStrengthMPa: round(v.material.yieldStrengthMPa),
+          propertyBasis: v.material.propertyBasis ?? null,
+          dataQualityStatus: v.material.dataQualityStatus ?? null,
+          provenance: v.material.provenance ?? null,
+        }
+      : null,
+  });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -562,6 +687,147 @@ function mapCadGenerationToolError(toolName: string, err: any) {
     error: { code: 'CAD_GENERATION_FAILED', message: err?.message || 'Failed to generate CAD model via OpenCASCADE.' },
   };
 }
+
+
+// ── Phase 6 material tool helpers ──────────────────────────────────────────
+
+function shapeMaterialSummary(m: any) {
+  const yieldProp = (m.properties || []).find((p: any) => p.propertyKey === 'yield_strength' && p.isDesignBasis) ||
+    (m.properties || []).find((p: any) => p.propertyKey === 'yield_strength');
+  return {
+    materialId: m.id,
+    name: m.name,
+    grade: m.grade ?? m.designation ?? null,
+    category: m.category,
+    family: m.family ?? m.category ?? null,
+    condition: m.condition ?? m.heatTreatmentConditions ?? null,
+    productForm: m.productForm ?? null,
+    yieldStrengthMPa: m.yieldStrength ?? null,
+    yieldBasis: yieldProp?.basis ?? null,
+    yieldProvenanceTier: yieldProp?.provenanceTier ?? null,
+    yieldPassEligible: m.completeness?.yieldPassEligible ?? false,
+    tensileStrengthMPa: m.tensileStrength ?? null,
+    elasticModulusGPa: m.elasticModulus ?? null,
+    densityKgM3: m.density ?? null,
+    verificationStatus: m.verificationStatus || 'unverified',
+    source: yieldProp?.source?.sourceName || m.sourceCitation || m.specification || null,
+  };
+}
+
+function shapeMaterialDetails(m: any, properties: any[], prices: any[]) {
+  return {
+    ...shapeMaterialSummary({ ...m, properties }),
+    designation: m.designation ?? null,
+    standardDesignation: m.standardDesignation ?? null,
+    specification: m.specification ?? null,
+    temper: m.temper ?? null,
+    propertyVersion: m.propertyVersion ?? null,
+    properties: properties.map((p: any) => ({
+      propertyKey: p.propertyKey,
+      label: p.label,
+      designValue: p.designValue,
+      valueMin: p.valueMin,
+      valueMax: p.valueMax,
+      unit: p.unit,
+      basis: p.basis,
+      provenanceTier: p.provenanceTier,
+      conditionLabel: p.conditionLabel,
+      sizeRange: p.sizeRange,
+      isDesignBasis: p.isDesignBasis,
+      revision: p.revision,
+      source: p.source
+        ? {
+            sourceName: p.source.sourceName,
+            organization: p.source.organization,
+            documentId: p.source.documentId,
+            referenceUrl: p.source.referenceUrl,
+            standardDesignation: p.source.standardDesignation,
+            tableSection: p.source.tableSection,
+            accessDate: p.source.accessDate,
+          }
+        : null,
+      notes: p.notes,
+    })),
+    completeness: m.completeness ?? null,
+    prices,
+    pricingStatus: prices.length > 0 ? 'quoted' : 'unavailable',
+    note: 'Report only these sourced values. Missing properties are unavailable, not zero; typical/range values are not guaranteed minima.',
+  };
+}
+
+function selectionRequirementsFromArgs(rawArgs: any, ctx: MvpToolContext) {
+  const f = ctx.requirementsState?.fields || {};
+  const num = (v: any) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+  const stateNum = (field: string) => {
+    const v = (f as any)[field]?.value;
+    return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+  };
+  return {
+    powerKw: num(rawArgs.powerKw) ?? stateNum('power'),
+    speedRpm: num(rawArgs.speedRpm) ?? stateNum('speed'),
+    torqueNm: num(rawArgs.torqueNm) ?? stateNum('torque'),
+    bendingMomentNm: num(rawArgs.bendingMomentNm) ?? stateNum('bendingMoment'),
+    diameterMm: num(rawArgs.diameterMm) ?? stateNum('diameter'),
+    lengthMm: num(rawArgs.lengthMm) ?? stateNum('length') ?? 320,
+    targetSafetyFactor: num(rawArgs.targetSafetyFactor) ?? stateNum('safetyFactor') ?? 2,
+    maxMassKg: num(rawArgs.maxMassKg),
+  };
+}
+
+function shapeSelection(selection: any) {
+  const strip = (e: any) => ({
+    materialId: e.materialId,
+    name: e.name,
+    grade: e.grade,
+    condition: e.condition,
+    eligible: e.eligible,
+    status: e.status,
+    reasons: e.reasons,
+    warnings: e.warnings,
+    requiredDiameterMm: e.requiredDiameterMm,
+    selectedDiameterMm: e.selectedDiameterMm,
+    standardizedDiameterMm: e.standardizedDiameterMm,
+    factorOfSafety: e.factorOfSafety,
+    equivalentStressMPa: e.equivalentStressMPa,
+    estimatedMassKg: e.estimatedMassKg,
+    yieldUsedMPa: e.yieldUsedMPa,
+    yieldBasis: e.yieldBasis,
+    yieldProvenanceTier: e.yieldProvenanceTier,
+    yieldSource: e.yieldSource,
+    yieldSizeRange: e.yieldSizeRange,
+    userConfirmedYield: e.userConfirmedYield,
+  });
+  return {
+    orderingCriterion: selection.orderingCriterion,
+    eligible: selection.eligible.map(strip),
+    ineligible: selection.ineligible.map(strip),
+    scopeNote: selection.scopeNote,
+    note: 'Eligible candidates are options for the user to choose from, not a confirmed selection. Present properties and sources exactly as returned; do not invent values.',
+  };
+}
+
+const searchMaterialsSchema = z.object({
+  query: z.string().trim().max(120).optional(),
+  family: z.string().trim().max(80).optional(),
+  passEligibleOnly: z.boolean().optional(),
+});
+const materialDetailsSchema = z.object({ materialId: z.string().trim().min(1).max(120) });
+const compareMaterialsToolSchema = z.object({
+  materialIds: z.array(z.string().trim().min(1).max(120)).min(2).max(6),
+  propertyKeys: z.array(z.string().trim().min(1).max(60)).max(30).optional(),
+});
+const selectCandidatesSchema = z.object({
+  powerKw: z.number().positive().optional(),
+  speedRpm: z.number().positive().optional(),
+  torqueNm: z.number().nonnegative().optional(),
+  bendingMomentNm: z.number().nonnegative().optional(),
+  diameterMm: z.number().positive().optional(),
+  lengthMm: z.number().positive().optional(),
+  targetSafetyFactor: z.number().positive().optional(),
+  maxMassKg: z.number().positive().optional(),
+  candidateMaterialIds: z.array(z.string().trim().min(1).max(120)).max(40).optional(),
+});
+const assignMaterialSchema = z.object({ materialId: z.string().trim().min(1).max(120) });
 
 const listCalculationsSchema = z.object({
   analysisType: z.string().trim().min(1).max(80).optional(),
@@ -882,8 +1148,20 @@ export function executeMvpShaftTool(
             condition: mat.condition,
             yieldStrengthMPa: mat.yieldStrength,
             unit: 'MPa',
-            propertyBasis: mat.verificationStatus === 'verified' ? 'minimum_specified' : 'unverified',
-            source: mat.sourceCitation || mat.specification || null,
+            // Property-level basis from the sourced yield record (Phase 6):
+            // a catalog-level 'verified' flag alone never upgrades a basis.
+            ...(() => {
+              const snap = buildShaftMaterialSnapshot(mat, mat.properties || []);
+              const opt = snap.yieldOptions?.find((o: any) => o.isDesignBasis) || snap.yieldOptions?.[0];
+              return {
+                propertyBasis: opt ? opt.basis : snap.yieldMissingReason ? 'not_available' : 'unverified',
+                passEligible: Boolean(opt?.passEligible),
+                yieldProvenanceTier: opt?.provenanceTier ?? null,
+                yieldSizeRange: opt?.sizeRange ?? null,
+                yieldMissingReason: snap.yieldMissingReason ?? null,
+                source: opt?.sourceName || mat.sourceCitation || mat.specification || null,
+              };
+            })(),
             verificationStatus: mat.verificationStatus || 'unverified',
           },
         };
@@ -908,6 +1186,107 @@ export function executeMvpShaftTool(
           })),
         },
       };
+    }
+
+    case 'search_materials': {
+      const parsed = searchMaterialsSchema.safeParse(rawArgs || {});
+      if (!parsed.success) return { ok: false, tool: toolName, error: { code: 'INVALID_ARGUMENTS', message: 'Invalid material search arguments.' } };
+      const list = resourceService.getAllMaterials({
+        search: parsed.data.query,
+        family: parsed.data.family,
+        passEligibleOnly: parsed.data.passEligibleOnly,
+        workspaceIds: ctx.workspaceIds,
+      });
+      return {
+        ok: true,
+        tool: toolName,
+        data: {
+          count: list.length,
+          materials: list.slice(0, 15).map((m: any) => shapeMaterialSummary({ ...m, properties: materialIntelligence.getProperties(m.id) })),
+          note: 'Yield values carry their basis: only minimum_specified values from verified/manufacturer sources support a PASS verdict.',
+        },
+      };
+    }
+
+    case 'get_material_details': {
+      const parsed = materialDetailsSchema.safeParse(rawArgs || {});
+      if (!parsed.success) return { ok: false, tool: toolName, error: { code: 'INVALID_ARGUMENTS', message: 'materialId is required.' } };
+      const mat = resourceService.getMaterialById(parsed.data.materialId, { workspaceIds: ctx.workspaceIds, includeArchived: true });
+      if (!mat) return { ok: false, tool: toolName, error: { code: 'MATERIAL_NOT_FOUND', message: `Material '${parsed.data.materialId}' not found.` } };
+      return { ok: true, tool: toolName, data: shapeMaterialDetails(mat, mat.properties || [], mat.prices || []) };
+    }
+
+    case 'compare_materials': {
+      const parsed = compareMaterialsToolSchema.safeParse(rawArgs || {});
+      if (!parsed.success) return { ok: false, tool: toolName, error: { code: 'INVALID_ARGUMENTS', message: 'materialIds (2-6) are required.' } };
+      const candidates: any[] = [];
+      for (const id of parsed.data.materialIds) {
+        const mat = resourceService.getMaterialById(id, { workspaceIds: ctx.workspaceIds, includeArchived: true });
+        if (!mat) return { ok: false, tool: toolName, error: { code: 'MATERIAL_NOT_FOUND', message: `Material '${id}' not found.` } };
+        candidates.push({ material: mat, properties: mat.properties || [] });
+      }
+      return { ok: true, tool: toolName, data: compareMaterials(candidates, parsed.data.propertyKeys) };
+    }
+
+    case 'select_material_candidates': {
+      const parsed = selectCandidatesSchema.safeParse(rawArgs || {});
+      if (!parsed.success) return { ok: false, tool: toolName, error: { code: 'INVALID_ARGUMENTS', message: 'Invalid selection arguments.' } };
+      const req = selectionRequirementsFromArgs(parsed.data, ctx);
+      if (req.powerKw === undefined && req.torqueNm === undefined) {
+        return { ok: false, tool: toolName, error: { code: 'MISSING_INPUT', message: 'Material selection needs power+speed or torque. Ask the user for the operating load instead of assuming one.' } };
+      }
+      const all = parsed.data.candidateMaterialIds && parsed.data.candidateMaterialIds.length > 0
+        ? parsed.data.candidateMaterialIds.map((id) => resourceService.getMaterialById(id, { workspaceIds: ctx.workspaceIds, includeArchived: true })).filter(Boolean)
+        : resourceService.getAllMaterials({ workspaceIds: ctx.workspaceIds });
+      const candidates = all.map((material: any) => ({ material, properties: material.properties || materialIntelligence.getProperties(material.id) }));
+      const selection = selectShaftMaterials(candidates, req);
+      return { ok: true, tool: toolName, data: shapeSelection(selection) };
+    }
+
+    case 'get_project_material': {
+      if (!ctx.projectId) return { ok: false, tool: toolName, error: { code: 'NO_ACTIVE_PROJECT', message: 'No active project is bound to this conversation.' } };
+      const selection = resourceService.getProjectMaterialSelection(ctx.projectId);
+      if (!selection) {
+        return { ok: true, tool: toolName, data: { assigned: false, note: 'No material is assigned to this project yet.' } };
+      }
+      return {
+        ok: true,
+        tool: toolName,
+        data: {
+          assigned: true,
+          materialId: selection.materialId,
+          materialName: selection.materialName,
+          verificationStatus: selection.verificationStatus,
+          selectedAt: selection.selectedAt,
+          snapshot: selection.materialSnapshot,
+        },
+      };
+    }
+
+    case 'assign_material_to_project': {
+      const parsed = assignMaterialSchema.safeParse(rawArgs || {});
+      if (!parsed.success) return { ok: false, tool: toolName, error: { code: 'INVALID_ARGUMENTS', message: 'materialId is required.' } };
+      if (!ctx.projectId) return { ok: false, tool: toolName, error: { code: 'NO_ACTIVE_PROJECT', message: 'No active project is bound to this conversation; a material cannot be assigned without one.' } };
+      if (!ctx.userConfirmedMaterialAssignment) {
+        return { ok: false, tool: toolName, error: { code: 'MATERIAL_ASSIGNMENT_NOT_CONFIRMED', message: 'The user has not clearly chosen this material yet. Present it as a candidate and ask for confirmation before assigning.' } };
+      }
+      try {
+        const result = resourceService.selectProjectMaterial(ctx.projectId, parsed.data.materialId, ctx.userId, ctx.workspaceIds);
+        return {
+          ok: true,
+          tool: toolName,
+          data: {
+            assigned: true,
+            materialId: result.material.id,
+            materialName: result.material.name,
+            verificationStatus: result.selection.verificationStatus,
+            snapshot: result.selection.materialSnapshot,
+            note: 'Material assigned with its sourced property snapshot. Dependent analyses were marked outdated where the material changed; re-run the shaft analysis to refresh results.',
+          },
+        };
+      } catch (err: any) {
+        return { ok: false, tool: toolName, error: { code: err?.code || 'MATERIAL_ASSIGNMENT_FAILED', message: err?.message || 'Material assignment failed.' } };
+      }
     }
 
     case 'validate_shaft_requirements': {
@@ -980,7 +1359,7 @@ export function executeMvpShaftTool(
 
       const now = new Date().toISOString();
       const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
-      const fingerprint = computeDraftFingerprint(engineInput);
+      const fingerprint = computeCanonicalDraftFingerprint(engineInput, validation);
       const fieldProvenance = buildDraftFieldProvenance(d, ctx.requirementsState);
 
       // Idempotent re-validation: unchanged requirements reuse the existing
@@ -1928,6 +2307,7 @@ export async function executeMvpShaftToolAsync(
       }
       if (parsed.data.materialId) {
         const mat = await getMaterialByIdPg(parsed.data.materialId);
+        if (mat && !mat.properties) mat.properties = await getMaterialPropertiesPg(mat.id);
         if (!mat) {
           return { ok: false, tool: toolName, error: { code: 'MATERIAL_NOT_FOUND', message: `Material '${parsed.data.materialId}' not found.` } };
         }
@@ -1941,8 +2321,18 @@ export async function executeMvpShaftToolAsync(
             condition: mat.condition,
             yieldStrengthMPa: mat.yieldStrength,
             unit: 'MPa',
-            propertyBasis: mat.verificationStatus === 'verified' ? 'minimum_specified' : 'unverified',
-            source: mat.sourceCitation || mat.specification || null,
+            ...(() => {
+              const snap = buildShaftMaterialSnapshot(mat, mat.properties || []);
+              const opt = snap.yieldOptions?.find((o: any) => o.isDesignBasis) || snap.yieldOptions?.[0];
+              return {
+                propertyBasis: opt ? opt.basis : snap.yieldMissingReason ? 'not_available' : 'unverified',
+                passEligible: Boolean(opt?.passEligible),
+                yieldProvenanceTier: opt?.provenanceTier ?? null,
+                yieldSizeRange: opt?.sizeRange ?? null,
+                yieldMissingReason: snap.yieldMissingReason ?? null,
+                source: opt?.sourceName || mat.sourceCitation || mat.specification || null,
+              };
+            })(),
             verificationStatus: mat.verificationStatus || 'unverified',
           },
         };
@@ -1964,6 +2354,113 @@ export async function executeMvpShaftToolAsync(
           })),
         },
       };
+    }
+
+    case 'search_materials': {
+      const parsed = searchMaterialsSchema.safeParse(rawArgs || {});
+      if (!parsed.success) return { ok: false, tool: toolName, error: { code: 'INVALID_ARGUMENTS', message: 'Invalid material search arguments.' } };
+      const list = await listMaterialsPg({
+        search: parsed.data.query,
+        family: parsed.data.family,
+        passEligibleOnly: parsed.data.passEligibleOnly,
+      });
+      const materials: any[] = [];
+      for (const m of list.slice(0, 15)) {
+        materials.push(shapeMaterialSummary({ ...m, properties: await getMaterialPropertiesPg(m.id) }));
+      }
+      return {
+        ok: true,
+        tool: toolName,
+        data: {
+          count: list.length,
+          materials,
+          note: 'Yield values carry their basis: only minimum_specified values from verified/manufacturer sources support a PASS verdict.',
+        },
+      };
+    }
+
+    case 'get_material_details': {
+      const parsed = materialDetailsSchema.safeParse(rawArgs || {});
+      if (!parsed.success) return { ok: false, tool: toolName, error: { code: 'INVALID_ARGUMENTS', message: 'materialId is required.' } };
+      const mat = await getMaterialPg(parsed.data.materialId);
+      if (!mat) return { ok: false, tool: toolName, error: { code: 'MATERIAL_NOT_FOUND', message: `Material '${parsed.data.materialId}' not found.` } };
+      return { ok: true, tool: toolName, data: shapeMaterialDetails(mat, mat.properties || [], mat.prices || []) };
+    }
+
+    case 'compare_materials': {
+      const parsed = compareMaterialsToolSchema.safeParse(rawArgs || {});
+      if (!parsed.success) return { ok: false, tool: toolName, error: { code: 'INVALID_ARGUMENTS', message: 'materialIds (2-6) are required.' } };
+      const candidates: any[] = [];
+      for (const id of parsed.data.materialIds) {
+        const mat = await getMaterialPg(id);
+        if (!mat) return { ok: false, tool: toolName, error: { code: 'MATERIAL_NOT_FOUND', message: `Material '${id}' not found.` } };
+        candidates.push({ material: mat, properties: mat.properties || [] });
+      }
+      return { ok: true, tool: toolName, data: compareMaterials(candidates, parsed.data.propertyKeys) };
+    }
+
+    case 'select_material_candidates': {
+      const parsed = selectCandidatesSchema.safeParse(rawArgs || {});
+      if (!parsed.success) return { ok: false, tool: toolName, error: { code: 'INVALID_ARGUMENTS', message: 'Invalid selection arguments.' } };
+      const req = selectionRequirementsFromArgs(parsed.data, ctx);
+      if (req.powerKw === undefined && req.torqueNm === undefined) {
+        return { ok: false, tool: toolName, error: { code: 'MISSING_INPUT', message: 'Material selection needs power+speed or torque. Ask the user for the operating load instead of assuming one.' } };
+      }
+      const all = parsed.data.candidateMaterialIds && parsed.data.candidateMaterialIds.length > 0
+        ? (await Promise.all(parsed.data.candidateMaterialIds.map((id) => getMaterialPg(id)))).filter(Boolean)
+        : await listMaterialsPg();
+      const candidates: any[] = [];
+      for (const material of all) {
+        candidates.push({ material, properties: material.properties || (await getMaterialPropertiesPg(material.id)) });
+      }
+      const selection = selectShaftMaterials(candidates, req);
+      return { ok: true, tool: toolName, data: shapeSelection(selection) };
+    }
+
+    case 'get_project_material': {
+      if (!ctx.projectId) return { ok: false, tool: toolName, error: { code: 'NO_ACTIVE_PROJECT', message: 'No active project is bound to this conversation.' } };
+      const selection = await getProjectMaterialSelectionPg(ctx.projectId);
+      if (!selection) {
+        return { ok: true, tool: toolName, data: { assigned: false, note: 'No material is assigned to this project yet.' } };
+      }
+      return {
+        ok: true,
+        tool: toolName,
+        data: {
+          assigned: true,
+          materialId: selection.material_id,
+          materialName: selection.material_name,
+          verificationStatus: selection.verification_status,
+          selectedAt: selection.selected_at,
+          snapshot: typeof selection.material_snapshot_json === 'string' ? JSON.parse(selection.material_snapshot_json) : selection.material_snapshot_json,
+        },
+      };
+    }
+
+    case 'assign_material_to_project': {
+      const parsed = assignMaterialSchema.safeParse(rawArgs || {});
+      if (!parsed.success) return { ok: false, tool: toolName, error: { code: 'INVALID_ARGUMENTS', message: 'materialId is required.' } };
+      if (!ctx.projectId) return { ok: false, tool: toolName, error: { code: 'NO_ACTIVE_PROJECT', message: 'No active project is bound to this conversation; a material cannot be assigned without one.' } };
+      if (!ctx.userConfirmedMaterialAssignment) {
+        return { ok: false, tool: toolName, error: { code: 'MATERIAL_ASSIGNMENT_NOT_CONFIRMED', message: 'The user has not clearly chosen this material yet. Present it as a candidate and ask for confirmation before assigning.' } };
+      }
+      try {
+        const result = await selectProjectMaterialPg(ctx.projectId, parsed.data.materialId, ctx.userId);
+        return {
+          ok: true,
+          tool: toolName,
+          data: {
+            assigned: true,
+            materialId: result.materialId,
+            materialName: result.materialName,
+            verificationStatus: result.verificationStatus,
+            snapshot: result.materialSnapshot,
+            note: 'Material assigned with its sourced property snapshot. Dependent analyses were marked outdated where the material changed; re-run the shaft analysis to refresh results.',
+          },
+        };
+      } catch (err: any) {
+        return { ok: false, tool: toolName, error: { code: 'MATERIAL_ASSIGNMENT_FAILED', message: err?.message || 'Material assignment failed.' } };
+      }
     }
 
     case 'validate_shaft_requirements': {
@@ -2036,7 +2533,7 @@ export async function executeMvpShaftToolAsync(
           : 'INVALID';
 
       const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
-      const fingerprint = computeDraftFingerprint(engineInput);
+      const fingerprint = computeCanonicalDraftFingerprint(engineInput, validation);
       const fieldProvenance = buildDraftFieldProvenance(d, ctx.requirementsState);
 
       // Idempotent re-validation (mirrors the SQLite executor): unchanged

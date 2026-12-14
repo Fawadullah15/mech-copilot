@@ -839,4 +839,92 @@ describe('Postgres core workflow: project -> analysis -> CAD -> report -> restar
     assert.strictEqual(Number(priceRow.amount), 460);
     assert.strictEqual(priceRow.currency, 'PKR');
   });
+
+  it('Phase 6 F2: comparison and selection endpoints run against Postgres materials', async () => {
+    const compareRes = await fetch(`${BASE_URL}/api/resources/materials/compare`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ materialIds: ['aisi-4140-qt', 'ci-a48-35'] }),
+    });
+    assert.strictEqual(compareRes.status, 200);
+    const comparison = await compareRes.json();
+    const yieldRow = comparison.rows.find((r: any) => r.propertyKey === 'yield_strength');
+    assert.ok(yieldRow, 'yield comparison row present');
+    assert.match(yieldRow.values.find((v: any) => v.materialId === 'aisi-4140-qt').display, /740/);
+    assert.match(yieldRow.values.find((v: any) => v.materialId === 'ci-a48-35').display, /not applicable|unavailable/i);
+
+    const selectRes = await fetch(`${BASE_URL}/api/resources/materials/select-for-shaft`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        powerKw: 75,
+        speedRpm: 1450,
+        lengthMm: 320,
+        targetSafetyFactor: 2,
+        candidateMaterialIds: ['aisi-4140-qt', 'al-6061-t6', 'ci-a48-35'],
+      }),
+    });
+    assert.strictEqual(selectRes.status, 200);
+    const selection = await selectRes.json();
+    const qt = selection.eligible.find((e: any) => e.materialId === 'aisi-4140-qt');
+    assert.ok(qt, '4140 Q&T eligible in Postgres selection');
+    assert.strictEqual(qt.status, 'PASS');
+    assert.strictEqual(qt.yieldUsedMPa, 740);
+    assert.ok(selection.ineligible.some((e: any) => e.materialId === 'al-6061-t6'), 'typical yield ineligible');
+    assert.ok(selection.ineligible.some((e: any) => e.materialId === 'ci-a48-35'), 'no-yield iron ineligible');
+  });
+
+  it('Phase 6 F2: copilot material tools and CAD material assignment work in Postgres', async () => {
+    const { executeMvpShaftToolAsync } = await import('../services/agent/mvpShaftTools.ts');
+    const meRes = await fetch(`${BASE_URL}/api/auth/me`, { headers: authHeaders() });
+    const me = await meRes.json();
+    const authUser = me.user || me;
+    const ctx: any = {
+      projectId,
+      conversationId: copilotConversationId,
+      userId: authUser.id,
+      userRole: authUser.role || 'owner',
+      workspaceIds: authUser.workspaceIds || ['ws-default'],
+    };
+
+    const search = await executeMvpShaftToolAsync('search_materials', { query: '4140', passEligibleOnly: true }, ctx);
+    assert.strictEqual(search.ok, true, JSON.stringify(search));
+    assert.ok(search.data.materials.some((m: any) => m.materialId === 'aisi-4140-qt' && m.yieldPassEligible === true));
+
+    const details = await executeMvpShaftToolAsync('get_material_details', { materialId: 'aisi-4140-qt' }, ctx);
+    assert.strictEqual(details.ok, true);
+    assert.ok(details.data.properties.some((p: any) => p.propertyKey === 'yield_strength' && p.source));
+
+    const unconfirmed = await executeMvpShaftToolAsync('assign_material_to_project', { materialId: 'ss-304' }, ctx);
+    assert.strictEqual(unconfirmed.ok, false);
+    assert.strictEqual(unconfirmed.error?.code, 'MATERIAL_ASSIGNMENT_NOT_CONFIRMED');
+
+    const confirmed = await executeMvpShaftToolAsync(
+      'assign_material_to_project',
+      { materialId: 'ss-304' },
+      { ...ctx, userConfirmedMaterialAssignment: true }
+    );
+    assert.strictEqual(confirmed.ok, true, JSON.stringify(confirmed));
+    assert.strictEqual(confirmed.data.materialId, 'ss-304');
+
+    const projectMaterial = await executeMvpShaftToolAsync('get_project_material', {}, ctx);
+    assert.strictEqual(projectMaterial.ok, true);
+    assert.strictEqual(projectMaterial.data.materialId, 'ss-304');
+
+    // CAD material assignment persists in Postgres without touching geometry.
+    const cadRow = await pgQueryOne(
+      'SELECT id, volume_mm3 FROM cad_models WHERE project_id = $1 ORDER BY created_at DESC LIMIT 1;',
+      [projectId]
+    );
+    assert.ok(cadRow, 'CAD model from earlier workflow exists');
+    const assignRes = await fetch(`${BASE_URL}/api/projects/${projectId}/cad-models/${cadRow.id}/material`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ materialId: 'aisi-4140-qt' }),
+    });
+    assert.strictEqual(assignRes.status, 200);
+    const afterRow = await pgQueryOne('SELECT material_id, volume_mm3 FROM cad_models WHERE id = $1;', [cadRow.id]);
+    assert.strictEqual(afterRow.material_id, 'aisi-4140-qt');
+    assert.strictEqual(Number(afterRow.volume_mm3), Number(cadRow.volume_mm3), 'geometry volume unchanged');
+  });
 });

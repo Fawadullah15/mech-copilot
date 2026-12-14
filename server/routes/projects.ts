@@ -95,7 +95,7 @@ import {
   generateShaftCadModelFromAnalysisPg,
   generateShaftCadModelPg,
   getAnalysisRunByIdPg,
-  getCadModelPg,
+  assignCadMaterialPg, getCadModelPg,
   getCadModelStepFilePg,
   getCadModelStlFilePg,
   getProjectHistoryPg,
@@ -1808,10 +1808,22 @@ router.get('/:id/cad-models/:modelId/report-summary', validateProjectIdParam, au
     jobStatus: model.jobStatus ?? null,
     validationStatus: model.validationStatus,
     kernelVersion: model.kernelVersion,
-    material: {
-      materialId: project?.parameters?.materialId || null,
-      note: 'Material reference from project parameters; CAD geometry itself is material-agnostic.',
-    },
+    material: model.materialSnapshot
+      ? {
+          materialId: model.materialId,
+          name: model.materialSnapshot.name || null,
+          grade: model.materialSnapshot.grade || null,
+          condition: model.materialSnapshot.condition || null,
+          productForm: model.materialSnapshot.productForm || null,
+          yieldStrengthMPa: model.materialSnapshot.yieldStrength ?? null,
+          yieldProvenance: model.materialSnapshot.yieldProvenance || null,
+          propertyVersion: model.materialSnapshot.propertyVersion ?? null,
+          note: 'Material assigned to this CAD model with its sourced property snapshot. Assignment records properties for reporting; it does not perform FEA or stress simulation.',
+        }
+      : {
+          materialId: model.materialId || project?.parameters?.materialId || null,
+          note: 'No material snapshot is stored on this CAD model; showing the project material reference only. CAD geometry itself is material-agnostic.',
+        },
     dimensions: { totalLengthMm, maxDiameterMm, sectionCount: sections.length },
     sections,
     features: model.geometrySpec?.features || [],
@@ -1834,6 +1846,22 @@ router.get('/:id/cad-models/:modelId/report-summary', validateProjectIdParam, au
     createdAt: model.createdAt,
     updatedAt: model.updatedAt,
   });
+});
+
+router.post('/:id/cad-models/:modelId/material', validateProjectIdParam, authorizeProjectAccess('write'), async (req, res) => {
+  const materialId = typeof req.body?.materialId === 'string' ? req.body.materialId.trim() : '';
+  if (!materialId) {
+    return res.status(400).json({ error: 'materialId is required' });
+  }
+  try {
+    const result = isPostgresEnabled()
+      ? await assignCadMaterialPg(String(req.params.id), String(req.params.modelId), materialId, req.authUser!.id)
+      : cadGenerationService.assignCadMaterial(String(req.params.id), String(req.params.modelId), materialId, req.authUser!.id);
+    res.json(result);
+  } catch (err: any) {
+    const status = err instanceof CadGenerationError ? err.statusCode : 500;
+    res.status(status).json({ error: err?.message || 'Failed to assign CAD material', code: err?.code });
+  }
 });
 
 router.get('/:id/cad-models/:modelId/step', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res) => {

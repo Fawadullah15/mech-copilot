@@ -6,6 +6,7 @@ import {
   type ShaftDesignIssue,
   type ShaftDesignMaterialLookup,
   type ShaftDesignMaterialSnapshot,
+  ShaftMaterialYieldOption,
   type ShaftDesignResult,
   type ShaftDesignStatus,
 } from './types';
@@ -91,6 +92,46 @@ function normalize(
 
 function fmt(n: number, digits = 5): string {
   return Number.isFinite(n) ? n.toFixed(digits) : String(n);
+}
+
+function sizeRangeContains(range: { minMm: number | null; maxMm: number | null } | null | undefined, d: number): boolean {
+  if (!range) return true;
+  if (range.minMm !== null && d < range.minMm) return false;
+  if (range.maxMm !== null && d > range.maxMm) return false;
+  return true;
+}
+
+function pickYieldOption(
+  material: ShaftDesignMaterialSnapshot,
+  diameterMm: number | null
+): { option: ShaftMaterialYieldOption | null; error: string | null } {
+  const options = (material.yieldOptions || []).filter((o) => o.yieldStrengthMPa > 0);
+  if (options.length === 0) return { option: null, error: null };
+  const rank = (o: ShaftMaterialYieldOption) => (o.passEligible ? 0 : 2) + (o.isDesignBasis ? 0 : 1);
+  if (diameterMm !== null && diameterMm > 0) {
+    const applicable = options.filter((o) => sizeRangeContains(o.sizeRangeMm, diameterMm));
+    if (applicable.length === 0) {
+      const ranges = options.map((o) => o.sizeRange || 'unbounded').join(', ');
+      return {
+        option: null,
+        error: `No sourced yield strength for '${material.name}' applies to a ${diameterMm} mm shaft (available size ranges: ${ranges}). Select a condition/size range covering this diameter or supply a verified yield value.`,
+      };
+    }
+    return { option: [...applicable].sort((a, b) => rank(a) - rank(b))[0], error: null };
+  }
+  return { option: [...options].sort((a, b) => rank(a) - rank(b))[0], error: null };
+}
+
+function checkYieldSizeRange(material: ShaftDesignMaterialSnapshot, diameterMm: number): string | null {
+  const options = (material.yieldOptions || []).filter((o) => o.yieldStrengthMPa > 0);
+  if (options.length === 0 || !(diameterMm > 0)) return null;
+  const applicable = options.filter((o) => sizeRangeContains(o.sizeRangeMm, diameterMm));
+  const passApplicable = applicable.some((o) => o.passEligible);
+  if (material.provenance === 'DATABASE_VERIFIED' && !passApplicable) {
+    const ranges = options.filter((o) => o.passEligible).map((o) => o.sizeRange || 'unbounded').join(', ');
+    return `The selected diameter ${diameterMm.toFixed(2)} mm is outside the sourced size range(s) for the verified yield minimum of '${material.name}' (${ranges || 'none'}). The minimum does not apply at this diameter; choose an applicable condition or supply a verified yield value.`;
+  }
+  return null;
 }
 
 export function runShaftDesignCalculation(
@@ -378,8 +419,41 @@ export function runShaftDesignCalculation(
     material = materialLookup ? materialLookup(matIn.materialId) : null;
     if (!material) {
       missing.push({ code: 'MISSING_INPUT', parameter: 'materialId', message: `Material '${matIn.materialId}' was not found in the material database. Select an available material or supply verified manual properties.`, expectedUnit: 'MPa' });
-    } else if (material.provenance === 'DATABASE_UNVERIFIED') {
-      missing.push({ code: 'UNVERIFIED_MATERIAL', parameter: 'materialId', message: `Material '${material.name}' has unverified properties in the database. Results are preliminary; supply a verified value or select a verified material for a PASS verdict.`, expectedUnit: 'MPa' });
+    } else if (material.yieldStrengthMPa === null || material.yieldStrengthMPa === undefined) {
+      missing.push({
+        code: 'MISSING_INPUT',
+        parameter: 'material.yieldStrength',
+        message: material.yieldMissingReason || `Material '${material.name}' has no yield strength on record; a yield-based verdict cannot be computed.`,
+        expectedUnit: 'MPa',
+      });
+    } else {
+      // Phase 6: pick the yield property applicable to the shaft diameter
+      // (condition/size-specific rows). A PASS requires a sourced
+      // specified minimum applicable to the selected diameter.
+      const picked = pickYieldOption(material, diameterIn ?? selectedIn ?? null);
+      if (picked.error) {
+        missing.push({ code: 'MATERIAL_SIZE_RANGE', parameter: 'materialId', message: picked.error, expectedUnit: 'MPa' });
+      } else if (picked.option) {
+        material = {
+          ...material,
+          yieldStrengthMPa: picked.option.yieldStrengthMPa,
+          provenance: picked.option.passEligible ? 'DATABASE_VERIFIED' : 'DATABASE_UNVERIFIED',
+          propertyBasis: picked.option.passEligible
+            ? 'minimum_specified'
+            : picked.option.basis === 'range'
+              ? 'range_reference'
+              : picked.option.basis === 'user_provided'
+                ? 'user_supplied'
+                : 'typical',
+          source: picked.option.sourceName || material.source,
+        };
+        if (picked.option.sizeRange) {
+          warnings.push(`Yield strength ${picked.option.yieldStrengthMPa} MPa applies to ${picked.option.conditionLabel || 'the stated condition'}${picked.option.sizeRange ? `, size range ${picked.option.sizeRange}` : ''} (${picked.option.basis}, ${picked.option.provenanceTier}).`);
+        }
+      }
+      if (material.provenance === 'DATABASE_UNVERIFIED') {
+        missing.push({ code: 'UNVERIFIED_MATERIAL', parameter: 'materialId', message: `Material '${material.name}' has unverified properties in the database. Results are preliminary; supply a verified value or select a verified material for a PASS verdict.`, expectedUnit: 'MPa' });
+      }
     }
   } else {
     missing.push({ code: 'MISSING_INPUT', parameter: 'material', message: 'Select a material from the database or supply manual material properties with yield strength.', expectedUnit: 'MPa' });
@@ -415,7 +489,7 @@ export function runShaftDesignCalculation(
   }
 
   // ── Section evaluation ──
-  const sy = material.yieldStrengthMPa;
+  const sy = material.yieldStrengthMPa as number;
   const evalSections = hasSections
     ? sectionsIn
     : [
@@ -501,6 +575,24 @@ export function runShaftDesignCalculation(
   };
   const selectedVerified = verifyAt(selectedMm);
   const standardizedVerified = verifyAt(standardizedMm);
+
+  // The sourced yield minimum must apply to the final selected diameter;
+  // a diameter outside its size range cannot claim that minimum.
+  const finalDiameterMm = selectedMm ?? standardizedMm ?? governing.diameterMm;
+  const yieldRangeCheck = checkYieldSizeRange(material, finalDiameterMm);
+  if (yieldRangeCheck) {
+    missing.push({ code: 'MATERIAL_SIZE_RANGE', parameter: 'materialId', message: yieldRangeCheck, expectedUnit: 'MPa' });
+    return finish('INCOMPLETE', {
+      sections,
+      diameters: {
+        theoreticalMinimumMm: theoreticalMin,
+        selectedMm,
+        standardizedMm,
+        selectedVerified,
+        standardizedVerified,
+      },
+    });
+  }
 
   const g = governing;
   equations.push(
