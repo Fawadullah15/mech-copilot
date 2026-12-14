@@ -4,7 +4,7 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from cad_geometry_worker import analyze_geometry
+from cad_geometry_worker import analyze_geometry, generate_shaft
 
 MAX_BODY_BYTES = 25 * 1024 * 1024
 
@@ -99,7 +99,9 @@ class handler(BaseHTTPRequestHandler):
             self._send_json(400, {"available": True, "ok": False, "error": f"Invalid JSON request: {exc}"})
             return
 
-        result = analyze_geometry(req)
+        path = (self.path or "/").split("?", 1)[0]
+        action = req.get("action") or ("generate_shaft" if path == "/generate" else "analyze")
+        result = generate_shaft(req) if action == "generate_shaft" else analyze_geometry(req)
         self._send_json(200, result)
 
 
