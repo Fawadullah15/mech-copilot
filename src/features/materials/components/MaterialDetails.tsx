@@ -3,7 +3,7 @@ import { Archive, CheckCircle2, FolderOpen, Loader2 } from 'lucide-react';
 import type { Material } from '../../../types';
 import type { MaterialRevisionDTO } from '../types/materials.types';
 import MaterialVerificationStatus from './MaterialVerificationStatus';
-import MaterialProperties from './MaterialProperties';
+import MaterialPropertyTable from './MaterialPropertyTable';
 import MaterialSourcePanel from './MaterialSourcePanel';
 import MaterialRevisionHistory from './MaterialRevisionHistory';
 
@@ -118,7 +118,7 @@ export default function MaterialDetails({
         </p>
       )}
 
-      <MaterialProperties material={material} />
+      <MaterialPropertyTable material={material} />
       <MaterialSourcePanel material={material} />
       <MaterialRevisionHistory revisions={revisions} loading={loadingDetails} />
     </div>

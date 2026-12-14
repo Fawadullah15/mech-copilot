@@ -404,3 +404,138 @@ describe('Phase 5 Slice E2: Copilot Tools (list / CAD-from-analysis / compare / 
     });
   });
 });
+
+describe('Phase 5 draft reuse: requirements fingerprint identity', () => {
+  let server2: Server;
+  let baseUrl2 = '';
+  let token2 = '';
+  let owner2: any;
+
+  before(async () => {
+    await new Promise<void>((resolve) => {
+      server2 = app.listen(0, () => resolve());
+    });
+    const addr: any = server2.address();
+    baseUrl2 = `http://127.0.0.1:${addr.port}`;
+  });
+
+  after(() => {
+    server2.close();
+  });
+
+  beforeEach(() => {
+    resetDatabase();
+    const session = ensureTestOwnerSession();
+    token2 = session.token;
+    owner2 = session.user;
+  });
+
+  it('reuses the draft when the same requirements arrive through different tool-arg shapes', async () => {
+    const projectRes = await fetch(`${baseUrl2}/api/projects`, {
+      method: 'POST',
+      headers: authHeaders(token2, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ name: 'Draft Reuse Project' }),
+    });
+    assert.strictEqual(projectRes.status, 201);
+    const project = await projectRes.json();
+
+    const { getDb } = await import('../db/client.ts');
+    getDb()
+      .prepare('INSERT INTO conversations (id, projectid, title, createdat) VALUES (?, ?, ?, ?);')
+      .run('conv-draft-reuse-test', project.id, 'Draft reuse test', new Date().toISOString());
+
+    const requirementsState: any = {
+      operation: 'size',
+      fields: {
+        torque: { value: 500, unit: 'Nm', provenance: 'USER_PROVIDED' },
+        speed: { value: 1450, unit: 'RPM', provenance: 'USER_PROVIDED' },
+        bendingMoment: { value: 300, unit: 'Nm', provenance: 'USER_PROVIDED' },
+        targetSafetyFactor: { value: 2, provenance: 'USER_PROVIDED' },
+        material: {
+          value: { materialId: 'aisi-4140', name: 'AISI 4140' },
+          provenance: 'USER_PROVIDED',
+        },
+      },
+      missing: [],
+      conflicts: [],
+      questions: [],
+      limitations: [],
+    };
+
+    const ctx: any = {
+      projectId: project.id,
+      conversationId: 'conv-draft-reuse-test',
+      userId: owner2.id,
+      userRole: owner2.role,
+      workspaceIds: owner2.workspaceIds,
+      requirementsState,
+    };
+
+    // Provider-style args (geometry/loading fields, 'N·m' units).
+    const first = executeMvpShaftTool(
+      'validate_shaft_requirements',
+      {
+        operation: 'size',
+        geometryType: 'solid_circular',
+        loadingCondition: 'static',
+        torqueValue: 500,
+        torqueUnit: 'N·m',
+        rotationalSpeedValue: 1450,
+        rotationalSpeedUnit: 'RPM',
+        bendingMomentValue: 300,
+        bendingMomentUnit: 'N·m',
+        materialId: 'aisi-4140',
+        requiredSafetyFactor: 2.0,
+      },
+      ctx
+    );
+    assert.strictEqual(first.ok, true, JSON.stringify(first));
+    const firstDraftId = (first as any).data.requirementDraftId;
+    assert.ok(firstDraftId);
+
+    // Fallback-style args (no geometry fields, 'Nm' units, same requirements).
+    const second = executeMvpShaftTool(
+      'validate_shaft_requirements',
+      {
+        operation: 'size',
+        torqueValue: 500,
+        torqueUnit: 'Nm',
+        rotationalSpeedValue: 1450,
+        rotationalSpeedUnit: 'RPM',
+        bendingMomentValue: 300,
+        bendingMomentUnit: 'Nm',
+        materialId: 'aisi-4140',
+        requiredSafetyFactor: 2.0,
+      },
+      ctx
+    );
+    assert.strictEqual(second.ok, true, JSON.stringify(second));
+    assert.strictEqual(
+      (second as any).data.requirementDraftId,
+      firstDraftId,
+      'unchanged requirements reuse the existing draft'
+    );
+    assert.strictEqual((second as any).data.reusedExistingDraft, true);
+
+    // A changed requirement must mint a new draft.
+    const changedState = JSON.parse(JSON.stringify(requirementsState));
+    changedState.fields.torque.value = 600;
+    const third = executeMvpShaftTool(
+      'validate_shaft_requirements',
+      {
+        operation: 'size',
+        torqueValue: 600,
+        torqueUnit: 'Nm',
+        rotationalSpeedValue: 1450,
+        rotationalSpeedUnit: 'RPM',
+        bendingMomentValue: 300,
+        bendingMomentUnit: 'Nm',
+        materialId: 'aisi-4140',
+        requiredSafetyFactor: 2.0,
+      },
+      { ...ctx, requirementsState: changedState }
+    );
+    assert.strictEqual(third.ok, true, JSON.stringify(third));
+    assert.notStrictEqual((third as any).data.requirementDraftId, firstDraftId);
+  });
+});

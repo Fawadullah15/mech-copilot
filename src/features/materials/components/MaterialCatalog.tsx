@@ -2,12 +2,15 @@ import React from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import type { Material } from '../../../types';
 import MaterialVerificationStatus from './MaterialVerificationStatus';
+import { yieldBadge } from '../materialUiHelpers';
 
 interface MaterialCatalogProps {
   materials: Material[];
   inspectedMaterialId: string;
   projectMaterialId: string | null;
   onSelectInspect: (materialId: string) => void;
+  compareIds?: string[];
+  onToggleCompare?: (materialId: string) => void;
 }
 
 export default function MaterialCatalog({
@@ -15,6 +18,8 @@ export default function MaterialCatalog({
   inspectedMaterialId,
   projectMaterialId,
   onSelectInspect,
+  compareIds = [],
+  onToggleCompare,
 }: MaterialCatalogProps) {
   if (materials.length === 0) {
     return (
@@ -80,16 +85,46 @@ export default function MaterialCatalog({
             <div className="mt-2 grid grid-cols-3 gap-2 text-[11px] font-mono text-[#334155] dark:text-[#CBD5E1]">
               <div>
                 <span className="text-[#64748B] text-[10px] block">Sy</span>
-                <span>{mat.yieldStrength} MPa</span>
+                <span>{mat.yieldStrength !== null && mat.yieldStrength !== undefined ? `${mat.yieldStrength} MPa` : 'Unavailable'}</span>
               </div>
               <div>
                 <span className="text-[#64748B] text-[10px] block">E</span>
-                <span>{mat.elasticModulus} GPa</span>
+                <span>{mat.elasticModulus !== null && mat.elasticModulus !== undefined ? `${mat.elasticModulus} GPa` : 'Unavailable'}</span>
               </div>
               <div>
                 <span className="text-[#64748B] text-[10px] block">ρ</span>
-                <span>{mat.density} kg/m³</span>
+                <span>{mat.density !== null && mat.density !== undefined ? `${mat.density} kg/m³` : 'Unavailable'}</span>
               </div>
+            </div>
+
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <span
+                data-testid={`yield-badge-${mat.id}`}
+                className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold ${
+                  yieldBadge(mat).tone === 'pass'
+                    ? 'bg-[#DCFCE7] text-[#15803D] dark:bg-[#052E16] dark:text-[#4ADE80]'
+                    : yieldBadge(mat).tone === 'preliminary'
+                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                      : 'bg-[#F1F5F9] text-[#64748B] dark:bg-[#1B2942]'
+                }`}
+              >
+                {yieldBadge(mat).label}
+              </span>
+              {onToggleCompare && (
+                <label
+                  className="inline-flex items-center gap-1 text-[11px] text-[#475569] dark:text-[#CBD5E1]"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <input
+                    type="checkbox"
+                    data-testid={`compare-checkbox-${mat.id}`}
+                    checked={compareIds.includes(mat.id)}
+                    disabled={!compareIds.includes(mat.id) && compareIds.length >= 6}
+                    onChange={() => onToggleCompare(mat.id)}
+                  />
+                  Compare
+                </label>
+              )}
             </div>
           </button>
         );

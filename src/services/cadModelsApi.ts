@@ -76,6 +76,44 @@ export interface CadModelDTO {
   stlDownloadUrl?: string | null;
   warnings?: string[];
   tessellationPayload?: ViewerMeshPayload | null;
+  // Phase 6: sourced material association (snapshot preserved at assignment)
+  materialId?: string | null;
+  materialSnapshot?: {
+    id: string;
+    name: string;
+    grade?: string | null;
+    condition?: string | null;
+    productForm?: string | null;
+    yieldStrength?: number | null;
+    yieldProvenance?: {
+      designValueMPa: number | null;
+      basis: string | null;
+      provenanceTier: string | null;
+      passEligible: boolean;
+      source: string | null;
+      sizeRange: string | null;
+    };
+    propertyVersion?: number;
+    capturedAt?: string;
+  } | null;
+}
+
+export async function assignCadMaterialApi(
+  projectId: string,
+  modelId: string,
+  materialId: string
+): Promise<{ model: CadModelDTO; warnings: string[] }> {
+  const res = await authorizedFetch(
+    `${API_BASE_URL}/api/projects/${encodeURIComponent(projectId)}/cad-models/${encodeURIComponent(modelId)}/material`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ materialId }),
+    }
+  );
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error((body as any).error || `Failed to assign CAD material (HTTP ${res.status})`);
+  return body as { model: CadModelDTO; warnings: string[] };
 }
 
 export async function generateShaftCadModelApi(

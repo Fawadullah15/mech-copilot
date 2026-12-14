@@ -8,6 +8,9 @@ import MaterialFilters from '../components/MaterialFilters';
 import MaterialCatalog from '../components/MaterialCatalog';
 import MaterialDetails from '../components/MaterialDetails';
 import MaterialSelectionDialog from '../components/MaterialSelectionDialog';
+import MaterialComparisonPanel from '../components/MaterialComparisonPanel';
+import MaterialSelectionPanel from '../components/MaterialSelectionPanel';
+import IncompleteMaterialsPanel from '../components/IncompleteMaterialsPanel';
 
 export default function MaterialsPage() {
   const {
@@ -23,6 +26,12 @@ export default function MaterialsPage() {
     authUser && ['owner', 'administrator', 'engineer'].includes(authUser.role)
   );
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<'catalog' | 'compare' | 'select' | 'incomplete'>('catalog');
+  const [compareIds, setCompareIds] = useState<string[]>([]);
+  const toggleCompare = (materialId: string) =>
+    setCompareIds((prev) =>
+      prev.includes(materialId) ? prev.filter((id) => id !== materialId) : prev.length >= 6 ? prev : [...prev, materialId]
+    );
 
   const {
     filteredMaterials,
@@ -127,6 +136,61 @@ export default function MaterialsPage() {
         </div>
       )}
 
+      {/* Phase 6 F3 workspace tabs */}
+      <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Materials workspace">
+        {(
+          [
+            ['catalog', 'Catalog'],
+            ['compare', `Compare${compareIds.length > 0 ? ` (${compareIds.length})` : ''}`],
+            ['select', 'Select for Shaft'],
+            ...(canWriteMaterials ? [['incomplete', 'Incomplete Review']] : []),
+          ] as Array<[typeof activeTab, string]>
+        ).map(([tab, label]) => (
+          <button
+            key={tab}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab}
+            data-testid={`materials-tab-${tab}`}
+            onClick={() => setActiveTab(tab)}
+            className={`px-3 py-1.5 rounded-[6px] border text-xs font-semibold ${
+              activeTab === tab
+                ? 'border-[#2563EB] bg-[#EFF6FF] dark:bg-[#1E3A5F] text-[#1D4ED8] dark:text-[#93C5FD]'
+                : 'border-[#E2E8F0] dark:border-[#334155] hover:border-[#2563EB]'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === 'compare' && (
+        <MaterialComparisonPanel
+          materials={filteredMaterials}
+          compareIds={compareIds}
+          onToggleCompare={toggleCompare}
+        />
+      )}
+
+      {activeTab === 'select' && (
+        <MaterialSelectionPanel
+          hasActiveProject={Boolean(activeProject)}
+          assigning={assigningMaterial}
+          onAssignToProject={assignMaterialToProject}
+        />
+      )}
+
+      {activeTab === 'incomplete' && canWriteMaterials && (
+        <IncompleteMaterialsPanel
+          onInspect={(materialId) => {
+            setInspectedMaterialId(materialId);
+            setActiveTab('catalog');
+          }}
+        />
+      )}
+
+      {activeTab === 'catalog' && (
+        <>
       {/* Search & Filters */}
       <div className="flex flex-wrap items-center gap-2.5">
         <MaterialSearch
@@ -144,6 +208,8 @@ export default function MaterialsPage() {
             inspectedMaterialId={inspectedMaterial?.id || ''}
             projectMaterialId={activeProjectMaterialId}
             onSelectInspect={setInspectedMaterialId}
+            compareIds={compareIds}
+            onToggleCompare={toggleCompare}
           />
         </div>
 
@@ -165,6 +231,8 @@ export default function MaterialsPage() {
           />
         </div>
       </div>
+        </>
+      )}
 
       <MaterialSelectionDialog
         isOpen={isAddDialogOpen}

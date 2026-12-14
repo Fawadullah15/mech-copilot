@@ -8,7 +8,7 @@ import {
 } from './analysisService.js';
 import { SHAFT_STATIC_SOLVER_VERSION } from '../../src/engineering/shaftStatic/index.ts';
 import { materials as systemMaterials } from '../../src/data/materials.ts';
-import { buildMaterialSnapshot, getMaterialPropertiesPg } from './materialIntelligence.js';
+import { buildMaterialSnapshot, getMaterialPropertiesPg, normalizeAnalysisMaterialSnapshot } from './materialIntelligence.js';
 import {
   cadGenerationService,
   CadGenerationError,
@@ -554,7 +554,7 @@ async function createQueuedCadJobPg(
   const selection = runMaterialId ? null : await getProjectMaterialSelectionPg(input.projectId);
   const cadMaterialId = runMaterialId || selection?.material_id || null;
   const cadMaterialSnapshot = runMaterialId
-    ? (run as any).materialSnapshot
+    ? normalizeAnalysisMaterialSnapshot((run as any).materialSnapshot)
     : selection
       ? parseJsonSafe(selection.material_snapshot_json, null)
       : null;

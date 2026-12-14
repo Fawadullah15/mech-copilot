@@ -135,6 +135,8 @@ export interface MaterialCompletenessDTO {
   yieldPassEligible: boolean;
   yieldBasis: string | null;
   yieldProvenanceTier: string | null;
+  yieldSizeRange?: string | null;
+  yieldSource?: string | null;
   /** Shaft-required properties that are missing (blocks yield-based PASS). */
   shaftBlockers: string[];
 }

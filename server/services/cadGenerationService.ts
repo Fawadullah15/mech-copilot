@@ -6,7 +6,7 @@ import { analysisService } from './analysisService.js';
 import { fileStorageService } from './fileStorageService.js';
 import { recordAuditEvent } from './auditService.js';
 import { resourceService } from './resourceService.js';
-import { buildMaterialSnapshot, materialIntelligence } from './materialIntelligence.js';
+import { buildMaterialSnapshot, materialIntelligence, normalizeAnalysisMaterialSnapshot } from './materialIntelligence.js';
 import {
   generateShaftViaOcpWorker,
   generateShaftViaOcpWorkerSync,
@@ -791,7 +791,7 @@ export class CadGenerationService {
       const selection = runMaterialId ? null : resourceService.getProjectMaterialSelection(input.projectId);
       const cadMaterialId = runMaterialId || selection?.materialId || null;
       const cadMaterialSnapshot = runMaterialId
-        ? (run as any).materialSnapshot
+        ? normalizeAnalysisMaterialSnapshot((run as any).materialSnapshot)
         : selection?.materialSnapshot || null;
 
       this.db

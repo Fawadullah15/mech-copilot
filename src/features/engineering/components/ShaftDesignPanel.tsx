@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { basisLabel, tierLabel, yieldBadge, yieldSizeRangeWarning } from '../../materials/materialUiHelpers';
 import { AlertTriangle, CheckCircle2, GitCompareArrows, History, Loader2, Play, XCircle } from 'lucide-react';
 import type { AnalysisRunDTO, Material } from '../../../types';
 import {
@@ -388,18 +389,41 @@ export default function ShaftDesignPanel({ projectId, allMaterials, designRuns, 
                   <option value="">Select material…</option>
                   {allMaterials.map((m) => (
                     <option key={m.id} value={m.id}>
-                      {m.name}{m.designation ? ` (${m.designation})` : ''} — Sy {m.yieldStrength} MPa
+                      {m.name}{m.designation ? ` (${m.designation})` : ''} — Sy {m.yieldStrength !== null && m.yieldStrength !== undefined ? `${m.yieldStrength} MPa` : 'unavailable'}
+                      {yieldBadge(m).tone === 'pass' ? ' · PASS-eligible' : yieldBadge(m).tone === 'preliminary' ? ' · preliminary' : ''}
                     </option>
                   ))}
                 </select>
                 {catalogMaterial && (
-                  <p className="text-[11px] text-[#64748B] mt-1">
-                    Sy {catalogMaterial.yieldStrength} MPa · Sut {catalogMaterial.tensileStrength} MPa · E {catalogMaterial.elasticModulus} GPa
-                    {catalogMaterial.specification ? ` · Source: ${catalogMaterial.specification}` : ' · Source not recorded in catalog'}
-                    {(catalogMaterial as any).verificationStatus && (catalogMaterial as any).verificationStatus !== 'verified'
-                      ? ' · Catalog verification: unverified (results preliminary)'
-                      : ''}
-                  </p>
+                  <div className="mt-1 space-y-1">
+                    <p className="text-[11px] text-[#64748B]">
+                      Sy {catalogMaterial.yieldStrength !== null && catalogMaterial.yieldStrength !== undefined ? `${catalogMaterial.yieldStrength} MPa` : 'unavailable'} · Sut {catalogMaterial.tensileStrength !== null && catalogMaterial.tensileStrength !== undefined ? `${catalogMaterial.tensileStrength} MPa` : 'unavailable'} · E {catalogMaterial.elasticModulus !== null && catalogMaterial.elasticModulus !== undefined ? `${catalogMaterial.elasticModulus} GPa` : 'unavailable'}
+                    </p>
+                    <p data-testid="sd-material-provenance" className="text-[11px] text-[#64748B]">
+                      <span
+                        className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold ${
+                          yieldBadge(catalogMaterial).tone === 'pass'
+                            ? 'bg-[#DCFCE7] text-[#15803D] dark:bg-[#052E16] dark:text-[#4ADE80]'
+                            : yieldBadge(catalogMaterial).tone === 'preliminary'
+                              ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                              : 'bg-[#F1F5F9] text-[#64748B] dark:bg-[#1B2942]'
+                        }`}
+                      >
+                        {yieldBadge(catalogMaterial).label}
+                      </span>{' '}
+                      Yield basis: {basisLabel(catalogMaterial.completeness?.yieldBasis)} · {tierLabel(catalogMaterial.completeness?.yieldProvenanceTier)}
+                      {catalogMaterial.condition ? ` · ${catalogMaterial.condition}` : ''}
+                      {catalogMaterial.specification ? ` · ${catalogMaterial.specification}` : ''}
+                      {yieldBadge(catalogMaterial).tone !== 'pass'
+                        ? ' · A verified PASS requires a sourced specified-minimum yield applicable to the diameter.'
+                        : ''}
+                    </p>
+                    {yieldSizeRangeWarning(catalogMaterial, Number(diameter) > 0 ? Number(diameter) : null) && (
+                      <p data-testid="sd-material-size-warning" className="text-[11px] text-amber-700 dark:text-amber-300">
+                        {yieldSizeRangeWarning(catalogMaterial, Number(diameter) > 0 ? Number(diameter) : null)}
+                      </p>
+                    )}
+                  </div>
                 )}
               </div>
             ) : (

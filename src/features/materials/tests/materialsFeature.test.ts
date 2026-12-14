@@ -118,3 +118,152 @@ describe('Materials Feature — Search, Filtering & Project Material API', () =>
     }
   });
 });
+
+import {
+  basisLabel,
+  formatPropertyValue,
+  pricingSummary,
+  yieldBadge,
+  yieldSizeRangeWarning,
+} from '../materialUiHelpers.ts';
+import type { MaterialPropertyDTO } from '../../../types';
+
+describe('Phase 6 F3 material UI helpers', () => {
+  const baseMaterial = (overrides: Partial<Material>): Material => ({
+    id: 'm1',
+    name: 'Test Steel',
+    category: 'Alloy Steel',
+    yieldStrength: 740,
+    tensileStrength: 930,
+    density: 7850,
+    elasticModulus: 205,
+    poissonsRatio: 0.3,
+    costCategory: 'Medium',
+    description: '',
+    ...overrides,
+  });
+
+  it('labels PASS eligibility only from sourced specified minima', () => {
+    const pass = baseMaterial({
+      completeness: {
+        availableProperties: ['yield_strength'],
+        missingProperties: [],
+        notApplicableProperties: [],
+        yieldPassEligible: true,
+        yieldBasis: 'minimum_specified',
+        yieldProvenanceTier: 'manufacturer',
+        shaftBlockers: [],
+      },
+    });
+    assert.equal(yieldBadge(pass).tone, 'pass');
+
+    const preliminary = baseMaterial({
+      completeness: {
+        availableProperties: ['yield_strength'],
+        missingProperties: [],
+        notApplicableProperties: [],
+        yieldPassEligible: false,
+        yieldBasis: 'typical',
+        yieldProvenanceTier: 'manufacturer',
+        shaftBlockers: [],
+      },
+    });
+    assert.equal(yieldBadge(preliminary).tone, 'preliminary');
+
+    const grayIron = baseMaterial({
+      yieldStrength: null,
+      completeness: {
+        availableProperties: ['tensile_strength'],
+        missingProperties: [],
+        notApplicableProperties: ['yield_strength'],
+        yieldPassEligible: false,
+        yieldBasis: 'not_applicable',
+        yieldProvenanceTier: 'verified',
+        shaftBlockers: ['Yield strength is not applicable'],
+      },
+    });
+    assert.equal(yieldBadge(grayIron).label, 'No yield (n/a)');
+  });
+
+  it('warns when the shaft diameter is outside the sourced yield size range', () => {
+    const yieldProp: MaterialPropertyDTO = {
+      id: 'p1',
+      materialId: 'm1',
+      propertyKey: 'yield_strength',
+      label: 'Yield strength',
+      value: 190,
+      valueMin: null,
+      valueMax: null,
+      designValue: 190,
+      unit: 'MPa',
+      basis: 'minimum_specified',
+      provenanceTier: 'verified',
+      sourceId: 's1',
+      source: null,
+      conditionLabel: 'Annealed',
+      productForm: 'bar',
+      sizeRange: '≤160 mm',
+      temperatureC: null,
+      isDesignBasis: true,
+      revision: 1,
+      notes: null,
+    };
+    const material = baseMaterial({ properties: [yieldProp] });
+    assert.equal(yieldSizeRangeWarning(material, 45), null);
+    assert.match(yieldSizeRangeWarning(material, 200) || '', /outside the sourced yield size range/);
+    assert.equal(yieldSizeRangeWarning(material, null), null);
+  });
+
+  it('formats property values with basis and never invents missing values', () => {
+    const rangeProp: MaterialPropertyDTO = {
+      id: 'p2',
+      materialId: 'm1',
+      propertyKey: 'yield_strength',
+      label: 'Yield strength',
+      value: null,
+      valueMin: 340,
+      valueMax: 610,
+      designValue: null,
+      unit: 'MPa',
+      basis: 'range',
+      provenanceTier: 'manufacturer',
+      sourceId: 's1',
+      source: null,
+      conditionLabel: null,
+      productForm: null,
+      sizeRange: null,
+      temperatureC: null,
+      isDesignBasis: false,
+      revision: 1,
+      notes: null,
+    };
+    assert.equal(formatPropertyValue(rangeProp), '340–610 MPa (range)');
+    assert.equal(basisLabel('minimum_specified'), 'specified minimum');
+    const missing = { ...rangeProp, basis: 'typical' as const, valueMin: null, valueMax: null };
+    assert.equal(formatPropertyValue(missing), 'Unavailable');
+  });
+
+  it('reports pricing as unavailable without dated quotations', () => {
+    assert.equal(pricingSummary(undefined).status, 'unavailable');
+    assert.equal(pricingSummary([]).status, 'unavailable');
+    const quoted = pricingSummary([
+      {
+        id: 'pr1',
+        materialId: 'm1',
+        amount: 450,
+        currency: 'PKR',
+        priceUnit: 'per_kg',
+        supplier: 'Lahore Steel Traders',
+        location: 'Lahore',
+        sourceId: null,
+        quotationDate: '2026-12-01',
+        productForm: 'round bar',
+        availabilityStatus: 'available',
+        notes: null,
+      },
+    ]);
+    assert.equal(quoted.status, 'quoted');
+    assert.match(quoted.label, /PKR 450 \/kg/);
+    assert.match(quoted.label, /2026-12-01/);
+  });
+});

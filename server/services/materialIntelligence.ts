@@ -267,11 +267,53 @@ export function computeCompleteness(properties: any[]): any {
     yieldPassEligible,
     yieldBasis: yieldProp?.basis ?? null,
     yieldProvenanceTier: yieldProp?.provenanceTier ?? null,
+    yieldSizeRange: yieldProp?.sizeRange ?? null,
+    yieldSource: yieldProp?.source
+      ? [yieldProp.source.organization, yieldProp.source.sourceName, yieldProp.source.documentId].filter(Boolean).join(' · ') || null
+      : null,
     shaftBlockers,
   };
 }
 
 /** Enriched, self-contained material snapshot preserved with analyses. */
+
+/**
+ * Normalize a saved analysis material snapshot (shaft-engine shape:
+ * yieldStrengthMPa/propertyBasis/source) into the CAD/report snapshot
+ * shape (yieldStrength + yieldProvenance) without inventing provenance:
+ * fields absent from the analysis record stay null.
+ */
+export function normalizeAnalysisMaterialSnapshot(snapshot: any): any {
+  if (!snapshot || typeof snapshot !== 'object') return snapshot;
+  if (snapshot.yieldProvenance) return snapshot;
+  const yieldMPa = snapshot.yieldStrengthMPa ?? snapshot.yieldStrength ?? null;
+  return {
+    ...snapshot,
+    yieldStrength: yieldMPa,
+    yieldProvenance: {
+      designValueMPa: yieldMPa,
+      basis: snapshot.propertyBasis ?? null,
+      provenanceTier:
+        snapshot.provenance === 'DATABASE_VERIFIED'
+          ? 'verified'
+          : snapshot.provenance === 'DATABASE_UNVERIFIED'
+            ? 'manufacturer'
+            : snapshot.provenance === 'USER_SUPPLIED'
+              ? 'user'
+              : null,
+      passEligible: snapshot.provenance === 'DATABASE_VERIFIED',
+      source: snapshot.source ?? snapshot.sourceDocument ?? snapshot.specification ?? null,
+      sizeRange:
+        snapshot.yieldSizeRange ??
+        (Array.isArray(snapshot.yieldOptions)
+          ? (snapshot.yieldOptions.find((o: any) => o?.isDesignBasis)?.sizeRange ??
+            snapshot.yieldOptions[0]?.sizeRange ??
+            null)
+          : null),
+    },
+  };
+}
+
 export function buildMaterialSnapshot(material: any, properties: any[]): any {
   const current = properties.filter((p) => p.isCurrent !== false);
   const yieldProp = designBasisProperty(current, 'yield_strength');

@@ -75,3 +75,42 @@ export async function selectProjectMaterialApi(
 }
 
 export { archiveMaterialApi, createMaterialApi, fetchMaterialsApi };
+
+import type {
+  IncompleteMaterialDTO,
+  MaterialComparisonDTO,
+  MaterialSelectionDTO,
+  ShaftSelectionRequest,
+} from '../types/materials.types';
+
+export async function compareMaterialsApi(
+  materialIds: string[],
+  propertyKeys?: string[]
+): Promise<MaterialComparisonDTO> {
+  const res = await authorizedFetch(`${API_BASE_URL}/api/resources/materials/compare`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ materialIds, ...(propertyKeys ? { propertyKeys } : {}) }),
+  });
+  return parseJsonOrThrow<MaterialComparisonDTO>(res, 'Failed to compare materials');
+}
+
+export async function selectMaterialsForShaftApi(
+  request: ShaftSelectionRequest
+): Promise<MaterialSelectionDTO> {
+  const res = await authorizedFetch(`${API_BASE_URL}/api/resources/materials/select-for-shaft`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+  });
+  return parseJsonOrThrow<MaterialSelectionDTO>(res, 'Failed to evaluate material candidates');
+}
+
+export async function fetchIncompleteMaterialsApi(): Promise<IncompleteMaterialDTO[]> {
+  const res = await authorizedFetch(`${API_BASE_URL}/api/resources/materials/incomplete`);
+  const data = await parseJsonOrThrow<{ materials?: IncompleteMaterialDTO[] } | IncompleteMaterialDTO[]>(
+    res,
+    'Failed to load incomplete material records'
+  );
+  return Array.isArray(data) ? data : data.materials || [];
+}

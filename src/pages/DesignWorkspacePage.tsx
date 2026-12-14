@@ -39,6 +39,7 @@ import {
 import { STANDARDS_REGISTRY } from '../standards';
 import { isCompleteMaterial } from '../types';
 import { UploadedCadViewport3D } from '../components/cad/UploadedCadViewport3D';
+import CadMaterialPanel from '../components/cad/CadMaterialPanel';
 import {
   fetchProjectCadModelsApi,
   fetchCadModelByIdApi,
@@ -1060,6 +1061,19 @@ export default function DesignWorkspacePage() {
             </span>
           )}
         </div>
+
+        {activeProject && activeCadModel && (
+          <CadMaterialPanel
+            projectId={activeProject.id}
+            model={activeCadModel}
+            materials={allMaterials}
+            canWrite={Boolean(authUser && authUser.role !== 'viewer')}
+            onAssigned={(updated) => {
+              setActiveCadModel(updated);
+              setCadModels((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+            }}
+          />
+        )}
 
         {/* 3D / 2D Viewport Canvas Body */}
         <div className="flex-1 min-h-0 min-w-0 flex flex-col lg:flex-row relative overflow-hidden">

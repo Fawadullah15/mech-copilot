@@ -138,8 +138,49 @@ outdated marking, CAD assignment without geometry change, and Copilot
 tool gating. The pg-core suite adds Postgres compare/select, Copilot
 material tools and CAD assignment tests.
 
-## Remaining slices
+## F3 — Materials UI and integration (complete)
 
-- F3: Materials Library UI completion (comparison, selection workflow,
-  per-property sources, pricing, incomplete review), CAD/engineering
-  integration, 15-step workflow verification.
+- Materials workspace tabs: Catalog / Compare / Select for Shaft /
+  Incomplete Review (engineer+). Catalog cards carry PASS-eligibility
+  badges and compare checkboxes (2–6); missing values render as
+  "Unavailable", never as invented numbers.
+- Material details: per-property sourced table (value with basis,
+  provenance tier, condition/product form/size range, source link,
+  revision, design-basis marker), completeness (missing / not
+  applicable / shaft blockers), and supplier pricing shown only as
+  dated quotations or explicitly unavailable.
+- Comparison view: property-by-property table from the deterministic
+  engine with explicit missing/N/A, per-value basis/tier/source,
+  incompatible-condition flags, deterministic trade-offs, scope
+  warnings. No scores.
+- Selection workflow: shaft requirements form → eligible/ineligible
+  candidates with diameters, FoS, mass, yield provenance and reasons;
+  ordering criterion stated verbatim; assignment to the active project
+  only on the user's explicit click.
+- Incomplete review: records without property-level sources with
+  missing properties and shaft blockers, linked back to inspection.
+- CAD workspace: assigned-material panel showing the preserved
+  snapshot (yield, basis, PASS eligibility, source, size range,
+  property version) with an assign/change control; server warnings
+  surface in place; the no-geometry-change / no-FEA note is always
+  visible. Analysis-derived CAD snapshots are normalized to the same
+  provenance shape as explicit assignments.
+- Engineering shaft panel: material options carry PASS-eligible /
+  preliminary markers; the selected material shows yield basis,
+  provenance tier, condition and source, plus a live size-range
+  warning when the entered diameter falls outside the sourced yield
+  range (completeness now carries yieldSizeRange/yieldSource).
+- Saved shaft-design runs preserve the full sourced material record
+  (source, condition, product form, property version, yield options,
+  property records) in their material snapshot.
+- Presentation honesty rules live in `materialUiHelpers.ts` and are
+  unit-tested; the full F3 workflow (catalog → sourced details →
+  compare → select → assign → shaft PASS → CAD with material →
+  CAD material change with mismatch warning → engineering badges and
+  size-range warning) was verified live in a browser against the
+  running app.
+- Draft-reuse identity fix: requirement-draft fingerprints are now
+  derived from the structured requirements state, so the same
+  requirements arriving through provider tool calls or the
+  deterministic fallback reuse the existing draft (pg-core CI fix),
+  with a regression test.

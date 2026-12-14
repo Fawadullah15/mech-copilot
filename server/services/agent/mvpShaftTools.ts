@@ -552,6 +552,59 @@ function computeDraftFingerprint(payload: unknown): string {
  * existing unconfirmed draft instead of minting a new draft ID. Falls back
  * to the raw engine input when validation produced no normalized result.
  */
+/**
+ * Draft identity from the structured requirements themselves. The same
+ * user requirements can reach the validator through different tool-arg
+ * shapes (provider tool call vs deterministic fallback) and material
+ * aliases; the requirements state is the stable identity, so unchanged
+ * requirements reuse the existing draft instead of minting a new ID.
+ */
+function computeRequirementsFingerprint(
+  requirementsState?: import('../requirementsEngine.js').StructuredRequirements | null
+): string | null {
+  const fields = requirementsState?.fields;
+  if (!fields || Object.keys(fields).length === 0) return null;
+  const round = (n: number | null | undefined) =>
+    typeof n === 'number' && Number.isFinite(n) ? Math.round(n * 1e6) / 1e6 : null;
+  const num = (field: string) => {
+    const v = (fields as any)[field]?.value;
+    return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+  };
+  const unit = (field: string) => (fields as any)[field]?.unit as string | undefined;
+  const powerKw = num('power') === undefined ? null : unit('power') === 'W' ? num('power')! / 1000 : num('power')!;
+  const speedRpm =
+    num('speed') === undefined ? null : unit('speed') === 'rad/s' ? (num('speed')! * 60) / (2 * Math.PI) : num('speed')!;
+  const torqueNm =
+    num('torque') !== undefined
+      ? unit('torque') === 'Nmm' || unit('torque') === 'N·mm'
+        ? num('torque')! / 1000
+        : num('torque')!
+      : powerKw !== null && speedRpm
+        ? (60 * powerKw * 1000) / (2 * Math.PI * speedRpm)
+        : null;
+  const material = ((fields as any).material?.value || {}) as Record<string, any>;
+  return computeDraftFingerprint({
+    source: 'structured-requirements',
+    operation: requirementsState?.operation ?? null,
+    powerKw: round(powerKw),
+    speedRpm: round(speedRpm),
+    torqueNm: round(torqueNm),
+    bendingMomentNm: round(num('bendingMoment') ?? null),
+    transverseForceN: round(num('transverseForce') ?? null),
+    axialForceN: round(num('axialForce') ?? null),
+    diameterMm: round(num('diameter') ?? null),
+    lengthMm: round(num('length') ?? null),
+    targetSafetyFactor: round(num('targetSafetyFactor') ?? null),
+    materialId: material.materialId ?? null,
+    materialName: typeof material.name === 'string' ? material.name.trim().toLowerCase() : null,
+    materialYieldMPa: round(material.yieldStrengthMPa ?? null),
+    sections: (requirementsState?.sections || []).map((s: any) => ({
+      diameterMm: round(s.diameterMm ?? null),
+      lengthMm: round(s.lengthMm ?? null),
+    })),
+  });
+}
+
 function computeCanonicalDraftFingerprint(engineInput: ShaftStaticInput, validation: { validated?: any }): string {
   const v = validation?.validated;
   if (!v) return computeDraftFingerprint(engineInput);
@@ -1359,7 +1412,7 @@ export function executeMvpShaftTool(
 
       const now = new Date().toISOString();
       const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
-      const fingerprint = computeCanonicalDraftFingerprint(engineInput, validation);
+      const fingerprint = computeRequirementsFingerprint(ctx.requirementsState) ?? computeCanonicalDraftFingerprint(engineInput, validation);
       const fieldProvenance = buildDraftFieldProvenance(d, ctx.requirementsState);
 
       // Idempotent re-validation: unchanged requirements reuse the existing
@@ -2533,7 +2586,7 @@ export async function executeMvpShaftToolAsync(
           : 'INVALID';
 
       const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
-      const fingerprint = computeCanonicalDraftFingerprint(engineInput, validation);
+      const fingerprint = computeRequirementsFingerprint(ctx.requirementsState) ?? computeCanonicalDraftFingerprint(engineInput, validation);
       const fieldProvenance = buildDraftFieldProvenance(d, ctx.requirementsState);
 
       // Idempotent re-validation (mirrors the SQLite executor): unchanged

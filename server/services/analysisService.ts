@@ -738,6 +738,14 @@ export class AnalysisService {
                 propertyBasis: material.propertyBasis,
                 dataQualityStatus: material.dataQualityStatus,
                 sourceDocument: material.sourceDocument,
+                // Phase 6: preserve the full sourced material record with
+                // the saved calculation (values, basis, sources, version).
+                source: material.sourceDocument ?? material.specification ?? null,
+                condition: material.condition ?? null,
+                productForm: material.productForm ?? null,
+                propertyVersion: material.propertyVersion ?? null,
+                yieldOptions: material.yieldOptions ?? [],
+                properties: material.properties ?? [],
               }
             : {}),
           ...(material.pinion ? { pinion: material.pinion } : {}),
