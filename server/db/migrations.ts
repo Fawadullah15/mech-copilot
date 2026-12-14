@@ -28,6 +28,8 @@ import { migration027_phase6_material_provenance_audit } from './migration027.js
 import { migration028_project_material_selections } from './migration028.js';
 import { migration029_cad_stl_exports } from './migration029.js';
 import { migration030_project_requirements } from './migration030.js';
+import { migration031_cad_jobs } from './migration031.js';
+import { migration032_message_prose_verification } from './migration032.js';
 
 export interface Migration {
   version: number;
@@ -875,6 +877,8 @@ export const migrations: Migration[] = [
   { version: 28, name: '028_project_material_selections', up: migration028_project_material_selections },
   { version: 29, name: '029_cad_stl_exports', up: migration029_cad_stl_exports },
   { version: 30, name: '030_project_requirements', up: migration030_project_requirements },
+  { version: 31, name: '031_cad_jobs', up: migration031_cad_jobs },
+  { version: 32, name: '032_message_prose_verification', up: migration032_message_prose_verification },
 ];
 
 export function ensureMigrationTable(database: DatabaseSync): void {

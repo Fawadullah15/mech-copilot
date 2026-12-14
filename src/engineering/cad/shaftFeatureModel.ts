@@ -327,6 +327,16 @@ export function validateShaftFeatureModel(model: ShaftFeatureModel): FeatureMode
             rationale: 'Fillet radius cannot exceed the radial shoulder height or adjacent section length.',
             recommendedAction: `Reduce filletRadiusMm below ${Math.min(stepHeight, left.lengthMm, right.lengthMm).toFixed(2)} mm.`,
           });
+        } else if ((r as number) >= Math.min(left.diameterMm, right.diameterMm) / 2) {
+          errors.push({
+            featureId: feat.featureId,
+            constraintId: 'FILLET_RADIUS_EXCEEDS_SECTION_RADIUS',
+            actualValue: `R=${r} mm, minSectionRadius=${Math.min(left.diameterMm, right.diameterMm) / 2} mm`,
+            expectedCondition: 'filletRadiusMm < min(radius of adjacent sections)',
+            rationale:
+              'A shoulder fillet larger than the smaller adjacent section radius is geometrically impossible: the fillet arc would consume the entire smaller section face.',
+            recommendedAction: `Reduce filletRadiusMm below ${(Math.min(left.diameterMm, right.diameterMm) / 2).toFixed(2)} mm.`,
+          });
         }
       } else if (feat.transitionKind === 'chamfer') {
         const c = feat.chamferSizeMm;
@@ -338,6 +348,19 @@ export function validateShaftFeatureModel(model: ShaftFeatureModel): FeatureMode
             expectedCondition: '0 < chamferSizeMm < stepHeight',
             rationale: 'Chamfer size must be positive and smaller than the radial shoulder height.',
             recommendedAction: `Specify chamferSizeMm between 0 and ${stepHeight.toFixed(2)} mm.`,
+          });
+        } else if (
+          (c as number) >= Math.min(left.diameterMm, right.diameterMm) / 2 ||
+          (c as number) >= Math.min(left.lengthMm, right.lengthMm)
+        ) {
+          errors.push({
+            featureId: feat.featureId,
+            constraintId: 'CHAMFER_EXCEEDS_SECTION',
+            actualValue: `C=${c} mm, minSectionRadius=${Math.min(left.diameterMm, right.diameterMm) / 2} mm, minSectionLength=${Math.min(left.lengthMm, right.lengthMm)} mm`,
+            expectedCondition: 'chamferSizeMm < min(adjacent section radii) and < min(adjacent section lengths)',
+            rationale:
+              'A chamfer larger than the smaller adjacent section radius or length cannot be cut into the shoulder without destroying the adjacent section.',
+            recommendedAction: `Reduce chamferSizeMm below ${Math.min(Math.min(left.diameterMm, right.diameterMm) / 2, left.lengthMm, right.lengthMm).toFixed(2)} mm.`,
           });
         }
       } else {
@@ -516,6 +539,28 @@ export function validateShaftFeatureModel(model: ShaftFeatureModel): FeatureMode
           expectedCondition: 'widthMm > 0, depthMm > 0, lengthMm > 0',
           rationale: 'Keyway width, shaft depth t1, and length must be strictly positive.',
           recommendedAction: 'Provide positive finite DIN 6885-1 keyway dimensions.',
+        });
+      }
+
+      if (Number.isFinite(feat.widthMm) && feat.widthMm >= sec.diameterMm) {
+        errors.push({
+          featureId: feat.featureId,
+          constraintId: 'KEYWAY_WIDTH_EXCEEDS_DIAMETER',
+          actualValue: `width=${feat.widthMm} mm, diameter=${sec.diameterMm} mm`,
+          expectedCondition: `widthMm < ${sec.diameterMm} mm`,
+          rationale: 'A keyway wider than the shaft section diameter cannot be cut into the section.',
+          recommendedAction: 'Reduce keyway widthMm or increase the section diameter.',
+        });
+      }
+
+      if (Number.isFinite(feat.lengthMm) && feat.lengthMm > sec.lengthMm) {
+        errors.push({
+          featureId: feat.featureId,
+          constraintId: 'KEYWAY_LENGTH_EXCEEDS_SECTION',
+          actualValue: `length=${feat.lengthMm} mm, sectionLength=${sec.lengthMm} mm`,
+          expectedCondition: `lengthMm <= ${sec.lengthMm} mm`,
+          rationale: 'A keyway cannot be longer than its parent shaft section.',
+          recommendedAction: 'Reduce keyway lengthMm or lengthen the parent section.',
         });
       }
 

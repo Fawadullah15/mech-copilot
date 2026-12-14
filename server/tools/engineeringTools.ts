@@ -24,6 +24,12 @@ import { createDesignVersion, getVersionsByProjectId } from '../services/version
 import { resolveEngineeringMaterial } from '../services/resourceService.js';
 import { componentService } from '../services/componentService.js';
 import { analysisService } from '../services/analysisService.js';
+import { runShaftDesignCalculation } from '../../src/engineering/index.ts';
+import {
+  buildShaftDesignInputFromToolArgs,
+  catalogMaterialSnapshot,
+} from '../services/shaftDesignService.js';
+import { isPostgresEnabled } from '../db/pgClient.js';
 import { projectHistoryService } from '../services/projectHistoryService.js';
 import { exportProjectDrawing } from '../services/drawingExportService.js';
 import { createConversation, updateConversationContext } from '../services/conversationService.js';
@@ -83,8 +89,33 @@ export const createProjectSchema = z.object({
 });
 
 export const getProjectSchema = z.object({
-  projectId: z.string().optional().describe('Project identifier. Defaults to active or most recent project.'),
+  projectId: z.string().optional().describe('Project identifier. Defaults to the active project in conversation context only; no project is ever substituted.'),
   name: z.string().optional().describe('Optional project name lookup if ID is unknown.'),
+});
+
+export const runShaftDesignSchema = z.object({
+  projectId: z.string().optional().describe('Target project identifier (defaults to the active project in context)'),
+  powerKw: z.number().optional().describe('Transmitted power in kW (with speedRpm, torque is derived)'),
+  speedRpm: z.number().optional().describe('Rotational speed in RPM'),
+  torqueNm: z.number().optional().describe('Transmitted torque in N·m (alternative to power+speed; conflicts are rejected)'),
+  bendingMomentNm: z.number().optional().describe('Bending moment in N·m'),
+  transverseForceN: z.number().optional().describe('Transverse force in N (requires spanMm to derive bending moment)'),
+  spanMm: z.number().optional().describe('Bearing span in mm'),
+  supportModel: z.enum(['simply_supported_central', 'cantilever_end']).optional().describe('Support model for force-to-moment derivation'),
+  axialForceN: z.number().optional().describe('Axial force in N (positive = tensile)'),
+  diameterMm: z.number().optional().describe('Shaft diameter in mm (omit for sizing-only mode)'),
+  lengthMm: z.number().optional().describe('Shaft length in mm'),
+  sections: z.array(z.object({
+    diameterMm: z.number().describe('Section diameter in mm'),
+    lengthMm: z.number().describe('Section length in mm'),
+  })).optional().describe('Multiple shaft sections (alternative to diameterMm/lengthMm)'),
+  materialId: z.string().optional().describe('Catalog material identifier'),
+  manualYieldStrengthMPa: z.number().optional().describe('User-supplied yield strength in MPa (manual material)'),
+  manualUltimateTensileStrengthMPa: z.number().optional().describe('User-supplied ultimate tensile strength in MPa'),
+  manualElasticModulusGPa: z.number().optional().describe('User-supplied elastic modulus in GPa'),
+  manualMaterialName: z.string().optional().describe('Name for the user-supplied material'),
+  targetSafetyFactor: z.number().optional().describe('Required factor of safety (never defaulted)'),
+  criterion: z.enum(['von_mises', 'tresca']).optional().describe('Failure criterion'),
 });
 
 export const updateProjectSchema = z.object({
@@ -1196,6 +1227,13 @@ export const toolMetadataRegistry: Record<string, ToolMetadata> = {
     name: 'run_complete_shaft_analysis',
     category: 'Engineering Calculations',
     description: 'Executes complete end-to-end deterministic solid mechanics pipeline (torsion, bending, combined stresses, FoS, deflection).',
+    permission: 'READ_ONLY',
+    requiresApproval: false,
+  },
+  run_shaft_design: {
+    name: 'run_shaft_design',
+    category: 'Shaft Design',
+    description: 'Runs the deterministic solid circular shaft design engine (shaft-design/1.0.0): power/torque operating point with conflict detection, bending/torsional/axial stresses, von Mises or Tresca criterion, factor of safety against target, required/selected/standardized diameters with re-verification. PASS/FAIL results are saved to the target project; INCOMPLETE/INVALID results name the missing or invalid inputs and save nothing.',
     permission: 'READ_ONLY',
     requiresApproval: false,
   },
@@ -2613,6 +2651,48 @@ export const engineeringTools = [
   {
     type: 'function' as const,
     function: {
+      name: 'run_shaft_design',
+      description: 'Runs the deterministic solid circular shaft design engine (shaft-design/1.0.0) for the target project and saves PASS/FAIL results as an immutable analysis run. Provide either torqueNm or powerKw+speedRpm; provide materialId or manualYieldStrengthMPa; targetSafetyFactor is required. Missing inputs return INPUT_INCOMPLETE naming them — never invent values.',
+      parameters: {
+        type: 'object',
+        properties: {
+          projectId: { type: 'string', description: 'Project ID (defaults to active project)' },
+          powerKw: { type: 'number', description: 'Transmitted power in kW' },
+          speedRpm: { type: 'number', description: 'Rotational speed in RPM' },
+          torqueNm: { type: 'number', description: 'Transmitted torque in N·m' },
+          bendingMomentNm: { type: 'number', description: 'Bending moment in N·m' },
+          transverseForceN: { type: 'number', description: 'Transverse force in N' },
+          spanMm: { type: 'number', description: 'Bearing span in mm' },
+          supportModel: { type: 'string', enum: ['simply_supported_central', 'cantilever_end'], description: 'Support model for force-to-moment derivation' },
+          axialForceN: { type: 'number', description: 'Axial force in N (positive = tensile)' },
+          diameterMm: { type: 'number', description: 'Shaft diameter in mm (omit for sizing-only mode)' },
+          lengthMm: { type: 'number', description: 'Shaft length in mm' },
+          sections: {
+            type: 'array',
+            description: 'Multiple shaft sections',
+            items: {
+              type: 'object',
+              properties: {
+                diameterMm: { type: 'number', description: 'Section diameter in mm' },
+                lengthMm: { type: 'number', description: 'Section length in mm' },
+              },
+              required: ['diameterMm', 'lengthMm'],
+            },
+          },
+          materialId: { type: 'string', description: 'Catalog material ID' },
+          manualYieldStrengthMPa: { type: 'number', description: 'User-supplied yield strength in MPa' },
+          manualUltimateTensileStrengthMPa: { type: 'number', description: 'User-supplied ultimate tensile strength in MPa' },
+          manualElasticModulusGPa: { type: 'number', description: 'User-supplied elastic modulus in GPa' },
+          manualMaterialName: { type: 'string', description: 'Name for the user-supplied material' },
+          targetSafetyFactor: { type: 'number', description: 'Required factor of safety' },
+          criterion: { type: 'string', enum: ['von_mises', 'tresca'], description: 'Failure criterion' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
       name: 'validate_design_results',
       description: 'Verifies all calculated stresses, FoS, deflection, and slopes against standard mechanical engineering limits.',
       parameters: {
@@ -3519,7 +3599,72 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // TOOL: create_project
     // ------------------------------------------------------------------------
     if (name === 'create_project') {
-      const parsed = createProjectSchema.parse(args);
+      const parsedResult = createProjectSchema.safeParse(args);
+      if (!parsedResult.success) {
+        const invalidInputs = parsedResult.error.issues.map((issue) => ({
+          parameter: issue.path.join('.') || 'arguments',
+          reason: issue.message,
+        }));
+        return JSON.stringify({
+          success: false,
+          code: 'INPUT_INVALID',
+          tool: name,
+          invalidInputs,
+          error: `Invalid project inputs: ${invalidInputs.map((i) => `${i.parameter} (${i.reason})`).join('; ')}. No project was created.`,
+        }, null, 2);
+      }
+      const parsed = parsedResult.data;
+
+      // Only explicitly provided, valid engineering values are saved.
+      // Nothing is defaulted: a project created from a vague request is a
+      // Draft with only the inputs the user actually supplied.
+      const providedParams: Record<string, any> = {};
+      const invalidProvided: Array<{ parameter: string; reason: string }> = [];
+      const numericRules: Array<{ key: string; rule: 'positive' | 'nonnegative' | 'finite' }> = [
+        { key: 'diameter', rule: 'positive' },
+        { key: 'length', rule: 'positive' },
+        { key: 'torque', rule: 'nonnegative' },
+        { key: 'force', rule: 'nonnegative' },
+        { key: 'rpm', rule: 'nonnegative' },
+        { key: 'safetyFactor', rule: 'positive' },
+        { key: 'temperature', rule: 'finite' },
+        { key: 'deflectionLimitRatio', rule: 'positive' },
+      ];
+      for (const { key, rule } of numericRules) {
+        const value = (parsed as Record<string, any>)[key];
+        if (value === undefined) continue;
+        if (typeof value !== 'number' || !Number.isFinite(value) || (rule === 'positive' && value <= 0) || (rule === 'nonnegative' && value < 0)) {
+          invalidProvided.push({ parameter: key, reason: `must be a finite ${rule === 'finite' ? '' : rule + ' '}number` });
+        } else {
+          providedParams[key] = value;
+        }
+      }
+      if (parsed.materialId !== undefined) {
+        if (typeof parsed.materialId !== 'string' || parsed.materialId.trim() === '') {
+          invalidProvided.push({ parameter: 'materialId', reason: 'must be a non-empty material identifier' });
+        } else {
+          providedParams.materialId = parsed.materialId;
+        }
+      }
+      if (parsed.criterion !== undefined) {
+        providedParams.criterion = parsed.criterion;
+      }
+      if (invalidProvided.length > 0) {
+        return JSON.stringify({
+          success: false,
+          code: 'INPUT_INVALID',
+          tool: name,
+          invalidInputs: invalidProvided,
+          error: `Invalid engineering inputs: ${invalidProvided.map((i) => `${i.parameter} (${i.reason})`).join('; ')}. No project was created and no values were substituted.`,
+        }, null, 2);
+      }
+      const identifiedInputs = Object.keys(providedParams);
+      const missingInputs: string[] = [];
+      if (providedParams.materialId === undefined) missingInputs.push('materialId');
+      if (providedParams.diameter === undefined) missingInputs.push('diameter');
+      if (providedParams.length === undefined) missingInputs.push('length');
+      if (providedParams.torque === undefined && providedParams.rpm === undefined) missingInputs.push('torqueOrPowerSpeed');
+      if (providedParams.safetyFactor === undefined) missingInputs.push('safetyFactor');
       const similar = findSimilarProjectsByName(parsed.name, {
         workspaceIds: context?.workspaceIds,
         userId: context?.userId,
@@ -3528,6 +3673,13 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         (p) => p.name.trim().toLowerCase() === parsed.name.trim().toLowerCase()
       );
       if (exactExisting && parsed.reuseExisting) {
+        const existingParams = (exactExisting as any).parameters || {};
+        const existingMissing: string[] = [];
+        if (existingParams.materialId === undefined) existingMissing.push('materialId');
+        if (existingParams.diameter === undefined) existingMissing.push('diameter');
+        if (existingParams.length === undefined) existingMissing.push('length');
+        if (existingParams.torque === undefined && existingParams.rpm === undefined) existingMissing.push('torqueOrPowerSpeed');
+        if (existingParams.safetyFactor === undefined) existingMissing.push('safetyFactor');
         return JSON.stringify({
           success: true,
           alreadyExists: true,
@@ -3535,38 +3687,27 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           permission: meta.permission,
           projectId: exactExisting.id,
           project: exactExisting,
+          identifiedInputs: Object.keys(existingParams),
+          missingInputs: existingMissing,
           action: {
             type: 'project_opened',
             projectId: exactExisting.id,
             project: exactExisting,
           },
-          message: `Existing project "${exactExisting.name}" (${exactExisting.id}) found and opened.`,
+          message: `Existing project "${exactExisting.name}" (${exactExisting.id}) found and opened.${existingMissing.length > 0 ? ` Still needed before analysis: ${existingMissing.join(', ')}.` : ''}`,
         }, null, 2);
       }
 
       const projId = `proj-${Date.now()}`;
-      const defaultParams = {
-        materialId: parsed.materialId || 'aisi-4140',
-        diameter: parsed.diameter || 45,
-        length: parsed.length || 320,
-        torque: parsed.torque ?? 500,
-        force: parsed.force ?? 2500,
-        rpm: parsed.rpm ?? 1450,
-        safetyFactor: parsed.safetyFactor || 2.0,
-        temperature: parsed.temperature ?? 20,
-        criterion: parsed.criterion || 'Von Mises',
-        deflectionLimitRatio: parsed.deflectionLimitRatio || 1000,
-      };
-
       const newProj = createProject({
         id: projId,
         name: parsed.name,
-        description: parsed.description || 'Parametric Mechanical Engineering System',
+        description: parsed.description || '',
         type: parsed.type || parsed.engineeringCategory || 'Shaft Design',
         engineeringCategory: parsed.engineeringCategory || parsed.type || 'Shaft Design',
         tags: parsed.tags || [],
         idempotencyKey: parsed.idempotencyKey,
-        parameters: defaultParams,
+        parameters: providedParams,
         ownerId: context?.userId,
         workspaceId: context?.workspaceId,
       });
@@ -3577,13 +3718,18 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         permission: meta.permission,
         projectId: newProj.id,
         project: newProj,
+        identifiedInputs,
+        missingInputs,
         similarProjectsFound: similar.map((s) => ({ id: s.id, name: s.name, status: s.status })),
         action: {
           type: 'project_created',
           projectId: newProj.id,
           project: newProj,
         },
-        message: `Project "${newProj.name}" created with ID ${newProj.id} (Status: ${newProj.status}).`,
+        message:
+          `Project "${newProj.name}" created with ID ${newProj.id} (Status: ${newProj.status}) with only user-supplied values` +
+          `${identifiedInputs.length > 0 ? ` (${identifiedInputs.join(', ')})` : ' (no engineering parameters yet)'}.` +
+          `${missingInputs.length > 0 ? ` Still needed before analysis: ${missingInputs.join(', ')}.` : ' All core shaft inputs are present.'}`,
       }, null, 2);
     }
 
@@ -3604,11 +3750,12 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         targetId = context?.projectId;
       }
       if (!targetId) {
-        const all = listScopedProjects();
-        if (all.length > 0) targetId = all[0].id;
-      }
-      if (!targetId) {
-        return JSON.stringify({ success: false, error: 'No active project found in database.' });
+        return JSON.stringify({
+          success: false,
+          code: 'NO_ACTIVE_PROJECT',
+          tool: name,
+          error: 'No project specified and no active project in context. Specify a projectId or open a project first.',
+        }, null, 2);
       }
 
       const proj = getProjectById(targetId);
@@ -3634,13 +3781,14 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'update_project' || name === 'update_project_parameters') {
       const parsed = updateProjectSchema.parse(args);
-      let targetId = parsed.projectId || context?.projectId;
+      const targetId = parsed.projectId || context?.projectId;
       if (!targetId) {
-        const all = listScopedProjects();
-        if (all.length > 0) targetId = all[0].id;
-      }
-      if (!targetId) {
-        return JSON.stringify({ success: false, error: 'No project found to update.' });
+        return JSON.stringify({
+          success: false,
+          code: 'NO_ACTIVE_PROJECT',
+          tool: name,
+          error: 'No project specified and no active project in context. Specify a projectId or open a project first.',
+        }, null, 2);
       }
 
       const paramKeys = new Set([
@@ -4551,19 +4699,31 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         .filter((k) => params[k] !== undefined && params[k] !== null).length;
       const completionPercentage = Math.round((filledCount / 7) * 100);
 
-      const d = params.diameter || 45;
-      const L = params.length || 320;
-      const T = params.torque || 500;
-      const F = params.force || 12000;
-      const mat = materials.find((m) => m.id === params.materialId) || materials[0];
-      const Sy = mat.yieldStrength;
-      const M = (F * (L / 1000)) / 4;
-      const sigmaB = (32 * M * 1000) / (Math.PI * Math.pow(d, 3));
-      const tau = (16 * T * 1000) / (Math.PI * Math.pow(d, 3));
-      const sigmaVm = Math.sqrt(Math.pow(sigmaB, 2) + 3 * Math.pow(tau, 2));
-      const fos = Math.round((Sy / sigmaVm) * 100) / 100;
-      const targetFoS = params.safetyFactor || 2.0;
-      const validationState = fos >= targetFoS ? 'VALID' : 'WARNING';
+      // Factor of safety is only computed from stored project values.
+      // Missing inputs yield an INCOMPLETE status — never a baseline case.
+      const mat = params.materialId ? materials.find((m) => m.id === params.materialId) : undefined;
+      const missingStatusInputs: string[] = [];
+      if (!(Number(params.diameter) > 0)) missingStatusInputs.push('diameter');
+      if (!(Number(params.length) > 0)) missingStatusInputs.push('length');
+      if (params.torque === undefined || params.torque === null) missingStatusInputs.push('torque');
+      if (params.force === undefined || params.force === null) missingStatusInputs.push('force');
+      if (!mat) missingStatusInputs.push('materialId');
+      if (params.safetyFactor === undefined || params.safetyFactor === null) missingStatusInputs.push('safetyFactor');
+
+      let fos: number | null = null;
+      let validationState = 'INCOMPLETE';
+      if (missingStatusInputs.length === 0 && mat) {
+        const d = Number(params.diameter);
+        const L = Number(params.length);
+        const T = Number(params.torque);
+        const F = Number(params.force);
+        const M = (F * (L / 1000)) / 4;
+        const sigmaB = (32 * M * 1000) / (Math.PI * Math.pow(d, 3));
+        const tau = (16 * T * 1000) / (Math.PI * Math.pow(d, 3));
+        const sigmaVm = Math.sqrt(Math.pow(sigmaB, 2) + 3 * Math.pow(tau, 2));
+        fos = sigmaVm > 0 ? Math.round((mat.yieldStrength / sigmaVm) * 100) / 100 : null;
+        validationState = fos !== null && fos >= Number(params.safetyFactor) ? 'VALID' : 'WARNING';
+      }
 
       return JSON.stringify({
         success: true,
@@ -4575,7 +4735,8 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         validationState,
         completionPercentage,
         factorOfSafety: fos,
-        targetSafetyFactor: targetFoS,
+        targetSafetyFactor: params.safetyFactor ?? null,
+        missingInputs: missingStatusInputs,
         parameters: p.parameters,
         lastModified: p.lastModified,
       }, null, 2);
@@ -5470,6 +5631,109 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
               ? 'No applied load: factor of safety is undefined.'
               : undefined,
       }, null, 2);
+    }
+
+    if (name === 'run_shaft_design') {
+      const parsedResult = runShaftDesignSchema.safeParse(args);
+      if (!parsedResult.success) {
+        const invalidInputs = parsedResult.error.issues.map((issue) => ({
+          parameter: issue.path.join('.') || 'arguments',
+          reason: issue.message,
+        }));
+        return JSON.stringify({
+          success: false,
+          code: 'INPUT_INVALID',
+          tool: name,
+          status: 'INVALID',
+          saved: false,
+          invalidInputs,
+          error: `Invalid shaft design inputs: ${invalidInputs.map((i) => `${i.parameter} (${i.reason})`).join('; ')}.`,
+        }, null, 2);
+      }
+      const parsed = parsedResult.data;
+      const targetProject = resolveTargetProject(parsed.projectId);
+      if (!targetProject) {
+        return JSON.stringify({
+          success: false,
+          code: 'NO_ACTIVE_PROJECT',
+          tool: name,
+          status: 'INCOMPLETE',
+          saved: false,
+          error: 'No project specified and no active project in context. Specify a projectId or open a project first; no project was substituted.',
+        }, null, 2);
+      }
+      if (isPostgresEnabled()) {
+        return JSON.stringify({
+          success: false,
+          code: 'NOT_AVAILABLE_IN_PG_MODE',
+          tool: name,
+          status: 'INCOMPLETE',
+          saved: false,
+          error: 'run_shaft_design tool persistence is not available in Postgres mode through the synchronous tool executor; use POST /api/projects/:id/shaft-design/run.',
+        }, null, 2);
+      }
+
+      const designInput = {
+        ...buildShaftDesignInputFromToolArgs(parsed),
+        projectId: targetProject.id,
+      };
+      const designResult = runShaftDesignCalculation(designInput, catalogMaterialSnapshot);
+
+      const summarize = (result: typeof designResult, saved: boolean, runId: string | null) => ({
+        success: result.status === 'PASS' || result.status === 'FAIL',
+        ...(result.status === 'INCOMPLETE' ? { code: 'INPUT_INCOMPLETE' } : {}),
+        ...(result.status === 'INVALID' ? { code: 'INPUT_INVALID' } : {}),
+        tool: name,
+        permission: meta.permission,
+        status: result.status,
+        saved,
+        runId,
+        projectId: targetProject.id,
+        calculationVersion: result.calculationVersion,
+        criterion: result.criterion,
+        torqueNm: result.operatingPoint?.torqueNm ?? null,
+        bendingStressMPa: result.stresses?.bendingStressMPa ?? null,
+        torsionalStressMPa: result.stresses?.torsionalShearStressMPa ?? null,
+        equivalentStressMPa: result.stresses?.equivalentStressMPa ?? null,
+        factorOfSafety: {
+          actual: result.factorOfSafety?.actual ?? null,
+          required: result.factorOfSafety?.required ?? null,
+          satisfied: result.factorOfSafety?.satisfied ?? false,
+        },
+        diameters: {
+          theoreticalMinimumMm: result.diameters.theoreticalMinimumMm,
+          selectedMm: result.diameters.selectedMm,
+          standardizedMm: result.diameters.standardizedMm,
+        },
+        material: result.material
+          ? { name: result.material.name, provenance: result.material.provenance, source: result.material.source }
+          : null,
+        missingInputs: result.missingInputs,
+        validationErrors: result.validationErrors,
+        warnings: result.warnings,
+        limitations: result.limitations,
+        message:
+          result.status === 'PASS'
+            ? `Shaft design PASS (${result.criterion}): FoS ${result.factorOfSafety?.actual?.toFixed(3)} vs required ${result.factorOfSafety?.required}; required diameter ${result.diameters.theoreticalMinimumMm?.toFixed(2)} mm. Saved as analysis run ${runId}. Static-strength result only — see limitations.`
+            : result.status === 'FAIL'
+              ? `Shaft design FAIL (${result.criterion}): FoS ${result.factorOfSafety?.actual?.toFixed(3)} vs required ${result.factorOfSafety?.required}; required diameter ${result.diameters.theoreticalMinimumMm?.toFixed(2)} mm. Saved as analysis run ${runId} for revision comparison.`
+              : result.status === 'INCOMPLETE'
+                ? `Shaft design INCOMPLETE — missing inputs: ${result.missingInputs.map((m) => m.parameter).join(', ')}. Nothing was saved and no values were substituted.`
+                : `Shaft design INVALID — ${result.validationErrors.map((e) => e.message).join(' ')} Nothing was saved.`,
+      });
+
+      if (designResult.status === 'INCOMPLETE' || designResult.status === 'INVALID') {
+        return JSON.stringify(summarize(designResult, false, null), null, 2);
+      }
+
+      const savedRun = analysisService.executeAndSaveAnalysis({
+        projectId: targetProject.id,
+        analysisType: 'shaft_design',
+        parameters: designInput as unknown as Record<string, any>,
+        requestedBy: context?.userId || 'copilot-agent',
+      });
+      const persisted = savedRun.resultsSnapshot as typeof designResult;
+      return JSON.stringify(summarize(persisted, true, savedRun.id), null, 2);
     }
 
     if (name === 'run_complete_shaft_analysis') {

@@ -24,6 +24,13 @@ import { runShaftDesignForProject, compareShaftDesignRuns } from '../services/sh
 import { resourceService } from '../services/resourceService.js';
 import { ResourceError } from '../services/manufacturingResourceService.js';
 import { projectHistoryService } from '../services/projectHistoryService.js';
+import {
+  getOrCreateMemoryPg,
+  recordConstraintPg,
+  recordDesignDecisionPg,
+  recordEngineeringCorrectionPg,
+  recordRequirementPg,
+} from '../services/pgMemoryService.js';
 import { getConversationsByProjectId, createConversation, getMessagesByConversationId } from '../services/conversationService.js';
 import {
   getVersionsByProjectId,
@@ -81,16 +88,22 @@ import {
   updateProjectPg,
 } from '../services/projectPgService.js';
 import {
+  archiveCadModelPg,
+  deleteCadModelPg,
   executeAndSaveAnalysisPg,
   generateReportPg,
+  generateShaftCadModelFromAnalysisPg,
   generateShaftCadModelPg,
   getAnalysisRunByIdPg,
   getCadModelPg,
   getCadModelStepFilePg,
   getCadModelStlFilePg,
   getProjectHistoryPg,
+  listCadAnalysisSourcesPg,
   listCadModelsPg,
   readReportArtifactPg,
+  startShaftCadModelJobFromAnalysisPg,
+  startShaftCadModelJobPg,
 } from '../services/pgCoreService.js';
 import { getPgFileById, listPgFilesByProject, readPgArtifact, StorageNotConfiguredError } from '../services/pgArtifactStorage.js';
 import { generateOrthographicSvgForProject, generateDxfForProject, generateProjectDxf } from '../services/drawingExportService.js';
@@ -1043,14 +1056,19 @@ router.get('/:id/drawing/export', validateProjectIdParam, authorizeProjectAccess
         return res.send(generatedDxf.dxf);
       }
       if (rawFormatEarly === 'json') {
-        const layout = computeDrawingLayout(project.parameters as any, 'A3', 'landscape', 'first-angle');
-        const dimensions = generateDrawingDimensions(layout, project.parameters as any);
+        const models = await listCadModelsPg(String(req.params.id));
+        const cadSections = models.length > 0 ? (models[0].geometrySpec?.sections || []) : [];
+        const layoutParams = cadSections.length > 0 ? { ...(project.parameters as any), sections: cadSections } : project.parameters;
+        const layout = computeDrawingLayout(layoutParams as any, 'A3', 'landscape', 'first-angle');
+        const dimensions = generateDrawingDimensions(layout, layoutParams as any);
         const payload = JSON.stringify({ projectId: project.id, projectName: project.name, revision: versions[0]?.version || project.currentVersion, dimensions, parameters: project.parameters }, null, 2);
         res.setHeader('Content-Type', 'application/json');
         res.setHeader('Content-Disposition', `attachment; filename="shaft-drawing-${project.id}.json"`);
         return res.send(payload);
       }
-      const generated = generateOrthographicSvgForProject(project as any, versions as any);
+      const svgModels = await listCadModelsPg(String(req.params.id));
+      const svgSections = svgModels.length > 0 ? (svgModels[0].geometrySpec?.sections || []) : [];
+      const generated = generateOrthographicSvgForProject(project as any, versions as any, svgSections as any);
       res.setHeader('Content-Type', 'image/svg+xml');
       res.setHeader('Content-Disposition', `attachment; filename="${generated.filename}"`);
       return res.send(generated.svg);
@@ -1515,16 +1533,37 @@ router.get('/:id/history', validateProjectIdParam, authorizeProjectAccess('read'
 });
 
 // Persistent structured engineering project memory (requirements, constraints, decisions, stale items)
-router.get('/:id/memory', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
-  if (isPostgresEnabled()) return pgNotAvailable(res, 'Structured project memory');
+router.get('/:id/memory', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res) => {
+  if (isPostgresEnabled()) {
+    const componentId = typeof req.query.componentId === 'string' ? req.query.componentId : null;
+    const mem = await getOrCreateMemoryPg(String(req.params.id), componentId);
+    return res.json(mem);
+  }
   const componentId = typeof req.query.componentId === 'string' ? req.query.componentId : null;
   const mem = projectMemoryService.getOrCreateMemory(String(req.params.id), componentId);
   res.json(mem);
 });
 
-router.post('/:id/memory', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
-  if (isPostgresEnabled()) return pgNotAvailable(res, 'Structured project memory');
+router.post('/:id/memory', validateProjectIdParam, authorizeProjectAccess('write'), async (req, res) => {
   const projectId = String(req.params.id);
+  if (isPostgresEnabled()) {
+    const { kind, text, key, value, unit, source, componentId } = req.body || {};
+    if (!text || typeof text !== 'string') {
+      return res.status(400).json({ error: 'Memory entry text is required.' });
+    }
+    const actorId = req.authUser!.id;
+    let updated;
+    if (kind === 'constraint') {
+      updated = await recordConstraintPg(projectId, { text, key, value, unit, source, componentId, recordedBy: actorId });
+    } else if (kind === 'decision') {
+      updated = await recordDesignDecisionPg(projectId, { text, source, componentId, recordedBy: actorId });
+    } else if (kind === 'correction') {
+      updated = await recordEngineeringCorrectionPg(projectId, { text, componentId, recordedBy: actorId });
+    } else {
+      updated = await recordRequirementPg(projectId, { text, key, value, unit, source, componentId, recordedBy: actorId });
+    }
+    return res.status(201).json(updated);
+  }
   const { kind, text, key, value, unit, source, componentId } = req.body || {};
   if (!text || typeof text !== 'string') {
     return res.status(400).json({ error: 'Memory entry text is required.' });
@@ -1548,7 +1587,9 @@ router.post('/:id/memory', validateProjectIdParam, authorizeProjectAccess('write
 // --------------------------------------------------------------------------
 
 const generateCadSchema = z.object({
-  analysisRunId: z.string().min(1).max(100),
+  analysisRunId: z.string().min(1).max(100).optional(),
+  fromAnalysisRunId: z.string().min(1).max(100).optional(),
+  wait: z.boolean().optional(),
   componentId: z.string().max(100).nullable().optional(),
   geometrySpec: z.object({
     schemaVersion: z.number().int().positive().optional(),
@@ -1572,7 +1613,21 @@ const generateCadSchema = z.object({
       fitAnalysisIds: z.array(z.string()).optional(),
     }).optional(),
     sourceAnalysisRunId: z.string().optional(),
-  }),
+  }).optional(),
+}).refine((data) => Boolean(data.geometrySpec || data.fromAnalysisRunId), {
+  message: 'Either geometrySpec or fromAnalysisRunId is required.',
+  path: ['geometrySpec'],
+});
+
+router.get('/:id/cad/analysis-sources', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res, next) => {
+  try {
+    const sources = isPostgresEnabled()
+      ? await listCadAnalysisSourcesPg(String(req.params.id))
+      : cadGenerationService.listAnalysisSources(String(req.params.id));
+    res.json({ count: sources.length, sources });
+  } catch (err) {
+    next(err);
+  }
 });
 
 router.post('/:id/cad/generate', validateProjectIdParam, authorizeProjectAccess('write'), async (req, res) => {
@@ -1585,32 +1640,74 @@ router.post('/:id/cad/generate', validateProjectIdParam, authorizeProjectAccess(
     });
   }
   try {
-    if (isPostgresEnabled()) {
-      const model = await generateShaftCadModelPg({
-        projectId: String(req.params.id),
-        analysisRunId: parsed.data.analysisRunId,
-        componentId: parsed.data.componentId ?? null,
-        geometrySpec: {
+    const wait = parsed.data.wait === true || req.query.wait === 'true';
+    const fromAnalysisRunId = parsed.data.fromAnalysisRunId;
+    const analysisRunId = parsed.data.analysisRunId || fromAnalysisRunId;
+    const geometrySpec = parsed.data.geometrySpec
+      ? {
           ...parsed.data.geometrySpec,
           features: parsed.data.geometrySpec.features as any,
-          sourceAnalysisRunId: parsed.data.analysisRunId,
-        },
+          sourceAnalysisRunId: analysisRunId,
+        }
+      : undefined;
+
+    if (isPostgresEnabled()) {
+      if (fromAnalysisRunId && !geometrySpec) {
+        const input = {
+          projectId: String(req.params.id),
+          fromAnalysisRunId,
+          componentId: parsed.data.componentId ?? null,
+          requestedBy: req.authUser!.id,
+        };
+        if (wait) {
+          const model = await generateShaftCadModelFromAnalysisPg(input);
+          return res.status(201).json(model);
+        }
+        const queued = await startShaftCadModelJobFromAnalysisPg(input);
+        return res.status(202).json({ modelId: queued.id, jobStatus: queued.jobStatus, revisionCode: queued.revisionCode, model: queued });
+      }
+      const input = {
+        projectId: String(req.params.id),
+        analysisRunId,
+        componentId: parsed.data.componentId ?? null,
+        geometrySpec,
         requestedBy: req.authUser!.id,
-      });
+      };
+      if (wait) {
+        const model = await generateShaftCadModelPg(input);
+        return res.status(201).json(model);
+      }
+      const queued = await startShaftCadModelJobPg(input);
+      return res.status(202).json({ modelId: queued.id, jobStatus: queued.jobStatus, revisionCode: queued.revisionCode, model: queued });
+    }
+
+    if (fromAnalysisRunId && !geometrySpec) {
+      const input = {
+        projectId: String(req.params.id),
+        fromAnalysisRunId,
+        componentId: parsed.data.componentId ?? null,
+        requestedBy: req.authUser!.id,
+      };
+      if (wait) {
+        const model = await cadGenerationService.generateShaftCadModelFromAnalysis(input);
+        return res.status(201).json(model);
+      }
+      const queued = cadGenerationService.startShaftCadModelJobFromAnalysis(input);
+      return res.status(202).json({ modelId: queued.id, jobStatus: queued.jobStatus, revisionCode: queued.revisionCode, model: queued });
+    }
+    const input = {
+      projectId: String(req.params.id),
+      analysisRunId,
+      componentId: parsed.data.componentId ?? null,
+      geometrySpec,
+      requestedBy: req.authUser!.id,
+    };
+    if (wait) {
+      const model = await cadGenerationService.generateShaftCadModel(input);
       return res.status(201).json(model);
     }
-    const model = await cadGenerationService.generateShaftCadModel({
-      projectId: String(req.params.id),
-      analysisRunId: parsed.data.analysisRunId,
-      componentId: parsed.data.componentId ?? null,
-      geometrySpec: {
-        ...parsed.data.geometrySpec,
-        features: parsed.data.geometrySpec.features as any,
-        sourceAnalysisRunId: parsed.data.analysisRunId,
-      },
-      requestedBy: req.authUser!.id,
-    });
-    res.status(201).json(model);
+    const queued = cadGenerationService.startShaftCadModelJob(input);
+    return res.status(202).json({ modelId: queued.id, jobStatus: queued.jobStatus, revisionCode: queued.revisionCode, model: queued });
   } catch (err: any) {
     if (err instanceof CadGenerationError) {
       return res.status(err.statusCode).json(err.toJSON());
@@ -1624,12 +1721,43 @@ router.post('/:id/cad/generate', validateProjectIdParam, authorizeProjectAccess(
 
 router.get('/:id/cad-models', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res, next) => {
   try {
+    const includeArchived = req.query.includeArchived === 'true';
     const models = isPostgresEnabled()
-      ? await listCadModelsPg(String(req.params.id))
-      : cadGenerationService.listCadModelsByProject(String(req.params.id));
+      ? await listCadModelsPg(String(req.params.id), includeArchived)
+      : cadGenerationService.listCadModelsByProject(String(req.params.id), includeArchived);
     res.json({ count: models.length, models });
   } catch (err) {
     next(err);
+  }
+});
+
+router.post('/:id/cad-models/:modelId/archive', validateProjectIdParam, authorizeProjectAccess('write'), async (req, res) => {
+  try {
+    const model = isPostgresEnabled()
+      ? await archiveCadModelPg(String(req.params.id), String(req.params.modelId))
+      : cadGenerationService.archiveCadModel(String(req.params.id), String(req.params.modelId));
+    res.json(model);
+  } catch (err: any) {
+    if (err instanceof CadGenerationError) {
+      return res.status(err.statusCode).json(err.toJSON());
+    }
+    res.status(500).json({ error: err?.message || 'Failed to archive CAD model' });
+  }
+});
+
+router.delete('/:id/cad-models/:modelId', validateProjectIdParam, authorizeProjectAccess('write'), async (req, res) => {
+  try {
+    if (isPostgresEnabled()) {
+      await deleteCadModelPg(String(req.params.id), String(req.params.modelId));
+    } else {
+      cadGenerationService.deleteCadModel(String(req.params.id), String(req.params.modelId));
+    }
+    res.status(204).send();
+  } catch (err: any) {
+    if (err instanceof CadGenerationError) {
+      return res.status(err.statusCode).json(err.toJSON());
+    }
+    res.status(500).json({ error: err?.message || 'Failed to delete CAD model' });
   }
 });
 

@@ -191,10 +191,33 @@ export class ReportService {
     const matId = String(matSnap.id || inputs.materialId || 'unspecified');
     const matName = String(matSnap.name || 'Unavailable (not recorded)');
 
-    // 2. Resolve geometry & drawing layout strictly from persisted inputsSnapshot
-    const geom = computeShaftGeometryModel(inputs as any);
-    const layout = computeDrawingLayout(inputs as any, 'A3', 'landscape', 'first-angle');
-    const dimensions = generateDrawingDimensions(layout, inputs as any);
+    // 2. Resolve geometry & drawing layout strictly from persisted inputsSnapshot.
+    // shaft_design runs store geometry under inputs.geometry (sections or
+    // diameter/length quantities); normalize to the drawing parameter shape
+    // so the report drawing traces the analysed sections.
+    const drawingInputs: Record<string, any> = { ...(inputs as any) };
+    if (run.analysisType === 'shaft_design') {
+      const geo = (resSnap.inputSnapshot?.geometry ?? (inputs as any).geometry ?? {}) as any;
+      const qty = (q: any): number => (typeof q === 'number' ? q : Number(q?.value));
+      const rawSections = Array.isArray(geo.sections) ? geo.sections : [];
+      const sections = rawSections
+        .map((s: any) => ({ diameterMm: qty(s?.diameter), lengthMm: qty(s?.length) }))
+        .filter((s: any) => Number.isFinite(s.diameterMm) && s.diameterMm > 0 && Number.isFinite(s.lengthMm) && s.lengthMm > 0);
+      if (sections.length > 0) {
+        drawingInputs.sections = sections;
+        drawingInputs.diameter = Math.max(...sections.map((s: any) => s.diameterMm));
+        drawingInputs.length = sections.reduce((sum: number, s: any) => sum + s.lengthMm, 0);
+      } else {
+        const d = qty(geo.diameter);
+        const l = qty(geo.length);
+        if (Number.isFinite(d) && d > 0) drawingInputs.diameter = d;
+        if (Number.isFinite(l) && l > 0) drawingInputs.length = l;
+      }
+      if (!drawingInputs.materialId && matSnap.id) drawingInputs.materialId = matSnap.id;
+    }
+    const geom = computeShaftGeometryModel(drawingInputs as any);
+    const layout = computeDrawingLayout(drawingInputs as any, 'A3', 'landscape', 'first-angle');
+    const dimensions = generateDrawingDimensions(layout, drawingInputs as any);
 
     // 3. Extract persisted calculation outputs without recomputing
     const powerKW = Number(resSnap.power?.result?.powerKW ?? resSnap.powerKW ?? 0);

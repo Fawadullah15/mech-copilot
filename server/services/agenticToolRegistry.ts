@@ -878,7 +878,8 @@ EngineeringToolRegistry.register({
 const bridgedProjectTools: Array<{ name: string; tier: GovernanceTier; requiresApproval: boolean; desc: string }> = [
   { name: 'list_projects', tier: 'READ_ONLY', requiresApproval: false, desc: 'Lists or searches workspace projects.' },
   { name: 'get_project', tier: 'READ_ONLY', requiresApproval: false, desc: 'Retrieves active or specified project record and components.' },
-  { name: 'create_project', tier: 'REVERSIBLE', requiresApproval: true, desc: 'Creates a persistent project with default hierarchy.' },
+  { name: 'create_project', tier: 'REVERSIBLE', requiresApproval: true, desc: 'Creates a persistent project saving only explicitly provided engineering values; missing inputs are reported, never defaulted.' },
+  { name: 'run_shaft_design', tier: 'READ_ONLY', requiresApproval: false, desc: 'Runs the deterministic shaft design engine (shaft-design/1.0.0) for the context project; PASS/FAIL persist as analysis runs, INCOMPLETE/INVALID name the missing or invalid inputs.' },
   { name: 'update_project', tier: 'REVERSIBLE', requiresApproval: true, desc: 'Updates project metadata or engineering parameters.' },
   { name: 'duplicate_project', tier: 'REVERSIBLE', requiresApproval: true, desc: 'Duplicates a project with components and revisions.' },
   { name: 'archive_project', tier: 'REVERSIBLE', requiresApproval: true, desc: 'Archives a project preserving all files and history.' },

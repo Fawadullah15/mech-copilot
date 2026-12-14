@@ -62,6 +62,18 @@ export interface LLMProviderResult {
   provider: ProviderType;
   providerStatus: string;
   model?: string;
+  /**
+   * Resilience metadata: which provider actually served the response,
+   * how many provider attempts were made, and whether a fallback engaged.
+   * Additive; absent on paths that do not track it.
+   */
+  providerMetadata?: {
+    servedBy: ProviderType;
+    attempts?: number;
+    retries?: number;
+    fallbackFrom?: ProviderType;
+    fallbackErrorCode?: ProviderErrorCode;
+  };
 }
 
 export type NormalizedProviderStatus = 'connected' | 'failed' | 'offline' | 'unconfigured';

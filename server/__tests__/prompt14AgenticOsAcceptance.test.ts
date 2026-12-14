@@ -87,6 +87,27 @@ describe('Prompt 14: Complete Agentic Engineering Operating System', ocpDescribe
     const projectId = wfAData.action.project.id as string;
     const convId = `thread-${projectId}-default`;
 
+    // The vague Workflow A prompt creates an honest Draft with no invented
+    // engineering parameters (Phase 5). Supply the design requirements
+    // explicitly, as the user would after the clarification request, so
+    // Workflow B's domain calculations run on real inputs.
+    const paramsRes = await fetch(`${BASE_URL}/api/projects/${projectId}`, {
+      method: 'PATCH',
+      headers: authHeaders(ownerToken, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        parameters: {
+          materialId: 'aisi-4140',
+          diameter: 45,
+          length: 320,
+          torque: 500,
+          force: 2500,
+          rpm: 1450,
+          safetyFactor: 2.0,
+        },
+      }),
+    });
+    assert.strictEqual(paramsRes.status, 200);
+
     // Verify requirement persisted in SQLite project memory
     const memRes = await fetch(`${BASE_URL}/api/projects/${projectId}/memory`, {
       headers: authHeaders(ownerToken),

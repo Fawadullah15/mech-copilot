@@ -9,6 +9,7 @@ import {
 } from '../toolExecutionService.js';
 import { projectContextService } from '../projectContextService.js';
 import { verifyCopilotProse, buildRequirementsSummary } from '../copilotProseVerifier.js';
+import { withTransientRetry } from './retry.ts';
 import { ChatMessage } from '../../types/api.ts';
 import {
   LLMProviderError,
@@ -181,35 +182,42 @@ export async function processGeminiChat(
     temperature: 0.2
   };
 
-  // Helper with transient retry and timeout guard
-  const callWithRetry = async (payloadContents: any[], targetModel: string, attempts = 2) => {
-    let lastErr: any;
-    for (let attempt = 1; attempt <= attempts; attempt++) {
-      try {
+  // Bounded transient retry (3 attempts) with timeout guard. Errors are
+  // classified first so non-transient failures (auth, safety, malformed)
+  // are never retried and surface as LLMProviderError with stable codes.
+  let providerAttempts = 0;
+  let providerCalls = 0;
+  const callWithRetry = async (payloadContents: any[], targetModel: string) => {
+    providerCalls += 1;
+    const { value, attempts } = await withTransientRetry(
+      async () => {
+        providerAttempts += 1;
         const timeoutPromise = new Promise((_, reject) =>
           setTimeout(() => reject(new Error('Timeout contacting Gemini API (15s)')), 15000)
         );
-        return (await Promise.race([
-          ai.models.generateContent({
-            model: targetModel,
-            contents: payloadContents,
-            config
-          }),
-          timeoutPromise
-        ])) as any;
-      } catch (err: any) {
-        lastErr = err;
-        const msg = err.message || '';
-        // If transient 503, 429, or timeout, retry with backoff
-        if ((msg.includes('503') || msg.includes('high demand') || msg.includes('429') || msg.includes('Timeout')) && attempt < attempts) {
-          console.warn(`[Gemini Provider] Transient ${msg.includes('503') ? '503' : 'retry'} encountered, retrying in 1s...`);
-          await new Promise((resolve) => setTimeout(resolve, 1000));
-          continue;
+        try {
+          return (await Promise.race([
+            ai.models.generateContent({
+              model: targetModel,
+              contents: payloadContents,
+              config
+            }),
+            timeoutPromise
+          ])) as any;
+        } catch (err: any) {
+          throw classifyGeminiError(err);
         }
-        throw err;
+      },
+      {
+        attempts: 3,
+        onRetry: ({ attempt, delayMs, error }) => {
+          console.warn(
+            `[Gemini Provider] Transient failure (${(error as LLMProviderError)?.code || 'unknown'}), retry ${attempt}/3 in ${delayMs}ms...`
+          );
+        },
       }
-    }
-    throw lastErr;
+    );
+    return value;
   };
 
   // Multi-turn tool execution loop (supports up to 8 chained tool rounds)
@@ -362,6 +370,7 @@ export async function processGeminiChat(
         provider: 'gemini',
         providerStatus: 'Waiting for Approval',
         model,
+        providerMetadata: { servedBy: 'gemini', attempts: providerAttempts },
       };
     }
 
@@ -379,6 +388,7 @@ export async function processGeminiChat(
         provider: 'gemini',
         providerStatus: 'Permission Denied',
         model,
+        providerMetadata: { servedBy: 'gemini', attempts: providerAttempts },
       };
     }
 
@@ -443,7 +453,12 @@ export async function processGeminiChat(
           : toolsUsed.length > 0
             ? 'Engineering Calculation Completed'
             : 'Gemini Connected',
-      model
+      model,
+      providerMetadata: {
+        servedBy: 'gemini',
+        attempts: providerAttempts,
+        retries: Math.max(0, providerAttempts - providerCalls),
+      },
     };
   } catch (err: any) {
     finishAgentExecution(agentExecutionId, 'failed', err?.message || String(err));
@@ -507,6 +522,12 @@ export function classifyGeminiError(err: any): LLMProviderError {
   }
   if (lower.includes('503') || lower.includes('unavailable') || lower.includes('high demand')) {
     return new LLMProviderError('NETWORK_ERROR', 'Gemini service temporarily unavailable.', 'gemini', 503, true);
+  }
+  if (lower.includes('504') || lower.includes('gateway timeout')) {
+    return new LLMProviderError('TIMEOUT', 'Gemini API gateway timeout.', 'gemini', 504, true);
+  }
+  if (lower.includes('500') || lower.includes('502') || lower.includes('internal error') || lower.includes('bad gateway')) {
+    return new LLMProviderError('NETWORK_ERROR', 'Gemini service returned a transient server error.', 'gemini', 502, true);
   }
   return new LLMProviderError('UNKNOWN_ERROR', 'Gemini provider invocation failed.', 'gemini', 502, false);
 }
@@ -587,29 +608,31 @@ export class GeminiInteractionsProvider implements LLMProvider {
       parameters: t.parameters,
     }));
 
-    let lastErr: LLMProviderError | null = null;
-    const maxAttempts = 2;
-
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      try {
+    const { value: interactionResult, attempts: interactionAttempts } = await withTransientRetry(
+      async () => {
         const timeoutPromise = new Promise<never>((_, reject) =>
           setTimeout(() => reject(new LLMProviderError('TIMEOUT', `Gemini request exceeded ${timeoutMs}ms timeout.`, 'gemini', 504, true)), timeoutMs)
         );
 
-        const response = await Promise.race([
-          client.interactions.create({
-            model,
-            input: history,
-            system_instruction: request.systemInstruction,
-            tools: toolsPayload.length > 0 ? toolsPayload : undefined,
-            store: false,
-            generation_config: {
-              temperature: 0.2,
-              max_output_tokens: request.maxOutputTokens ?? 2048,
-            },
-          }),
-          timeoutPromise,
-        ]);
+        let response: any;
+        try {
+          response = await Promise.race([
+            client.interactions.create({
+              model,
+              input: history,
+              system_instruction: request.systemInstruction,
+              tools: toolsPayload.length > 0 ? toolsPayload : undefined,
+              store: false,
+              generation_config: {
+                temperature: 0.2,
+                max_output_tokens: request.maxOutputTokens ?? 2048,
+              },
+            }),
+            timeoutPromise,
+          ]);
+        } catch (err: any) {
+          throw classifyGeminiError(err);
+        }
 
         if (!response || !Array.isArray(response.steps)) {
           throw new LLMProviderError(
@@ -688,18 +711,18 @@ export class GeminiInteractionsProvider implements LLMProvider {
           updatedHistory,
           model,
           providerMetadata: { interactionStatus: response.status },
-        };
-      } catch (err: any) {
-        const classified = classifyGeminiError(err);
-        lastErr = classified;
-        if (classified.retryable && attempt < maxAttempts) {
-          await new Promise((r) => setTimeout(r, 500));
-          continue;
-        }
-        throw classified;
-      }
-    }
+        } as ProviderResponse;
+      },
+      { attempts: 3 }
+    );
 
-    throw lastErr || new LLMProviderError('UNKNOWN_ERROR', 'Gemini invocation failed.', 'gemini', 502, false);
+    return {
+      ...interactionResult,
+      providerMetadata: {
+        ...(interactionResult.providerMetadata || {}),
+        attempts: interactionAttempts,
+        retries: interactionAttempts - 1,
+      },
+    };
   }
 }

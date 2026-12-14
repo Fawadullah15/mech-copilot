@@ -1,4 +1,4 @@
-import { get, put } from '@vercel/blob';
+import { del, get, put } from '@vercel/blob';
 
 export function isBlobStorageEnabled(): boolean {
   return Boolean(process.env.BLOB_READ_WRITE_TOKEN && process.env.BLOB_READ_WRITE_TOKEN.trim().length > 0);
@@ -12,6 +12,10 @@ export async function uploadPrivateBlob(pathname: string, data: Buffer | string,
     allowOverwrite: true,
   });
   return result.url;
+}
+
+export async function deletePrivateBlob(urlOrPathname: string): Promise<void> {
+  await del(urlOrPathname);
 }
 
 export async function downloadPrivateBlob(urlOrPathname: string): Promise<Buffer> {

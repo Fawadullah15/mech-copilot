@@ -161,6 +161,7 @@ describe('Phase 7C: Real OpenCASCADE CAD Pipeline, Revisions, Staleness & Copilo
       headers: { ...authHeaders(tokenA), 'Content-Type': 'application/json' },
       body: JSON.stringify({
         analysisRunId,
+        wait: true,
         geometrySpec: {
           geometryType: 'solid_shaft',
           unit: 'mm',

@@ -45,12 +45,22 @@ export function generateProjectOrthographicSvg(projectId: string): {
     throw new Error(`Project '${projectId}' was not found for drawing export.`);
   }
   const versions = getVersionsByProjectId(project.id);
-  return generateOrthographicSvgForProject(project, versions);
+  let cadSections: ShaftSectionInput[] = [];
+  try {
+    const models = cadGenerationService.listCadModelsByProject(project.id);
+    if (models.length > 0) {
+      cadSections = validCadSections(models[0].geometrySpec?.sections);
+    }
+  } catch {
+    cadSections = [];
+  }
+  return generateOrthographicSvgForProject(project, versions, cadSections);
 }
 
 export function generateOrthographicSvgForProject(
   project: { id: string; name: string; currentVersion?: string; parameters?: Record<string, any> },
-  versions: Array<{ version: string }> = []
+  versions: Array<{ version: string }> = [],
+  cadSections: ShaftSectionInput[] = []
 ): {
   svg: string;
   filename: string;
@@ -60,6 +70,13 @@ export function generateOrthographicSvgForProject(
   revision: string;
 } {
   const params = { ...(project.parameters || {}) } as Record<string, any>;
+  const sections = validCadSections(cadSections);
+  if (sections.length > 0) {
+    // The SVG traces the actual CAD sections; diameter/length derive from them.
+    params.sections = sections;
+    params.diameter = Math.max(...sections.map((s) => s.diameterMm));
+    params.length = sections.reduce((sum, s) => sum + s.lengthMm, 0);
+  }
   const missing: string[] = [];
   if (!(Number(params.diameter) > 0)) missing.push('diameter');
   if (!(Number(params.length) > 0)) missing.push('length');
@@ -95,9 +112,20 @@ export function generateOrthographicSvgForProject(
 
   // Top view center
   const topCy = layout.topView.originY;
-  const keyW = Math.max(6, m.keywayWidth * s);
-  const keyL = Math.max(20, m.keywayLength * s);
+  const hasKeyway = m.keywayWidth > 0 && m.keywayLength > 0;
+  const keyW = hasKeyway ? m.keywayWidth * s : 0;
+  const keyL = hasKeyway ? m.keywayLength * s : 0;
   const keyX = x0 + totalPx / 2 - keyL / 2;
+  // Front/top profiles trace the actual parametric sections.
+  const sectionRects = (centerY: number) =>
+    m.sections
+      .map((sec) => {
+        const sx = x0 + sec.xStartMm * s;
+        const sw = sec.lengthMm * s;
+        const sr = (sec.diameterMm / 2) * s;
+        return `<rect x="${sx.toFixed(1)}" y="${(centerY - sr).toFixed(1)}" width="${sw.toFixed(1)}" height="${(sr * 2).toFixed(1)}" fill="#F1F5F9" stroke="#0F172A" stroke-width="2.2" />`;
+      })
+      .join('\n    ');
 
   // Section view (right circle)
   const scx = layout.sideView.cx;
@@ -130,22 +158,16 @@ export function generateOrthographicSvgForProject(
   <g id="front-view">
     <text x="${layout.frontView.cx}" y="${cy - mrH - 35}" font-family="sans-serif" font-size="18" font-weight="bold" text-anchor="middle" fill="#0F172A">FRONT VIEW (ISO 128 FIRST ANGLE)</text>
     <line x1="${x0 - 20}" y1="${cy}" x2="${x0 + totalPx + 20}" y2="${cy}" stroke="#94A3B8" stroke-dasharray="14 6 3 6" stroke-width="1.2" />
-    <!-- Left bearing journal -->
-    <rect x="${x0}" y="${cy - jrH}" width="${jPx}" height="${jrH * 2}" fill="#F8FAFC" stroke="#0F172A" stroke-width="2" />
-    <!-- Main shaft body -->
-    <rect x="${x0 + jPx}" y="${cy - mrH}" width="${mainPx}" height="${mrH * 2}" fill="#F1F5F9" stroke="#0F172A" stroke-width="2.2" />
-    <!-- Right bearing journal -->
-    <rect x="${x0 + jPx + mainPx}" y="${cy - jrH}" width="${jPx}" height="${jrH * 2}" fill="#F8FAFC" stroke="#0F172A" stroke-width="2" />
+    <!-- Parametric sections -->
+    ${sectionRects(cy)}
   </g>
 
   <!-- Top Plan View -->
   <g id="top-view">
-    <text x="${layout.topView.cx}" y="${topCy - mrH - 35}" font-family="sans-serif" font-size="18" font-weight="bold" text-anchor="middle" fill="#0F172A">TOP VIEW (WITH KEYWAY)</text>
+    <text x="${layout.topView.cx}" y="${topCy - mrH - 35}" font-family="sans-serif" font-size="18" font-weight="bold" text-anchor="middle" fill="#0F172A">TOP VIEW${hasKeyway ? ' (WITH KEYWAY)' : ''}</text>
     <line x1="${x0 - 20}" y1="${topCy}" x2="${x0 + totalPx + 20}" y2="${topCy}" stroke="#94A3B8" stroke-dasharray="14 6 3 6" stroke-width="1.2" />
-    <rect x="${x0}" y="${topCy - jrH}" width="${jPx}" height="${jrH * 2}" fill="#F8FAFC" stroke="#0F172A" stroke-width="2" />
-    <rect x="${x0 + jPx}" y="${topCy - mrH}" width="${mainPx}" height="${mrH * 2}" fill="#F1F5F9" stroke="#0F172A" stroke-width="2.2" />
-    <rect x="${x0 + jPx + mainPx}" y="${topCy - jrH}" width="${jPx}" height="${jrH * 2}" fill="#F8FAFC" stroke="#0F172A" stroke-width="2" />
-    <rect x="${keyX}" y="${topCy - keyW / 2}" width="${keyL}" height="${keyW}" rx="4" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.6" />
+    ${sectionRects(topCy)}
+    ${hasKeyway ? `<rect x="${keyX}" y="${topCy - keyW / 2}" width="${keyL}" height="${keyW}" rx="4" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.6" />` : ''}
   </g>
 
   <!-- Section A-A End View -->

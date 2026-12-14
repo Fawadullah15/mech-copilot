@@ -45,12 +45,22 @@ describe('Manufacturing Specification & Process Routing Generator Tests', () => 
   });
 
   it('generates standard bearing journal seats with ISO k5 fits and Ra 0.8 µm finish', () => {
-    const spec = generateManufacturingSpec(sampleParams, sampleMaterial);
+    const steppedParams = {
+      ...sampleParams,
+      sections: [
+        { diameterMm: 40, lengthMm: 80 },
+        { diameterMm: 45, lengthMm: 160 },
+        { diameterMm: 40, lengthMm: 80 },
+      ],
+    } as typeof sampleParams;
+    const spec = generateManufacturingSpec(steppedParams, sampleMaterial);
 
     assert.strictEqual(spec.bearingSeats.length, 2);
     assert.strictEqual(spec.bearingSeats[0].fitClass, 'ISO k5');
+    assert.strictEqual(spec.bearingSeats[0].nominalDiaMm, 40);
+    assert.strictEqual(spec.bearingSeats[0].widthMm, 80);
     // Deviations come from the ISO 286 lookup for the actual journal size
-    const geom = computeShaftGeometryModel(sampleParams);
+    const geom = computeShaftGeometryModel(steppedParams);
     const expectedK5 = calculateShaftLimits(geom.journalDia, 'k5');
     assert.strictEqual(spec.bearingSeats[0].upperDevUm, expectedK5.upperDeviationUm);
     assert.strictEqual(spec.bearingSeats[0].lowerDevUm, expectedK5.lowerDeviationUm);
@@ -63,12 +73,23 @@ describe('Manufacturing Specification & Process Routing Generator Tests', () => 
   });
 
   it('generates DIN 6885-1 Form A keyway specification with P9 tolerance fit', () => {
-    const spec = generateManufacturingSpec(sampleParams, sampleMaterial);
+    const spec = generateManufacturingSpec(
+      { ...sampleParams, keywayWidth: 14, keywayDepth: 5.5, keywayLength: 60 } as typeof sampleParams,
+      sampleMaterial
+    );
 
+    assert.ok(spec.keyway, 'keyway spec present when a keyway is specified');
     assert.strictEqual(spec.keyway.standard, 'DIN 6885-1 (Parallel Key Form A)');
     assert.strictEqual(spec.keyway.fitClass, 'P9 (Tight Fit)');
-    assert.ok(spec.keyway.widthMm > 0);
-    assert.ok(spec.keyway.depthMm > 0);
+    assert.strictEqual(spec.keyway.widthMm, 14);
+    assert.strictEqual(spec.keyway.depthMm, 5.5);
+  });
+
+  it('omits keyway, gear seat and bearing seats when geometry does not specify them', () => {
+    const spec = generateManufacturingSpec(sampleParams, sampleMaterial);
+    assert.strictEqual(spec.keyway, null);
+    assert.strictEqual(spec.gearSeat, null);
+    assert.deepStrictEqual(spec.bearingSeats, []);
   });
 
   it('provides a 6-stage manufacturing process routing schedule', () => {

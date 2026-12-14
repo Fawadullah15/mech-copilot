@@ -9,7 +9,7 @@ import { executeAndSaveAnalysisPg, getAnalysisRunByIdPg } from './pgCoreService.
 import { resourceService } from './resourceService.js';
 import { isPostgresEnabled } from '../db/pgClient.js';
 
-function catalogMaterialSnapshot(matId: string): ShaftDesignMaterialSnapshot | null {
+export function catalogMaterialSnapshot(matId: string): ShaftDesignMaterialSnapshot | null {
   const dbMat = resourceService.getMaterialById(matId);
   if (!dbMat) return null;
   const hasSource = Boolean(dbMat.sourceCitation || dbMat.specification || dbMat.sourceId);
@@ -30,6 +30,85 @@ function catalogMaterialSnapshot(matId: string): ShaftDesignMaterialSnapshot | n
     source: dbMat.sourceCitation || dbMat.specification || null,
     propertyBasis: verified ? 'minimum_specified' : 'typical',
   };
+}
+
+export interface ShaftDesignToolArgs {
+  powerKw?: number;
+  speedRpm?: number;
+  torqueNm?: number;
+  bendingMomentNm?: number;
+  transverseForceN?: number;
+  spanMm?: number;
+  supportModel?: 'simply_supported_central' | 'cantilever_end';
+  axialForceN?: number;
+  diameterMm?: number;
+  lengthMm?: number;
+  sections?: Array<{ diameterMm: number; lengthMm: number }>;
+  materialId?: string;
+  manualYieldStrengthMPa?: number;
+  manualUltimateTensileStrengthMPa?: number;
+  manualElasticModulusGPa?: number;
+  manualMaterialName?: string;
+  targetSafetyFactor?: number;
+  criterion?: 'von_mises' | 'tresca';
+}
+
+/**
+ * Maps flat copilot-tool arguments to a ShaftDesignInput with explicit
+ * units. Only provided fields are mapped; nothing is defaulted here —
+ * the deterministic engine reports missing inputs itself.
+ */
+export function buildShaftDesignInputFromToolArgs(args: ShaftDesignToolArgs): ShaftDesignInput {
+  const input: ShaftDesignInput = {};
+  const operating: NonNullable<ShaftDesignInput['operating']> = {};
+  if (args.powerKw !== undefined) operating.power = { value: args.powerKw, unit: 'kW' };
+  if (args.speedRpm !== undefined) operating.speed = { value: args.speedRpm, unit: 'RPM' };
+  if (args.torqueNm !== undefined) operating.torque = { value: args.torqueNm, unit: 'Nm' };
+  if (Object.keys(operating).length > 0) input.operating = operating;
+
+  const loading: NonNullable<ShaftDesignInput['loading']> = {};
+  if (args.bendingMomentNm !== undefined) loading.bendingMoment = { value: args.bendingMomentNm, unit: 'Nm' };
+  if (args.transverseForceN !== undefined) loading.transverseForce = { value: args.transverseForceN, unit: 'N' };
+  if (args.spanMm !== undefined) loading.span = { value: args.spanMm, unit: 'mm' };
+  if (args.supportModel !== undefined) loading.supportModel = args.supportModel;
+  if (args.axialForceN !== undefined) loading.axialForce = { value: args.axialForceN, unit: 'N' };
+  if (Object.keys(loading).length > 0) input.loading = loading;
+
+  const geometry: NonNullable<ShaftDesignInput['geometry']> = {};
+  if (args.diameterMm !== undefined) geometry.diameter = { value: args.diameterMm, unit: 'mm' };
+  if (args.lengthMm !== undefined) geometry.length = { value: args.lengthMm, unit: 'mm' };
+  if (args.sections !== undefined) {
+    geometry.sections = args.sections.map((s) => ({
+      diameter: { value: s.diameterMm, unit: 'mm' as const },
+      length: { value: s.lengthMm, unit: 'mm' as const },
+    }));
+  }
+  if (Object.keys(geometry).length > 0) input.geometry = geometry;
+
+  if (args.materialId !== undefined || args.manualYieldStrengthMPa !== undefined) {
+    input.material = {};
+    if (args.materialId !== undefined) input.material.materialId = args.materialId;
+    if (args.manualYieldStrengthMPa !== undefined) {
+      input.material.manual = {
+        name: args.manualMaterialName || 'User-supplied material',
+        yieldStrength: { value: args.manualYieldStrengthMPa, unit: 'MPa' },
+        ...(args.manualUltimateTensileStrengthMPa !== undefined
+          ? { ultimateTensileStrength: { value: args.manualUltimateTensileStrengthMPa, unit: 'MPa' as const } }
+          : {}),
+        ...(args.manualElasticModulusGPa !== undefined
+          ? { elasticModulus: { value: args.manualElasticModulusGPa, unit: 'GPa' as const } }
+          : {}),
+        sourceNote: 'Properties supplied explicitly through the copilot tool call.',
+      };
+    }
+  }
+
+  const requirements: NonNullable<ShaftDesignInput['requirements']> = {};
+  if (args.targetSafetyFactor !== undefined) requirements.targetSafetyFactor = args.targetSafetyFactor;
+  if (args.criterion !== undefined) requirements.criterion = args.criterion;
+  if (Object.keys(requirements).length > 0) input.requirements = requirements;
+
+  return input;
 }
 
 export interface ShaftDesignRunOutcome {

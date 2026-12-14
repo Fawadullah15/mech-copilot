@@ -111,7 +111,7 @@ function pgGuard(feature: string) {
 }
 app.use('/api/health', healthRouter);
 app.use('/api/auth', authRateLimiter, authRouter);
-app.use('/api/chat', requireAuth, chatRateLimiter, pgGuard('AI copilot chat'), chatRouter);
+app.use('/api/chat', requireAuth, chatRateLimiter, chatRouter);
 app.use('/api/projects', requireAuth, projectRouter);
 app.use('/api/products', requireAuth, pgGuard('Products'), productsRouter);
 app.use('/api/boms', requireAuth, pgGuard('Bills of materials'), bomsRouter);
@@ -120,7 +120,7 @@ app.use('/api/files', requireAuth, pgGuard('Top-level file downloads (use projec
 app.use('/api/resources', requireAuth, resourcesRouter);
 app.use('/api/process-plans', requireAuth, pgGuard('Process plans'), processPlansRouter);
 app.use('/api/simulations', requireAuth, pgGuard('CNC simulations'), simulationRouter);
-app.use('/api/agent', requireAuth, pgGuard('Agentic workflows'), agentWorkflowRouter);
+app.use('/api/agent', requireAuth, agentWorkflowRouter);
 app.use('/api/audit-logs', requireAuth, auditLogsRouter);
 app.use('/api/pilot', requireAuth, pgGuard('Industrial pilot'), industrialPilotRouter);
 app.use('/api/benchmark', requireAuth, pgGuard('Benchmarks'), benchmarkRouter);

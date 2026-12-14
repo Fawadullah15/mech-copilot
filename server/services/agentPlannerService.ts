@@ -511,6 +511,16 @@ export class AgentPlannerService {
     componentId?: string | null;
     componentRevision?: string | null;
     inputParameters?: Record<string, any>;
+    /**
+     * Postgres mode (Phase 5): caller preloads project/components/files
+     * from PG services so planning never reads the SQLite store. When
+     * omitted, the SQLite lookups below run exactly as before.
+     */
+    preloadedContext?: {
+      project: any | null;
+      components: any[];
+      files: any[];
+    };
   }): AgentExecutionPlan {
     const workflowType: AgentWorkflowTemplateKey =
       input.workflowType && AGENTIC_WORKFLOW_TEMPLATES[input.workflowType]
@@ -518,15 +528,23 @@ export class AgentPlannerService {
         : this.inferTemplateFromPrompt(input.objective || '');
 
     const templateNodes = AGENTIC_WORKFLOW_TEMPLATES[workflowType];
-    const project = getProjectById(input.projectId);
-    const comps = project ? componentService.getComponentsByProject(project.id) : [];
+    const project = input.preloadedContext ? input.preloadedContext.project : getProjectById(input.projectId);
+    const comps = input.preloadedContext
+      ? input.preloadedContext.components
+      : project
+        ? componentService.getComponentsByProject(project.id)
+        : [];
     const activeComp =
       (input.componentId ? comps.find((c) => c.id === input.componentId) : null) ||
       comps.find((c) => c.componentType === 'shaft') ||
       comps[0] ||
       null;
 
-    const files = project ? cadIngestionService.listProjectFiles(project.id) : [];
+    const files = input.preloadedContext
+      ? input.preloadedContext.files
+      : project
+        ? cadIngestionService.listProjectFiles(project.id)
+        : [];
     const hasCadFile =
       Boolean(input.inputParameters?.fileId || input.inputParameters?.cadFileId) ||
       files.some((f: any) => !String(f.originalFilename || '').match(/\.(nc|ngc|tap|gcode|mpf)$/i));

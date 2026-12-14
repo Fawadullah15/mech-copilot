@@ -327,6 +327,22 @@ export class FileStorageService {
     return { file, buffer };
   }
 
+  /**
+   * Permanently deletes one stored project file: removes the physical
+   * bytes and the files row (plus version rows). Used when a CAD model
+   * revision is permanently deleted; missing files are tolerated so a
+   * partially-cleaned model can still be removed.
+   */
+  public deleteProjectFile(fileId: string): void {
+    const file = this.getFileById(fileId);
+    if (!file) return;
+    try {
+      if (file.storagePath && fs.existsSync(file.storagePath)) fs.unlinkSync(file.storagePath);
+    } catch {}
+    this.db.prepare('DELETE FROM file_versions WHERE file_id = ?;').run(fileId);
+    this.db.prepare('DELETE FROM files WHERE id = ?;').run(fileId);
+  }
+
   public renameProjectFile(projectId: string, fileId: string, newFilename: string): StoredFileRecord {
     const file = this.getFileById(fileId);
     if (!file || file.projectId !== projectId || file.deletedAt) {

@@ -4,7 +4,7 @@ import type { Server } from 'node:http';
 import app from '../app.ts';
 import { db, resetDatabase } from '../db/client.js';
 import { executeGuardedTool } from '../services/toolExecutionService.js';
-import { authHeaders, ensureTestOwnerSession } from './testAuthHelper.ts';
+import { authHeaders, ensureTestOwnerSession, httpAuthSession } from './testAuthHelper.ts';
 import { ocpDescribeOptions } from './ocpTestHelper.ts';
 
 describe('Prompt 03: Parametric OpenCASCADE CAD Generation, B-Rep Validation & STEP/STL Export', ocpDescribeOptions, () => {
@@ -105,6 +105,7 @@ describe('Prompt 03: Parametric OpenCASCADE CAD Generation, B-Rep Validation & S
       headers: authHeaders(owner.token, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         analysisRunId: validRun.id,
+        wait: true,
         geometrySpec: {
           geometryType: 'solid_shaft',
           unit: 'mm',
@@ -130,6 +131,7 @@ describe('Prompt 03: Parametric OpenCASCADE CAD Generation, B-Rep Validation & S
       headers: authHeaders(owner.token, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         analysisRunId: validRun.id,
+        wait: true,
         geometrySpec: {
           geometryType: 'solid_shaft',
           unit: 'mm',
@@ -236,19 +238,18 @@ describe('Prompt 03: Parametric OpenCASCADE CAD Generation, B-Rep Validation & S
     assert.strictEqual(toolOutcome.executed, false);
 
     // 12. Cross-user isolation (403)
-    const regB = await (
-      await fetch(`${BASE_URL}/api/auth/register`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: 'Outsider CAD Eng',
-          email: 'outsider-cad@example.com',
-          password: 'OutsiderPassword!1',
-        }),
-      })
-    ).json();
+    const regResB = await fetch(`${BASE_URL}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Outsider CAD Eng',
+        email: 'outsider-cad@example.com',
+        password: 'OutsiderPassword!1',
+      }),
+    });
+    const outsider = await httpAuthSession(regResB);
     const outsiderStepRes = await fetch(`${BASE_URL}/api/projects/proj-cad-gen/cad-models/${rev1.id}/step`, {
-      headers: authHeaders(regB.token),
+      headers: authHeaders(outsider.token),
     });
     assert.strictEqual(outsiderStepRes.status, 403);
   });

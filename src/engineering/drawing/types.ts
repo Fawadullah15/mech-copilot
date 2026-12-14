@@ -88,7 +88,7 @@ export interface ManufacturingSpec {
     lowerDevUm: number;
     surfaceFinishRa: number;
     widthMm: number;
-  };
+  } | null;
   keyway: {
     standard: string;
     form: string;
@@ -97,7 +97,7 @@ export interface ManufacturingSpec {
     depthMm: number;
     lengthMm: number;
     filletRadiusMm: number;
-  };
+  } | null;
   gdtRequirements: Array<{
     feature: string;
     characteristic: string;

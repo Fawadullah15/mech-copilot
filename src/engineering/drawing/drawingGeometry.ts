@@ -7,6 +7,13 @@ import type {
 } from './types';
 import { getSheetDimensions, calculateOptimalDrawingScale } from './sheetStandards';
 
+export interface ShaftDrawingSection {
+  diameterMm: number;
+  lengthMm: number;
+  xStartMm: number;
+  xEndMm: number;
+}
+
 export interface ShaftGeometryModel {
   totalLength: number;
   mainDia: number;
@@ -14,6 +21,9 @@ export interface ShaftGeometryModel {
   journalDia: number;
   journalRadius: number;
   journalLength: number;
+  rightJournalDia: number;
+  rightJournalRadius: number;
+  rightJournalLength: number;
   mainLength: number;
   chamferSize: number;
   filletRadius: number;
@@ -25,45 +35,90 @@ export interface ShaftGeometryModel {
   keywayLength: number;
   bearingOuterDia: number;
   bearingWidth: number;
+  /** Actual parametric sections the drawing traces (never ratio-derived). */
+  sections: ShaftDrawingSection[];
+  /** True when the model came from explicit multi-section geometry. */
+  stepped: boolean;
 }
 
 export function computeShaftGeometryModel(params: DesignParameters): ShaftGeometryModel {
-  const totalLength = Math.max(50, Number(params.length) || 320);
-  const mainDia = Math.max(10, Number(params.diameter) || 45);
-  const mainRadius = mainDia / 2;
-  const journalDia = Math.round(mainDia * 0.9 * 100) / 100;
-  const journalRadius = journalDia / 2;
-  const journalLength = Math.round(Math.min(totalLength * 0.18, 50) * 100) / 100;
-  const mainLength = Math.max(20, totalLength - 2 * journalLength);
-  const chamferSize = 1.5;
-  const filletRadius = Math.max(0.8, Math.round(mainDia * 0.05 * 10) / 10);
-  const gearDia = Math.round(mainDia * 1.85 * 100) / 100;
-  const gearRadius = gearDia / 2;
-  const gearWidth = Math.round(Math.max(24, mainDia * 0.55) * 100) / 100;
-  const keywayWidth = Math.max(2, Math.round(mainDia * 0.25 * 10) / 10);
-  const keywayDepth = Math.max(1, Math.round(mainDia * 0.1 * 10) / 10);
-  const keywayLength = Math.round(Math.max(20, Math.min(gearWidth * 1.6, mainLength * 0.6)) * 10) / 10;
-  const bearingOuterDia = Math.round(journalDia * 1.85 * 100) / 100;
-  const bearingWidth = Math.round(journalLength * 0.55 * 100) / 100;
+  // The drawing model traces ACTUAL parametric geometry only. Sections come
+  // from params.sections when provided (CAD geometrySpec / shaft_design
+  // runs); otherwise the shaft is a single section of diameter x length.
+  // No journal/gear/keyway proportions are invented: features appear only
+  // when the parameters specify them.
+  const rawSections = (params as any)?.sections;
+  const parsedSections: Array<{ diameterMm: number; lengthMm: number }> = Array.isArray(rawSections)
+    ? rawSections
+        .map((s: any) => ({
+          diameterMm: Number(s?.diameterMm ?? s?.diameter),
+          lengthMm: Number(s?.lengthMm ?? s?.length),
+        }))
+        .filter((s) => Number.isFinite(s.diameterMm) && s.diameterMm > 0 && Number.isFinite(s.lengthMm) && s.lengthMm > 0)
+    : [];
+
+  const singleDia = Number(params.diameter);
+  const singleLen = Number(params.length);
+  const baseSections =
+    parsedSections.length > 0
+      ? parsedSections
+      : [
+          {
+            diameterMm: Number.isFinite(singleDia) && singleDia > 0 ? singleDia : 0,
+            lengthMm: Number.isFinite(singleLen) && singleLen > 0 ? singleLen : 0,
+          },
+        ];
+
+  let cursor = 0;
+  const sections: ShaftDrawingSection[] = baseSections.map((s) => {
+    const sec = { diameterMm: s.diameterMm, lengthMm: s.lengthMm, xStartMm: cursor, xEndMm: cursor + s.lengthMm };
+    cursor += s.lengthMm;
+    return sec;
+  });
+
+  const totalLength = sections.reduce((sum, s) => sum + s.lengthMm, 0);
+  const mainDia = sections.reduce((max, s) => Math.max(max, s.diameterMm), 0);
+  const stepped = sections.length > 1;
+  const first = sections[0];
+  const last = sections[sections.length - 1];
+
+  const journalDia = stepped ? first.diameterMm : mainDia;
+  const journalLength = stepped ? first.lengthMm : 0;
+  const rightJournalDia = stepped ? last.diameterMm : mainDia;
+  const rightJournalLength = stepped ? last.lengthMm : 0;
+  const mainLength = Math.max(0, totalLength - journalLength - rightJournalLength);
+
+  const numOr0 = (v: unknown): number => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  const gearDiaParam = numOr0((params as any)?.gearDiameter ?? (params as any)?.gearDia);
+  const gearWidth = numOr0((params as any)?.gearWidth);
+  const gearDia = gearWidth > 0 && gearDiaParam > 0 ? gearDiaParam : mainDia;
 
   return {
     totalLength,
     mainDia,
-    mainRadius,
+    mainRadius: mainDia / 2,
     journalDia,
-    journalRadius,
+    journalRadius: journalDia / 2,
     journalLength,
+    rightJournalDia,
+    rightJournalRadius: rightJournalDia / 2,
+    rightJournalLength,
     mainLength,
-    chamferSize,
-    filletRadius,
+    chamferSize: numOr0((params as any)?.chamferSize),
+    filletRadius: numOr0((params as any)?.filletRadius),
     gearDia,
-    gearRadius,
+    gearRadius: gearDia / 2,
     gearWidth,
-    keywayWidth,
-    keywayDepth,
-    keywayLength,
-    bearingOuterDia,
-    bearingWidth,
+    keywayWidth: numOr0((params as any)?.keywayWidth),
+    keywayDepth: numOr0((params as any)?.keywayDepth),
+    keywayLength: numOr0((params as any)?.keywayLength),
+    bearingOuterDia: journalDia,
+    bearingWidth: 0,
+    sections,
+    stepped,
   };
 }
 

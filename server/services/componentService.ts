@@ -307,6 +307,14 @@ export class ComponentService {
            VALUES (?, ?, NULL, 'assembly', 'Root Mechanical Assembly', '{}', ?, '{}', '{}', 0, 1, ?, ?);`
         )
         .run(rootId, projectId, matId, now, now);
+      database
+        .prepare(
+          `INSERT OR IGNORE INTO component_revisions (
+            id, project_id, component_id, revision_code, revision_status,
+            parameters_json, geometry_data_json, material_id, notes, created_by, created_at
+          ) VALUES (?, ?, ?, 'Rev A', 'DRAFT', '{}', '{}', ?, 'Initial component revision', 'system', ?);`
+        )
+        .run(`crev-${randomUUID().slice(0, 12)}`, projectId, rootId, matId, now);
       return this.getComponentsByProject(projectId);
     }
 
@@ -364,6 +372,99 @@ export class ComponentService {
       );
     }
 
+    return this.getComponentsByProject(projectId);
+  }
+
+  /**
+   * When real shaft dimensions arrive after project creation (the honest
+   * Draft flow), create the shaft component hierarchy under the existing
+   * root assembly. No components are created without diameter + length.
+   */
+  public ensureShaftHierarchy(
+    projectId: string,
+    params: Record<string, any> = {},
+    database: DatabaseSync = this.db
+  ): ProjectComponentRecord[] {
+    const d = Number(params.diameter) || 0;
+    const l = Number(params.length) || 0;
+    if (!(d > 0 && l > 0)) return this.getComponentsByProject(projectId);
+
+    const shaft = database
+      .prepare("SELECT id FROM project_components WHERE project_id = ? AND component_type = 'shaft' LIMIT 1;")
+      .get(projectId) as { id: string } | undefined;
+    if (shaft) return this.getComponentsByProject(projectId);
+
+    const root = database
+      .prepare("SELECT id FROM project_components WHERE project_id = ? AND parent_component_id IS NULL ORDER BY sort_order ASC LIMIT 1;")
+      .get(projectId) as { id: string } | undefined;
+    if (!root) return this.initializeDefaultHierarchy(projectId, params, 'Shaft Design', database);
+
+    const now = new Date().toISOString();
+    const matId = params.materialId || null;
+    // Baseline revision for the root assembly if it has none yet, so later
+    // impact changes preserve a Rev A baseline like full hierarchies do.
+    const rootRevs = database
+      .prepare('SELECT COUNT(*) as cnt FROM component_revisions WHERE project_id = ? AND component_id = ?;')
+      .get(projectId, root.id) as { cnt: number };
+    if ((rootRevs?.cnt ?? 0) === 0) {
+      database
+        .prepare(
+          `INSERT OR IGNORE INTO component_revisions (
+            id, project_id, component_id, revision_code, revision_status,
+            parameters_json, geometry_data_json, material_id, notes, created_by, created_at
+          ) VALUES (?, ?, ?, 'Rev A', 'DRAFT', '{}', '{}', ?, 'Initial component revision', 'system', ?);`
+        )
+        .run(`crev-${randomUUID().slice(0, 12)}`, projectId, root.id, matId, now);
+    }
+    const children = [
+      { type: 'shaft', name: 'Main Shaft', dim: { diameterMm: d, lengthMm: l }, order: 1 },
+      { type: 'journal', name: 'Journal A (Drive End)', dim: { diameterMm: Math.round(d * 0.9 * 10) / 10 }, order: 2 },
+      { type: 'journal', name: 'Journal B (Non-Drive)', dim: { diameterMm: Math.round(d * 0.9 * 10) / 10 }, order: 3 },
+      { type: 'keyway', name: 'DIN 6885-1 Keyway', dim: { diameterMm: d }, order: 4 },
+      { type: 'gear', name: 'Spur Gear Hub', dim: { pitchDiameterMm: Math.round(d * 2.3) }, order: 5 },
+      { type: 'bearing', name: 'Bearing A (ISO 281)', dim: { boreMm: Math.round(d * 0.9) }, order: 6 },
+      { type: 'bearing', name: 'Bearing B (ISO 281)', dim: { boreMm: Math.round(d * 0.9) }, order: 7 },
+    ];
+    const stmt = database.prepare(`
+      INSERT INTO project_components (
+        id, project_id, parent_component_id, component_type, component_name,
+        component_code, description, active_revision, status,
+        geometry_data, material_id, dimensions, configuration, sort_order, is_visible, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, '', 'Rev A', 'active', ?, ?, ?, ?, ?, 1, ?, ?);
+    `);
+    const revStmt = database.prepare(`
+      INSERT OR IGNORE INTO component_revisions (
+        id, project_id, component_id, revision_code, revision_status,
+        parameters_json, geometry_data_json, material_id, notes, created_by, created_at
+      ) VALUES (?, ?, ?, 'Rev A', 'DRAFT', ?, ?, ?, 'Initial component revision', 'system', ?);
+    `);
+    for (const item of children) {
+      const id = `comp-${randomUUID().slice(0, 10)}`;
+      stmt.run(
+        id,
+        projectId,
+        root.id,
+        item.type,
+        item.name,
+        `CMP-${id.slice(5, 11).toUpperCase()}`,
+        JSON.stringify(item.dim),
+        matId,
+        JSON.stringify(item.dim),
+        JSON.stringify({}),
+        item.order,
+        now,
+        now
+      );
+      revStmt.run(
+        `crev-${randomUUID().slice(0, 12)}`,
+        projectId,
+        id,
+        JSON.stringify(item.dim),
+        JSON.stringify(item.dim),
+        matId,
+        now
+      );
+    }
     return this.getComponentsByProject(projectId);
   }
 

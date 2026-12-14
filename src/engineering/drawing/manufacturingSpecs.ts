@@ -31,6 +31,7 @@ export function generateManufacturingSpec(
 
   // ISO 286 fit deviations from the verified lookup engine (never constants)
   const journalK5 = shaftLimitsOrNull(geom.journalDia, 'k5');
+  const rightJournalK5 = shaftLimitsOrNull(geom.rightJournalDia, 'k5');
   const gearSeatM5 = shaftLimitsOrNull(geom.mainDia, 'm5');
   const journalK5Text = journalK5
     ? `k5 (${formatSignedMm(journalK5.upperDeviationMm)}/${formatSignedMm(journalK5.lowerDeviationMm)} mm)`
@@ -43,16 +44,13 @@ export function generateManufacturingSpec(
   const roughVolM3 = Math.PI * Math.pow(roughDiaM / 2, 2) * roughLenM;
   const roughWeightKg = Math.round(roughVolM3 * densityKgM3 * 100) / 100;
 
-  // Finished shaft volume (stepped cylinders minus keyway)
-  const journalDiaM = geom.journalDia / 1000;
-  const journalLenM = geom.journalLength / 1000;
-  const mainDiaM = geom.mainDia / 1000;
-  const mainLenM = geom.mainLength / 1000;
-
-  const vJournals = 2 * (Math.PI * Math.pow(journalDiaM / 2, 2) * journalLenM);
-  const vMain = Math.PI * Math.pow(mainDiaM / 2, 2) * mainLenM;
+  // Finished shaft volume: sum of actual section cylinders minus keyway slot
+  const vSections = geom.sections.reduce(
+    (sum, s) => sum + Math.PI * Math.pow(s.diameterMm / 2000, 2) * (s.lengthMm / 1000),
+    0
+  );
   const vKeyway = (geom.keywayWidth / 1000) * (geom.keywayDepth / 1000) * (geom.keywayLength / 1000);
-  const finishVolM3 = Math.max(0.0001, vJournals + vMain - vKeyway);
+  const finishVolM3 = Math.max(0.0001, vSections - vKeyway);
   const finishWeightKg = Math.round(finishVolM3 * densityKgM3 * 100) / 100;
 
   // Material condition & hardness heuristic
@@ -84,43 +82,51 @@ export function generateManufacturingSpec(
       roughWeightKg,
       finishWeightKg,
     },
-    bearingSeats: [
-      {
-        journal: 'Left (Locating Support)',
-        nominalDiaMm: geom.journalDia,
-        fitClass: 'ISO k5',
-        upperDevUm: journalK5 ? journalK5.upperDeviationUm : Number.NaN,
-        lowerDevUm: journalK5 ? journalK5.lowerDeviationUm : Number.NaN,
-        surfaceFinishRa: 0.8,
-        widthMm: geom.journalLength,
-      },
-      {
-        journal: 'Right (Floating Support)',
-        nominalDiaMm: geom.journalDia,
-        fitClass: 'ISO k5',
-        upperDevUm: journalK5 ? journalK5.upperDeviationUm : Number.NaN,
-        lowerDevUm: journalK5 ? journalK5.lowerDeviationUm : Number.NaN,
-        surfaceFinishRa: 0.8,
-        widthMm: geom.journalLength,
-      },
-    ],
-    gearSeat: {
-      nominalDiaMm: geom.mainDia,
-      fitClass: 'ISO m5 (Light Press Fit)',
-      upperDevUm: gearSeatM5 ? gearSeatM5.upperDeviationUm : Number.NaN,
-      lowerDevUm: gearSeatM5 ? gearSeatM5.lowerDeviationUm : Number.NaN,
-      surfaceFinishRa: 1.6,
-      widthMm: geom.gearWidth,
-    },
-    keyway: {
-      standard: 'DIN 6885-1 (Parallel Key Form A)',
-      form: 'Form A (Round Ends)',
-      widthMm: geom.keywayWidth,
-      fitClass: 'P9 (Tight Fit)',
-      depthMm: geom.keywayDepth,
-      lengthMm: geom.keywayLength,
-      filletRadiusMm: 0.4,
-    },
+    bearingSeats: geom.stepped
+      ? [
+          {
+            journal: 'Left (Locating Support)' as const,
+            nominalDiaMm: geom.journalDia,
+            fitClass: 'ISO k5',
+            upperDevUm: journalK5 ? journalK5.upperDeviationUm : Number.NaN,
+            lowerDevUm: journalK5 ? journalK5.lowerDeviationUm : Number.NaN,
+            surfaceFinishRa: 0.8,
+            widthMm: geom.journalLength,
+          },
+          {
+            journal: 'Right (Floating Support)' as const,
+            nominalDiaMm: geom.rightJournalDia,
+            fitClass: 'ISO k5',
+            upperDevUm: rightJournalK5 ? rightJournalK5.upperDeviationUm : Number.NaN,
+            lowerDevUm: rightJournalK5 ? rightJournalK5.lowerDeviationUm : Number.NaN,
+            surfaceFinishRa: 0.8,
+            widthMm: geom.rightJournalLength,
+          },
+        ]
+      : [],
+    gearSeat:
+      geom.gearWidth > 0
+        ? {
+            nominalDiaMm: geom.mainDia,
+            fitClass: 'ISO m5 (Light Press Fit)',
+            upperDevUm: gearSeatM5 ? gearSeatM5.upperDeviationUm : Number.NaN,
+            lowerDevUm: gearSeatM5 ? gearSeatM5.lowerDeviationUm : Number.NaN,
+            surfaceFinishRa: 1.6,
+            widthMm: geom.gearWidth,
+          }
+        : null,
+    keyway:
+      geom.keywayWidth > 0
+        ? {
+            standard: 'DIN 6885-1 (Parallel Key Form A)',
+            form: 'Form A (Round Ends)',
+            widthMm: geom.keywayWidth,
+            fitClass: 'P9 (Tight Fit)',
+            depthMm: geom.keywayDepth,
+            lengthMm: geom.keywayLength,
+            filletRadiusMm: 0.4,
+          }
+        : null,
     gdtRequirements: [
       {
         feature: 'Bearing Seat Journals',
@@ -170,7 +176,7 @@ export function generateManufacturingSpec(
         step: 40,
         operation: 'Finish Turning & Grooving',
         machine: 'CNC Lathe (Twin Spindle)',
-        description: `Turn gear seating shoulder (Ra 1.6 µm), finish chamfers (1.5 x 45°), and machine transition fillets (R ${geom.filletRadius} mm).`,
+        description: `Finish turn shaft sections to drawing diameters (Ra 1.6 µm)${geom.chamferSize > 0 ? `, finish chamfers (${geom.chamferSize} x 45°)` : ''}${geom.filletRadius > 0 ? `, and machine transition fillets (R ${geom.filletRadius} mm)` : ''}.`,
       },
       {
         step: 50,

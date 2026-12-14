@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { pgQuery, pgQueryOne, pgExecute } from '../db/pgClient.js';
-import { isBlobStorageEnabled, uploadPrivateBlob, downloadPrivateBlob } from './blobStorageHelper.js';
+import { isBlobStorageEnabled, uploadPrivateBlob, downloadPrivateBlob, deletePrivateBlob } from './blobStorageHelper.js';
 import { resolveDataRoot, validateSafeIdentifier } from '../config/storageConfig.js';
 import { sanitizeFilename } from '../utils/security.js';
 import { sha256Hex } from './cryptoService.js';
@@ -152,6 +152,29 @@ export async function listPgFilesByProject(projectId: string): Promise<PgStoredF
     [projectId]
   );
   return rows.map(mapFileRow);
+}
+
+/**
+ * Permanently deletes one PG artifact: removes the stored bytes (Blob or
+ * test disk) and the files metadata row. Missing artifacts are tolerated
+ * so partially-cleaned models can still be removed.
+ */
+export async function deletePgArtifact(fileId: string): Promise<void> {
+  const row = await pgQueryOne('SELECT * FROM files WHERE id = $1;', [fileId]);
+  if (!row) return;
+  const file = mapFileRow(row);
+  try {
+    if (/^https?:\/\//.test(file.storagePath) || isBlobStorageEnabled()) {
+      await deletePrivateBlob(file.storagePath);
+    } else {
+      const root = resolveDataRoot();
+      const resolved = path.resolve(file.storagePath);
+      if (resolved.startsWith(path.resolve(root)) && fs.existsSync(resolved)) {
+        fs.unlinkSync(resolved);
+      }
+    }
+  } catch {}
+  await pgExecute('DELETE FROM files WHERE id = $1;', [fileId]);
 }
 
 export async function readPgArtifact(fileId: string): Promise<{ file: PgStoredFileRecord; buffer: Buffer }> {

@@ -22,6 +22,9 @@ import {
   History,
   BookOpen,
   Download,
+  Undo2,
+  Redo2,
+  FilePlus2,
 } from 'lucide-react';
 import {
   calculateShaftTorsion,
@@ -36,7 +39,6 @@ import {
 import { STANDARDS_REGISTRY } from '../standards';
 import { UploadedCadViewport3D } from '../components/cad/UploadedCadViewport3D';
 import {
-  generateShaftCadModelApi,
   fetchProjectCadModelsApi,
   fetchCadModelByIdApi,
   downloadCadModelStepApi,
@@ -45,6 +47,40 @@ import {
 } from '../services/cadModelsApi';
 import { authorizedFetch, API_BASE_URL } from '../services/authApi';
 import { EngineeringDrawingWorkspace } from '../components/drawing/EngineeringDrawingWorkspace';
+import {
+  CadAnalysisSourcesPanel,
+  CadLeftPanel,
+  CadPropertiesPanel,
+} from '../components/cad/CadWorkspacePanels';
+import {
+  buildGeometryFeatures,
+  draftsFromGeometryFeatures,
+  sectionIdFor,
+  validateCadFeatures,
+  type CadFeatureDraft,
+} from '../components/cad/cadFeatures';
+import {
+  archiveCadModelApi,
+  deleteCadModelApi,
+  effectiveJobStatus,
+  fetchCadAnalysisSourcesApi,
+  fetchCadJobModelApi,
+  generateCadJobApi,
+  isAccepted,
+  isTerminalJobStatus,
+  type CadAnalysisSource,
+  type CadJobModel,
+} from '../components/cad/cadJobApi';
+import {
+  canRedo,
+  canUndo,
+  createHistory,
+  pushHistory,
+  redoHistory,
+  replacePresent,
+  undoHistory,
+  type EditorHistory,
+} from '../components/cad/editorHistory';
 import { ManufacturingInfoPanel } from '../components/drawing/ManufacturingInfoPanel';
 import { DesignVerificationPanel } from '../components/drawing/DesignVerificationPanel';
 
@@ -153,18 +189,103 @@ export default function DesignWorkspacePage() {
   const [isExportingDxf, setIsExportingDxf] = useState(false);
   const [cadError, setCadError] = useState<string | null>(null);
 
-  // ─── Parametric shaft sections for CAD generation ──────────────────────
-  const [cadSections, setCadSections] = useState<Array<{ diameterMm: number; lengthMm: number }>>([
-    { diameterMm: Number(designParams.diameter) || 0, lengthMm: Number(designParams.length) || 0 },
-  ]);
+  // ─── Parametric shaft sections + features for CAD generation ──────────
+  type CadEditorSnapshot = {
+    sections: Array<{ diameterMm: number; lengthMm: number }>;
+    features: CadFeatureDraft[];
+  };
+  const [editorHistory, setEditorHistory] = useState<EditorHistory<CadEditorSnapshot>>(() =>
+    createHistory({
+      sections: [
+        { diameterMm: Number(designParams.diameter) || 0, lengthMm: Number(designParams.length) || 0 },
+      ],
+      features: [],
+    })
+  );
+  const cadSections = editorHistory.present.sections;
+  const cadFeatures = editorHistory.present.features;
   const cadSectionsTouchedRef = React.useRef(false);
+  const lastEditRef = React.useRef<{ key: string; at: number }>({ key: '', at: 0 });
+
+  const applyEditorEdit = useCallback(
+    (next: CadEditorSnapshot, coalesceKey = '') => {
+      cadSectionsTouchedRef.current = true;
+      const now = Date.now();
+      const coalesce =
+        coalesceKey !== '' &&
+        lastEditRef.current.key === coalesceKey &&
+        now - lastEditRef.current.at < 800;
+      lastEditRef.current = { key: coalesceKey, at: now };
+      setEditorHistory((h) => (coalesce ? replacePresent(h, next) : pushHistory(h, next)));
+    },
+    []
+  );
+
+  const setCadSections = useCallback(
+    (updater: (prev: CadEditorSnapshot['sections']) => CadEditorSnapshot['sections'], coalesceKey = '') => {
+      setEditorHistory((h) => {
+        const nextSections = updater(h.present.sections);
+        const next = { sections: nextSections, features: h.present.features };
+        const now = Date.now();
+        const coalesce =
+          coalesceKey !== '' &&
+          lastEditRef.current.key === coalesceKey &&
+          now - lastEditRef.current.at < 800;
+        lastEditRef.current = { key: coalesceKey, at: now };
+        return coalesce ? replacePresent(h, next) : pushHistory(h, next);
+      });
+      cadSectionsTouchedRef.current = true;
+    },
+    []
+  );
+
+  const setCadFeatures = useCallback((features: CadFeatureDraft[]) => {
+    setEditorHistory((h) => pushHistory(h, { sections: h.present.sections, features }));
+    cadSectionsTouchedRef.current = true;
+  }, []);
+
+  const undoEditor = useCallback(() => setEditorHistory((h) => undoHistory(h)), []);
+  const redoEditor = useCallback(() => setEditorHistory((h) => redoHistory(h)), []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) redoEditor();
+        else undoEditor();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        redoEditor();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [undoEditor, redoEditor]);
+
+  const [selectedSectionIndex, setSelectedSectionIndex] = useState<number | null>(null);
+  const [creationMode, setCreationMode] = useState<'analysis' | 'manual'>('analysis');
+  const [sourceRunId, setSourceRunId] = useState<string | null>(null);
+  const [analysisSources, setAnalysisSources] = useState<CadAnalysisSource[]>([]);
+  const [sourcesLoading, setSourcesLoading] = useState(false);
+  const [sourcesError, setSourcesError] = useState<string | null>(null);
+  const [jobState, setJobState] = useState<{ modelId: string; status: string; error?: string } | null>(null);
+  const [revisionBusyId, setRevisionBusyId] = useState<string | null>(null);
+  const latestJobRef = React.useRef<string>('');
+  const latestValidAnalysisRef = React.useRef<{ id: string } | null>(null);
 
   // Follow analysis dimensions until the user edits sections manually
   useEffect(() => {
     if (cadSectionsTouchedRef.current) return;
-    setCadSections([
-      { diameterMm: Number(designParams.diameter) || 0, lengthMm: Number(designParams.length) || 0 },
-    ]);
+    setEditorHistory((h) =>
+      replacePresent(h, {
+        sections: [
+          { diameterMm: Number(designParams.diameter) || 0, lengthMm: Number(designParams.length) || 0 },
+        ],
+        features: h.present.features,
+      })
+    );
   }, [designParams.diameter, designParams.length]);
 
   const cadSectionsValid =
@@ -183,12 +304,13 @@ export default function DesignWorkspacePage() {
   );
 
   const updateCadSection = (index: number, field: 'diameterMm' | 'lengthMm', value: number) => {
-    cadSectionsTouchedRef.current = true;
-    setCadSections((prev) => prev.map((s, i) => (i === index ? { ...s, [field]: value } : s)));
+    setCadSections(
+      (prev) => prev.map((s, i) => (i === index ? { ...s, [field]: value } : s)),
+      `section-${index}-${field}`
+    );
   };
 
   const addCadSection = () => {
-    cadSectionsTouchedRef.current = true;
     setCadSections((prev) => [
       ...prev,
       { diameterMm: prev[prev.length - 1]?.diameterMm || 0, lengthMm: 0 },
@@ -196,39 +318,101 @@ export default function DesignWorkspacePage() {
   };
 
   const removeCadSection = (index: number) => {
-    cadSectionsTouchedRef.current = true;
     setCadSections((prev) => (prev.length <= 1 ? prev : prev.filter((_, i) => i !== index)));
+    setSelectedSectionIndex(null);
   };
 
   const resetCadSections = () => {
     cadSectionsTouchedRef.current = false;
-    setCadSections([
-      { diameterMm: Number(designParams.diameter) || 0, lengthMm: Number(designParams.length) || 0 },
-    ]);
+    setCreationMode('analysis');
+    setSourceRunId(latestValidAnalysisRef.current?.id ?? null);
+    setEditorHistory((h) =>
+      pushHistory(h, {
+        sections: [
+          { diameterMm: Number(designParams.diameter) || 0, lengthMm: Number(designParams.length) || 0 },
+        ],
+        features: [],
+      })
+    );
+    setSelectedSectionIndex(null);
   };
+
+  const cadFeatureErrors = useMemo(
+    () => validateCadFeatures(cadSections, cadFeatures),
+    [cadSections, cadFeatures]
+  );
+  const cadFeaturesValid = cadFeatureErrors.length === 0;
   const [selectedFeatureId, setSelectedFeatureId] = useState<string | null>(null);
 
   const activeProjectIdRef = React.useRef<string | undefined>(activeProject?.id);
   activeProjectIdRef.current = activeProject?.id;
 
-  const loadProjectCadModels = useCallback(async (projectId: string) => {
-    try {
-      const list = await fetchProjectCadModelsApi(projectId);
-      if (activeProjectIdRef.current !== projectId) return;
-      setCadModels(list);
-      if (list.length > 0) {
-        const detailed = await fetchCadModelByIdApi(projectId, list[0].id);
+  const applyModelToEditor = useCallback((model: CadJobModel) => {
+    const sections = (model.geometrySpec.sections || []).map((s) => ({
+      diameterMm: Number(s.diameterMm) || 0,
+      lengthMm: Number(s.lengthMm) || 0,
+    }));
+    if (sections.length === 0) return;
+    cadSectionsTouchedRef.current = true;
+    setEditorHistory(
+      createHistory({
+        sections,
+        features: draftsFromGeometryFeatures(sections, model.geometrySpec.features),
+      })
+    );
+    setSelectedSectionIndex(null);
+    setSourceRunId(model.geometrySpec.sourceAnalysisRunId || model.analysisRunId || null);
+  }, []);
+
+  const loadProjectCadModels = useCallback(
+    async (projectId: string) => {
+      try {
+        const list = await fetchProjectCadModelsApi(projectId);
         if (activeProjectIdRef.current !== projectId) return;
-        setActiveCadModel(detailed);
-      } else {
+        setCadModels(list as CadJobModel[]);
+        if (list.length > 0) {
+          const detailed = await fetchCadModelByIdApi(projectId, list[0].id);
+          if (activeProjectIdRef.current !== projectId) return;
+          setActiveCadModel(detailed);
+          applyModelToEditor(detailed as CadJobModel);
+        } else {
+          setActiveCadModel(null);
+        }
+      } catch {
+        if (activeProjectIdRef.current !== projectId) return;
+        setCadModels([]);
         setActiveCadModel(null);
       }
-    } catch {
+    },
+    [applyModelToEditor]
+  );
+
+  const loadAnalysisSources = useCallback(async (projectId: string) => {
+    setSourcesLoading(true);
+    setSourcesError(null);
+    try {
+      const sources = await fetchCadAnalysisSourcesApi(projectId);
       if (activeProjectIdRef.current !== projectId) return;
-      setCadModels([]);
-      setActiveCadModel(null);
+      setAnalysisSources(sources);
+    } catch (err: any) {
+      if (activeProjectIdRef.current !== projectId) return;
+      setAnalysisSources([]);
+      setSourcesError(err?.message || 'Analysis sources unavailable.');
+    } finally {
+      if (activeProjectIdRef.current === projectId) setSourcesLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (!activeProject?.id) {
+      setAnalysisSources([]);
+      setSourceRunId(null);
+      setJobState(null);
+      latestJobRef.current = '';
+      return;
+    }
+    loadAnalysisSources(activeProject.id);
+  }, [activeProject?.id, loadAnalysisSources]);
 
   useEffect(() => {
     if (!activeProject?.id) {
@@ -243,45 +427,214 @@ export default function DesignWorkspacePage() {
     () => persistedAnalyses.find((r) => r.status !== 'fail' && r.status !== 'error') || null,
     [persistedAnalyses]
   );
+  latestValidAnalysisRef.current = latestValidAnalysis;
+
+  const sourceAnalysis = useMemo(
+    () => persistedAnalyses.find((r) => r.id === sourceRunId) || null,
+    [persistedAnalyses, sourceRunId]
+  );
+  const engineeringStatusLabel = !sourceAnalysis
+    ? 'Not evaluated'
+    : sourceAnalysis.status === 'pass'
+      ? 'PASS'
+      : sourceAnalysis.status === 'fail' || sourceAnalysis.status === 'error'
+        ? 'FAIL'
+        : String(sourceAnalysis.status).toUpperCase();
+
+  const pollCadJob = useCallback(
+    async (projectId: string, modelId: string): Promise<CadJobModel | null> => {
+      const deadline = Date.now() + 120_000;
+      while (Date.now() < deadline) {
+        if (latestJobRef.current !== modelId) return null; // superseded by a newer request
+        const model = await fetchCadJobModelApi(projectId, modelId);
+        if (latestJobRef.current !== modelId) return null;
+        const status = effectiveJobStatus(model);
+        setJobState({ modelId, status, error: model.jobError || undefined });
+        if (isTerminalJobStatus(status) || model.tessellationPayload) return model;
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+      throw new Error('CAD generation timed out after 120 seconds. The job may still complete; reload revisions to check.');
+    },
+    []
+  );
+
+  const finishCadGeneration = useCallback(
+    async (projectId: string, model: CadJobModel) => {
+      setActiveCadModel(model);
+      setCadModels((prev) => [model, ...prev.filter((m) => m.id !== model.id)]);
+      const status = effectiveJobStatus(model);
+      if (status === 'FAILED' || model.validationStatus === 'FAILED') {
+        setCadError(model.jobError || 'OpenCASCADE CAD generation failed.');
+      } else {
+        setCadError(null);
+        applyModelToEditor(model);
+      }
+      loadProjectCadModels(projectId);
+    },
+    [applyModelToEditor, loadProjectCadModels]
+  );
+
+  const runCadGeneration = useCallback(
+    async (payload: Parameters<typeof generateCadJobApi>[1]) => {
+      if (!activeProject?.id) {
+        setCadError('Save or open a project before generating a CAD model.');
+        return;
+      }
+      const projectId = activeProject.id;
+      setCadError(null);
+      setIsGeneratingCad(true);
+      try {
+        const result = await generateCadJobApi(projectId, payload);
+        if (isAccepted(result)) {
+          latestJobRef.current = result.modelId;
+          setJobState({ modelId: result.modelId, status: result.jobStatus || 'QUEUED' });
+          const model = await pollCadJob(projectId, result.modelId);
+          if (model) await finishCadGeneration(projectId, model);
+        } else {
+          latestJobRef.current = result.id;
+          setJobState({ modelId: result.id, status: effectiveJobStatus(result) });
+          await finishCadGeneration(projectId, result);
+        }
+      } catch (err: any) {
+        setCadError(err?.message || 'OpenCASCADE CAD generation failed.');
+        setJobState((prev) => (prev ? { ...prev, status: 'FAILED', error: err?.message } : prev));
+      } finally {
+        setIsGeneratingCad(false);
+      }
+    },
+    [activeProject?.id, pollCadJob, finishCadGeneration]
+  );
 
   const handleGenerateCadModel = useCallback(async () => {
-    if (!activeProject?.id) {
-      setCadError('Save or open a project before generating a CAD model.');
-      return;
-    }
-    if (!latestValidAnalysis) {
-      setCadError('Run and persist a passing/warning engineering analysis first.');
-      return;
-    }
     if (!cadSectionsValid) {
       setCadError('Every shaft section needs a positive diameter (mm) and length (mm) before CAD generation.');
       return;
     }
-    setCadError(null);
-    setIsGeneratingCad(true);
-    try {
-      const created = await generateShaftCadModelApi(activeProject.id, {
-        analysisRunId: latestValidAnalysis.id,
-        componentId: activeProjectComponent?.id ?? null,
-        geometrySpec: {
-          geometryType: 'solid_shaft',
-          unit: 'mm',
-          sections: cadSections.map((s) => ({
-            diameterMm: Number(s.diameterMm),
-            lengthMm: Number(s.lengthMm),
-            provenance: 'USER_PROVIDED',
-          })),
-          sourceAnalysisRunId: latestValidAnalysis.id,
-        },
-      });
-      setActiveCadModel(created);
-      setCadModels((prev) => [created, ...prev.filter((m) => m.id !== created.id)]);
-    } catch (err: any) {
-      setCadError(err?.message || 'OpenCASCADE CAD generation failed.');
-    } finally {
-      setIsGeneratingCad(false);
+    if (!cadFeaturesValid) {
+      setCadError('Fix the feature errors before regenerating: ' + cadFeatureErrors[0]?.message);
+      return;
     }
-  }, [activeProject?.id, latestValidAnalysis, activeProjectComponent?.id, cadSections, cadSectionsValid]);
+    const analysisRunId = sourceRunId || latestValidAnalysis?.id || '';
+    if (creationMode === 'analysis' && !analysisRunId) {
+      setCadError('Select a saved engineering analysis as the CAD source, or switch to Manual CAD Design.');
+      return;
+    }
+    await runCadGeneration({
+      analysisRunId: analysisRunId || undefined,
+      componentId: activeProjectComponent?.id ?? null,
+      geometrySpec: {
+        geometryType: 'solid_shaft',
+        unit: 'mm',
+        sections: cadSections.map((s, i) => ({
+          sectionId: sectionIdFor(i),
+          diameterMm: Number(s.diameterMm),
+          lengthMm: Number(s.lengthMm),
+          provenance: creationMode === 'analysis' ? 'ENGINEERING_SELECTED' : 'USER_PROVIDED',
+        })),
+        features: buildGeometryFeatures(cadSections, cadFeatures),
+        sourceAnalysisRunId: analysisRunId,
+      },
+    });
+  }, [
+    cadSections,
+    cadSectionsValid,
+    cadFeatures,
+    cadFeaturesValid,
+    cadFeatureErrors,
+    creationMode,
+    sourceRunId,
+    latestValidAnalysis,
+    activeProjectComponent?.id,
+    runCadGeneration,
+  ]);
+
+  const handleUseAnalysisDimensions = useCallback(
+    (source: CadAnalysisSource) => {
+      if (!source.derivable || source.sections.length === 0) return;
+      setCreationMode('analysis');
+      setSourceRunId(source.runId);
+      applyEditorEdit({ sections: source.sections.map((s) => ({ ...s })), features: [] });
+      setSelectedSectionIndex(null);
+      setCadError(null);
+    },
+    [applyEditorEdit]
+  );
+
+  const handleGenerateFromAnalysis = useCallback(
+    async (source: CadAnalysisSource) => {
+      setCreationMode('analysis');
+      setSourceRunId(source.runId);
+      await runCadGeneration({
+        fromAnalysisRunId: source.runId,
+        componentId: activeProjectComponent?.id ?? null,
+      });
+    },
+    [activeProjectComponent?.id, runCadGeneration]
+  );
+
+  const handleLoadRevision = useCallback(
+    async (model: CadJobModel) => {
+      if (!activeProject?.id) return;
+      setRevisionBusyId(model.id);
+      try {
+        const detailed = await fetchCadJobModelApi(activeProject.id, model.id);
+        setActiveCadModel(detailed);
+        applyModelToEditor(detailed);
+        setJobState({ modelId: detailed.id, status: effectiveJobStatus(detailed) });
+        setCadError(null);
+      } catch (err: any) {
+        setCadError(err?.message || 'Failed to load CAD revision.');
+      } finally {
+        setRevisionBusyId(null);
+      }
+    },
+    [activeProject?.id, applyModelToEditor]
+  );
+
+  const handleArchiveRevision = useCallback(
+    async (model: CadJobModel) => {
+      if (!activeProject?.id) return;
+      setRevisionBusyId(model.id);
+      try {
+        await archiveCadModelApi(activeProject.id, model.id);
+        await loadProjectCadModels(activeProject.id);
+      } catch (err: any) {
+        setCadError(err?.message || 'Failed to archive CAD revision.');
+      } finally {
+        setRevisionBusyId(null);
+      }
+    },
+    [activeProject?.id, loadProjectCadModels]
+  );
+
+  const handleDeleteRevision = useCallback(
+    async (model: CadJobModel) => {
+      if (!activeProject?.id) return;
+      setRevisionBusyId(model.id);
+      try {
+        await deleteCadModelApi(activeProject.id, model.id);
+        if (activeCadModel?.id === model.id) setActiveCadModel(null);
+        await loadProjectCadModels(activeProject.id);
+      } catch (err: any) {
+        setCadError(
+          err?.status === 409
+            ? err?.message || 'Only failed or superseded revisions can be deleted. Archive this revision instead.'
+            : err?.message || 'Failed to delete CAD revision.'
+        );
+      } finally {
+        setRevisionBusyId(null);
+      }
+    },
+    [activeProject?.id, activeCadModel?.id, loadProjectCadModels]
+  );
+
+  const handleNewModel = useCallback(() => {
+    latestJobRef.current = '';
+    setJobState(null);
+    setActiveCadModel(null);
+    resetCadSections();
+    setCadError(null);
+  }, [resetCadSections]);
 
   const handleExportStep = useCallback(async () => {
     if (!activeProject?.id || !activeCadModel) return;
@@ -593,8 +946,129 @@ export default function DesignWorkspacePage() {
           </div>
         </div>
 
+        {/* CAD Toolbar */}
+        <div
+          data-testid="cad-toolbar"
+          className="px-3 py-1.5 bg-white dark:bg-[#101A2B] border-b border-[#E2E8F0] dark:border-[#1E2D45] flex items-center gap-1.5 flex-wrap shrink-0"
+        >
+          <button
+            type="button"
+            data-testid="cad-new-model"
+            onClick={handleNewModel}
+            className="px-2.5 py-1 rounded-[5px] bg-white hover:bg-[#F1F5F9] dark:bg-[#101A2B] dark:hover:bg-[#1E293B] text-[#0F172A] dark:text-[#F0F4FA] border border-[#CBD5E1] dark:border-[#334155] font-semibold text-[11px] flex items-center gap-1"
+            title="Start a new model from the current analysis dimensions"
+          >
+            <FilePlus2 size={11} /> New Model
+          </button>
+          <button
+            type="button"
+            data-testid="cad-regenerate"
+            onClick={handleGenerateCadModel}
+            disabled={isGeneratingCad || !cadSectionsValid || !cadFeaturesValid}
+            className="px-2.5 py-1 rounded-[5px] bg-[#0F766E] hover:bg-[#0D9488] text-white font-semibold text-[11px] flex items-center gap-1 disabled:opacity-50"
+            title="Regenerate geometry from the current parametric definition"
+          >
+            {isGeneratingCad ? <Loader2 size={11} className="animate-spin" /> : <Box size={11} />}
+            {activeCadModel ? 'Regenerate' : 'Generate'}
+          </button>
+          <button
+            type="button"
+            data-testid="cad-undo"
+            onClick={undoEditor}
+            disabled={!canUndo(editorHistory)}
+            className="px-2 py-1 rounded-[5px] bg-white dark:bg-[#101A2B] border border-[#CBD5E1] dark:border-[#334155] text-[11px] font-semibold flex items-center gap-1 disabled:opacity-40"
+            title="Undo editor change (Ctrl+Z)"
+          >
+            <Undo2 size={11} /> Undo
+          </button>
+          <button
+            type="button"
+            data-testid="cad-redo"
+            onClick={redoEditor}
+            disabled={!canRedo(editorHistory)}
+            className="px-2 py-1 rounded-[5px] bg-white dark:bg-[#101A2B] border border-[#CBD5E1] dark:border-[#334155] text-[11px] font-semibold flex items-center gap-1 disabled:opacity-40"
+            title="Redo editor change (Ctrl+Shift+Z)"
+          >
+            <Redo2 size={11} /> Redo
+          </button>
+          <span className="w-px h-4 bg-[#E2E8F0] dark:bg-[#334155] mx-0.5" />
+          <button
+            type="button"
+            onClick={handleExportStep}
+            disabled={!activeCadModel || isExportingStep}
+            className="px-2.5 py-1 rounded-[5px] bg-[#0F172A] hover:bg-[#1E293B] dark:bg-[#2563EB] dark:hover:bg-[#1D4ED8] text-white font-semibold text-[11px] flex items-center gap-1 disabled:opacity-50"
+          >
+            <Download size={11} /> STEP
+          </button>
+          <button
+            type="button"
+            onClick={handleExportStl}
+            disabled={!activeCadModel || isExportingStl || (!activeCadModel.stlDownloadUrl && !activeCadModel.stlFileId)}
+            className="px-2.5 py-1 rounded-[5px] bg-white dark:bg-[#101A2B] border border-[#CBD5E1] dark:border-[#334155] font-semibold text-[11px] flex items-center gap-1 disabled:opacity-50"
+          >
+            <Download size={11} /> STL
+          </button>
+          <button
+            type="button"
+            onClick={handleExportDxf}
+            disabled={isExportingDxf}
+            className="px-2.5 py-1 rounded-[5px] bg-white dark:bg-[#101A2B] border border-[#CBD5E1] dark:border-[#334155] font-semibold text-[11px] flex items-center gap-1 disabled:opacity-50"
+          >
+            <Download size={11} /> DXF
+          </button>
+          <span className="w-px h-4 bg-[#E2E8F0] dark:bg-[#334155] mx-0.5" />
+          <span
+            data-testid="cad-geometry-status"
+            className="px-1.5 py-0.5 rounded bg-[#F1F5F9] dark:bg-[#1B2942] text-[#334155] dark:text-[#CBD5E1] font-mono text-[10px] font-semibold"
+            title="Geometry validity from the OpenCASCADE generation pipeline"
+          >
+            Geometry: {jobState ? jobState.status : activeCadModel ? effectiveJobStatus(activeCadModel as CadJobModel) : 'NONE'}
+            {activeCadModel ? ` · ${activeCadModel.validationStatus}` : ''}
+          </span>
+          <span
+            data-testid="cad-engineering-status"
+            className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold ${
+              engineeringStatusLabel === 'PASS'
+                ? 'bg-[#DCFCE7] text-[#15803D] dark:bg-[#052E16] dark:text-[#4ADE80]'
+                : engineeringStatusLabel === 'FAIL'
+                  ? 'bg-red-100 text-red-700 dark:bg-red-950/50 dark:text-red-300'
+                  : 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+            }`}
+            title="Engineering safety status of the source analysis — separate from geometry validity"
+          >
+            Engineering: {engineeringStatusLabel}
+          </span>
+          {activeCadModel && (
+            <span className="px-1.5 py-0.5 rounded bg-[#EFF6FF] dark:bg-[#1B2942] text-[#2563EB] font-mono text-[10px] font-semibold">
+              {activeCadModel.revisionCode}
+            </span>
+          )}
+          {jobState && (jobState.status === 'QUEUED' || jobState.status === 'RUNNING') && (
+            <span className="inline-flex items-center gap-1 text-[10px] font-mono text-[#64748B]">
+              <Loader2 size={10} className="animate-spin" /> Generating geometry…
+            </span>
+          )}
+        </div>
+
         {/* 3D / 2D Viewport Canvas Body */}
         <div className="flex-1 min-h-0 min-w-0 flex flex-col lg:flex-row relative overflow-hidden">
+          {(canvasMode === '3d' || canvasMode === 'split') && (
+            <div className="hidden lg:block w-60 shrink-0 border-r border-[#E2E8F0] dark:border-[#1E2D45] overflow-y-auto p-2 bg-[#F8FAFC] dark:bg-[#0D1526]">
+              <CadLeftPanel
+                projectName={activeProject.name}
+                activeModel={activeCadModel as CadJobModel | null}
+                sections={cadSections}
+                features={cadFeatures}
+                selectedSectionIndex={selectedSectionIndex}
+                onSelectSection={setSelectedSectionIndex}
+                revisions={cadModels as CadJobModel[]}
+                onLoadRevision={handleLoadRevision}
+                onArchiveRevision={handleArchiveRevision}
+                onDeleteRevision={handleDeleteRevision}
+                revisionBusyId={revisionBusyId}
+              />
+            </div>
+          )}
           {(canvasMode === '3d' || canvasMode === 'split') && (
             <div
               className={`${
@@ -637,11 +1111,8 @@ export default function DesignWorkspacePage() {
                       <select
                         value={activeCadModel.id}
                         onChange={(e) => {
-                          if (activeProject?.id) {
-                            fetchCadModelByIdApi(activeProject.id, e.target.value)
-                              .then((m) => setActiveCadModel(m))
-                              .catch(() => {});
-                          }
+                          const target = cadModels.find((m) => m.id === e.target.value);
+                          if (target) handleLoadRevision(target as CadJobModel);
                         }}
                         className="px-1.5 py-0.5 rounded border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#101A2B] font-mono text-[10px]"
                       >
@@ -690,6 +1161,9 @@ export default function DesignWorkspacePage() {
                   <UploadedCadViewport3D
                     payload={activeCadModel.tessellationPayload}
                     filename={`shaft-${activeCadModel.revisionCode}.step`}
+                    shaftSections={activeCadModel.geometrySpec.sections}
+                    selectedSectionIndex={selectedSectionIndex}
+                    onSelectSection={setSelectedSectionIndex}
                   />
                 ) : !activeProject ? (
                   <div
@@ -1126,78 +1600,87 @@ export default function DesignWorkspacePage() {
             )}
           </button>
 
-          <div
-            data-testid="cad-sections-editor"
-            className="rounded-[6px] border border-[#E2E8F0] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#101A2B] p-2.5 space-y-2"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold text-[#0F172A] dark:text-[#F0F4FA]">
-                Shaft Sections (CAD)
-              </span>
+          <div data-testid="cad-sections-editor" className="space-y-2">
+            <div className="flex rounded-[6px] border border-[#E2E8F0] dark:border-[#334155] overflow-hidden text-[10px] font-semibold">
               <button
                 type="button"
-                onClick={resetCadSections}
-                className="px-2 py-0.5 rounded border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#0D1526] text-[10px] font-semibold text-[#334155] dark:text-[#CBD5E1] hover:bg-[#EFF6FF] hover:text-[#2563EB]"
+                data-testid="cad-mode-analysis"
+                onClick={() => setCreationMode('analysis')}
+                className={`flex-1 px-2 py-1.5 ${creationMode === 'analysis' ? 'bg-[#2563EB] text-white' : 'bg-white dark:bg-[#0D1526] text-[#64748B]'}`}
               >
-                Reset to analysis dimensions
+                From Engineering Analysis
+              </button>
+              <button
+                type="button"
+                data-testid="cad-mode-manual"
+                onClick={() => setCreationMode('manual')}
+                className={`flex-1 px-2 py-1.5 ${creationMode === 'manual' ? 'bg-[#2563EB] text-white' : 'bg-white dark:bg-[#0D1526] text-[#64748B]'}`}
+              >
+                Manual CAD Design
               </button>
             </div>
 
-            <div className="grid grid-cols-[1fr_1fr_auto] gap-1.5 text-[9px] font-semibold uppercase tracking-wide text-[#64748B]">
-              <span>Diameter (mm)</span>
-              <span>Length (mm)</span>
-              <span />
-            </div>
-
-            {cadSections.map((section, index) => (
-              <div key={index} className="grid grid-cols-[1fr_1fr_auto] gap-1.5 items-center">
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  aria-label={`Section ${index + 1} diameter in mm`}
-                  value={Number.isFinite(section.diameterMm) ? section.diameterMm : ''}
-                  onChange={(e) => updateCadSection(index, 'diameterMm', Number(e.target.value))}
-                  className="w-full px-2 py-1 rounded border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#0D1526] text-[11px] font-mono text-[#0F172A] dark:text-[#F0F4FA]"
-                />
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  aria-label={`Section ${index + 1} length in mm`}
-                  value={Number.isFinite(section.lengthMm) ? section.lengthMm : ''}
-                  onChange={(e) => updateCadSection(index, 'lengthMm', Number(e.target.value))}
-                  className="w-full px-2 py-1 rounded border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#0D1526] text-[11px] font-mono text-[#0F172A] dark:text-[#F0F4FA]"
-                />
-                <button
-                  type="button"
-                  onClick={() => removeCadSection(index)}
-                  disabled={cadSections.length <= 1}
-                  title="Remove this section"
-                  className="px-2 py-1 rounded border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#0D1526] text-[10px] font-semibold text-[#B91C1C] disabled:opacity-40"
-                >
-                  Remove
-                </button>
+            {creationMode === 'manual' ? (
+              <div className="px-2 py-1.5 rounded-[5px] bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[10px] text-amber-800 dark:text-amber-300">
+                User-provided dimensions — geometry validity does not imply engineering safety.
+                Run a shaft design analysis to evaluate strength.
               </div>
-            ))}
+            ) : (
+              <CadAnalysisSourcesPanel
+                sources={analysisSources}
+                loading={sourcesLoading}
+                error={sourcesError}
+                selectedRunId={sourceRunId}
+                generating={isGeneratingCad}
+                onUseDimensions={handleUseAnalysisDimensions}
+                onGenerateFromAnalysis={handleGenerateFromAnalysis}
+                onRefresh={() => activeProject?.id && loadAnalysisSources(activeProject.id)}
+              />
+            )}
 
-            <div className="flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={addCadSection}
-                className="px-2 py-1 rounded bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[10px] font-semibold"
+            {sourceRunId && (
+              <div
+                data-testid="cad-source-badge"
+                className="px-2 py-1 rounded-[5px] bg-[#EFF6FF] dark:bg-[#1B2942] border border-[#BFDBFE] dark:border-[#334155] text-[10px] font-mono text-[#1D4ED8] dark:text-[#93C5FD]"
               >
-                Add section
-              </button>
-              <span className="text-[10px] font-mono text-[#475569] dark:text-[#94A3B8]">
-                {cadSections.length} section{cadSections.length === 1 ? '' : 's'} · Total length{' '}
-                {cadSectionsTotalLength.toFixed(1)} mm · Max Ø {cadSectionsMaxDiameter.toFixed(1)} mm
-              </span>
-            </div>
+                Source calculation: {sourceRunId}
+                {(activeCadModel as CadJobModel | null)?.sourceCalculationVersion
+                  ? ` · ${(activeCadModel as CadJobModel).sourceCalculationVersion}`
+                  : ''}
+                {' · '}Engineering: {engineeringStatusLabel}
+              </div>
+            )}
 
-            {!cadSectionsValid && (
-              <div className="text-[10px] text-[#B91C1C] dark:text-[#FCA5A5]">
-                Every section needs a diameter and length greater than 0 mm.
+            <CadPropertiesPanel
+              sections={cadSections}
+              selectedSectionIndex={selectedSectionIndex}
+              onSelectSection={setSelectedSectionIndex}
+              onUpdateSection={updateCadSection}
+              onAddSection={addCadSection}
+              onRemoveSection={removeCadSection}
+              onResetSections={resetCadSections}
+              sectionsValid={cadSectionsValid}
+              totalLengthMm={cadSectionsTotalLength}
+              maxDiameterMm={cadSectionsMaxDiameter}
+              materialName={selectedMaterial.name}
+              materialDetail={`Sy ${selectedMaterial.yieldStrength} MPa`}
+              features={cadFeatures}
+              featureErrors={cadFeatureErrors}
+              onFeaturesChange={setCadFeatures}
+            />
+
+            {jobState && (
+              <div
+                data-testid="cad-job-status"
+                className="px-2 py-1.5 rounded-[5px] bg-[#F8FAFC] dark:bg-[#101A2B] border border-[#E2E8F0] dark:border-[#334155] text-[10px] font-mono text-[#475569] dark:text-[#94A3B8] flex items-center gap-2"
+              >
+                {(jobState.status === 'QUEUED' || jobState.status === 'RUNNING') && (
+                  <Loader2 size={11} className="animate-spin" />
+                )}
+                <span>
+                  Job {jobState.modelId}: {jobState.status}
+                  {jobState.error ? ` — ${jobState.error}` : ''}
+                </span>
               </div>
             )}
           </div>
@@ -1205,11 +1688,11 @@ export default function DesignWorkspacePage() {
           <button
             type="button"
             onClick={handleGenerateCadModel}
-            disabled={isGeneratingCad || !activeProject || !latestValidAnalysis || !cadSectionsValid}
+            disabled={isGeneratingCad || !activeProject || !cadSectionsValid || !cadFeaturesValid}
             className="w-full py-1.5 px-3 rounded-[6px] bg-[#0F766E] hover:bg-[#0D9488] text-white font-semibold text-[11px] flex items-center justify-center gap-1.5 shadow-xs transition-colors disabled:opacity-50"
             title={
-              !latestValidAnalysis
-                ? 'Run a valid analysis first to generate OpenCASCADE CAD geometry'
+              !cadFeaturesValid
+                ? 'Fix feature errors before regenerating'
                 : 'Generate validated B-Rep solid shaft with STEP & STL exports via OpenCASCADE'
             }
           >
@@ -1221,7 +1704,7 @@ export default function DesignWorkspacePage() {
             ) : (
               <>
                 <Box size={12} />
-                <span>Generate CAD Model (OCP)</span>
+                <span>{activeCadModel ? 'Regenerate CAD Model (OCP)' : 'Generate CAD Model (OCP)'}</span>
               </>
             )}
           </button>

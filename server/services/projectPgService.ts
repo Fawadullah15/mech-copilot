@@ -826,6 +826,12 @@ export function mapPgCadModelRow(r: any) {
     updatedAt: r.updated_at,
     stepDownloadUrl: `/api/projects/${r.project_id}/cad-models/${r.id}/step`,
     stlDownloadUrl: r.stl_file_id || validationReport.stlFileId ? `/api/projects/${r.project_id}/cad-models/${r.id}/stl` : null,
+    jobStatus: r.job_status || 'SUCCEEDED',
+    jobError: r.job_error || null,
+    jobSequence: Number(r.job_sequence) || 0,
+    changedParameters: parseJsonSafe(r.changed_parameters, null),
+    sourceCalculationVersion: r.source_calculation_version || null,
+    archivedAt: r.archived_at || null,
   };
 }
 

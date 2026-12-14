@@ -74,3 +74,45 @@ distinguished by a movement threshold; pure distance helpers live in
   line/text entities for maximum viewer compatibility.
 - Live-browser verification of the measurement tool and sections editor
   is pending (build + unit tests pass; API paths are HTTP-tested).
+
+## Brief completion update (Phase 4 CAD workspace brief)
+
+The professional CAD workspace brief is implemented on top of the pipeline above:
+
+- **Create from Engineering Analysis** — `deriveGeometrySpecFromAnalysisRun`
+  derives sections from a saved `shaft_design` run (input sections, else
+  selected/standardized diameter + length) or a `shaft_static_design` run
+  (selected/evaluated diameter; never the theoretical minimum alone).
+  `GET /:id/cad/analysis-sources` lists derivable runs with previews;
+  `POST /:id/cad/generate {fromAnalysisRunId}` generates server-side and
+  persists `sourceCalculationVersion` (e.g. `shaft-design/1.0.0`).
+  Manual dimensions remain labelled user-provided; geometry validity and
+  engineering safety are separate statuses in the UI.
+- **Async jobs** — generation persists QUEUED → RUNNING → SUCCEEDED/FAILED
+  (`job_status`, `job_sequence`, `job_error`; SQLite migration 031, PG v5).
+  POST returns 202 by default; `wait:true` preserves the synchronous 201
+  contract. A job finishing after a newer job succeeded becomes SUPERSEDED.
+- **Verification** — post-generation bounding-box length and max diameter
+  must match the spec within 0.5 mm and volume must be positive, else the
+  job is FAILED with the mismatch recorded in `validationReport.verification`.
+- **Feature validation** — fillet radius must fit the smaller adjacent
+  section radius and radial step; chamfer and keyway constraints enforced
+  with per-feature rationales (`FEATURE_CONSTRAINT_VIOLATION`).
+- **Revisions** — `changedParameters` diff vs the previous SUCCEEDED
+  revision; archive (soft) and delete (FAILED/SUPERSEDED only, else 409).
+- **Workspace UI** — left model/feature/revision panel, centre viewport
+  (Fit/Reset/Iso/Front/Top/Right, perspective–orthographic, grid/axes,
+  projected dimension labels from actual sections, click-to-select section
+  with highlight), right properties panel with section + feature editors,
+  toolbar with undo/redo and job status, create-from-analysis picker,
+  revision load/archive/delete.
+- **Drawing honesty** — the 2D drawing model now traces actual parametric
+  sections (`computeShaftGeometryModel`): single-section shafts show no
+  invented journals/gear/keyway; stepped geometry (from CAD models or
+  shaft_design runs) drives journal dimensions, SVG profiles, and
+  manufacturing specs. ISO 286 deviations come from the lookup engine.
+
+Tests: `cadJobsWorkflow.test.ts` (from-analysis, async lifecycle, revision
+diff, export verification, invalid fillet, archive/delete), PG Phase 4 block
+in `pgCoreWorkflow.test.ts`, `cadWorkspaceHelpers.test.ts` (labels, picking,
+history, feature validation), updated drawing suites.

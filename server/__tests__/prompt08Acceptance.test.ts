@@ -1,7 +1,5 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
-import fs from 'node:fs';
-import path from 'node:path';
 import { env } from '../config/env.ts';
 import { initDatabase } from '../db/client.ts';
 import { processChatRequest } from '../services/llm.ts';
@@ -12,7 +10,6 @@ import { documentService } from '../services/documentService.ts';
 import { reportService } from '../services/reportService.ts';
 import { analysisService } from '../services/analysisService.js';
 import { pdfService } from '../services/pdfService.ts';
-import { fileStorageService } from '../services/fileStorageService.js';
 import { getProjectById, createProject } from '../services/projectService.js';
 import app from '../app.ts';
 
@@ -32,39 +29,38 @@ describe('Prompt 08 Autonomous Engineering Workflow Acceptance Suite (Tests A-G)
   // TEST A: Complete Autonomous Shaft Design
   // ==========================================================================
   describe('TEST A: Complete Shaft Design Workflow', () => {
-    it('should understand request, execute complete 10-tool design sequence, produce CAD, drawing, and PDF report', async () => {
+    it('creates the project with identified inputs and requests the missing span and radial load instead of completing on invented values', async () => {
+      // The prompt omits bearing span and radial load. Phase 5 honesty rules:
+      // no 320 mm / 2500 N substitution, so sizing, CAD, drawing, and PDF
+      // steps must not run; the agent asks for the missing inputs.
       const prompt = 'Design a shaft for 500 Nm torque at 1450 RPM. Use AISI 4140 and a factor of safety of 2.';
       const result = await processChatRequest([
         { role: 'user', content: prompt }
       ]);
 
-      assert.strictEqual(result.operationState, 'Completed');
-      assert.ok(result.toolsUsed.length >= 8, `Expected at least 8 tools, got ${result.toolsUsed.length}`);
+      assert.strictEqual(result.operationState, 'Waiting for Information');
       assert.ok(result.toolsUsed.includes('create_project'), 'Includes create_project');
-      assert.ok(result.toolsUsed.includes('set_torque'), 'Includes set_torque');
-      assert.ok(result.toolsUsed.includes('select_material'), 'Includes select_material');
-      assert.ok(result.toolsUsed.includes('calculate_required_diameter'), 'Includes calculate_required_diameter');
-      assert.ok(result.toolsUsed.includes('create_shaft_geometry'), 'Includes create_shaft_geometry');
-      assert.ok(result.toolsUsed.includes('run_complete_shaft_analysis'), 'Includes run_complete_shaft_analysis');
-      assert.ok(result.toolsUsed.includes('generate_orthographic_drawing'), 'Includes generate_orthographic_drawing');
-      assert.ok(result.toolsUsed.includes('generate_engineering_report'), 'Includes generate_engineering_report');
-      assert.ok(result.toolsUsed.includes('save_project'), 'Includes save_project');
+      assert.ok(!result.toolsUsed.includes('create_shaft_geometry'), 'No geometry from invented dimensions');
+      assert.ok(!result.toolsUsed.includes('run_complete_shaft_analysis'), 'No analysis from invented loads');
+      assert.ok(!result.toolsUsed.includes('generate_engineering_report'), 'No report from invented inputs');
 
-      // Verify explanation and outputs
-      assert.ok(result.message.content.includes('500 N·m'), 'Mentions 500 N·m');
-      assert.ok(result.message.content.includes('1450 RPM'), 'Mentions 1450 RPM');
-      assert.ok(result.message.content.includes('AISI 4140'), 'Mentions AISI 4140');
-      assert.ok(result.message.content.includes('Von Mises Stress'), 'Includes stress calculation');
-      assert.ok(result.message.content.includes('Engineering Drawing'), 'Mentions drawing generation');
-      assert.ok(result.message.content.includes('Engineering Report & PDF'), 'Mentions PDF generation');
+      // The response names the missing inputs and makes no completion claim
+      assert.ok(result.message.content.includes('length / bearing span'), 'Names missing span');
+      assert.ok(result.message.content.includes('radial force'), 'Names missing radial load');
+      assert.ok(!result.message.content.includes('Autonomous Shaft Design Workflow Completed'), 'No false completion claim');
 
-      // Check PDF exists inside managed file storage (never polluting repo ./artifacts/reports)
-      const storedReports = fileStorageService.listAllFiles({ category: 'reports', includeIntegrity: true });
-      assert.ok(storedReports.length > 0, 'PDF report file was generated and registered in fileStorageService');
-      const generatedPdfPath = storedReports[0].storagePath;
-      assert.ok(fs.existsSync(generatedPdfPath), `PDF file generated on managed storage: ${generatedPdfPath}`);
-      assert.strictEqual(storedReports[0].integrityStatus, 'ok', 'Stored PDF checksum matches');
-      assert.ok(!generatedPdfPath.includes(`${path.sep}artifacts${path.sep}reports`), 'Test PDF must not be written to ./artifacts/reports');
+      // The created project carries only the stated inputs
+      const created = (result as any).engineeringResult?.projectId
+        ? getProjectById((result as any).engineeringResult.projectId)
+        : null;
+      assert.ok(created, 'Draft project was created');
+      assert.strictEqual(created.parameters.torque, 500);
+      assert.strictEqual(created.parameters.rpm, 1450);
+      assert.strictEqual(created.parameters.materialId, 'aisi-4140');
+      assert.strictEqual(created.parameters.safetyFactor, 2.0);
+      assert.strictEqual(created.parameters.length, undefined, 'Span must not be invented');
+      assert.strictEqual(created.parameters.force, undefined, 'Radial load must not be invented');
+      assert.strictEqual(created.parameters.diameter, undefined, 'Diameter must not be invented');
     });
   });
 
@@ -107,8 +103,18 @@ describe('Prompt 08 Autonomous Engineering Workflow Acceptance Suite (Tests A-G)
   // ==========================================================================
   describe('TEST C: Drawing Generation & Validation', () => {
     it('should generate ISO 5457 drawing views, validate dimensions, and export SVG & PDF formats', async () => {
+      // Drawing generation is project-specific: bind a complete project to
+      // the conversation instead of relying on a most-recent-project guess.
+      const proj = createProject({
+        name: 'Drawing Test Shaft',
+        description: 'Complete shaft project for drawing generation',
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140' },
+      });
       const prompt = 'Generate the complete engineering drawing.';
-      const result = await processChatRequest([{ role: 'user', content: prompt }]);
+      const result = await processChatRequest(
+        [{ role: 'user', content: prompt }],
+        { id: proj.id, projectId: proj.id, ...proj.parameters }
+      );
 
       assert.strictEqual(result.operationState, 'Completed');
       assert.ok(result.toolsUsed.includes('generate_orthographic_drawing'));
@@ -130,8 +136,16 @@ describe('Prompt 08 Autonomous Engineering Workflow Acceptance Suite (Tests A-G)
   // ==========================================================================
   describe('TEST D: Complete Engineering Report & PDF Export', () => {
     it('should compile formal 10-section report, generate certified PDF, and return download link', async () => {
+      const proj = createProject({
+        name: 'Report Test Shaft',
+        description: 'Complete shaft project for report generation',
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140' },
+      });
       const prompt = 'Generate the final engineering report with all calculations and drawings.';
-      const result = await processChatRequest([{ role: 'user', content: prompt }]);
+      const result = await processChatRequest(
+        [{ role: 'user', content: prompt }],
+        { id: proj.id, projectId: proj.id, ...proj.parameters }
+      );
 
       assert.strictEqual(result.operationState, 'Completed');
       assert.ok(result.toolsUsed.includes('generate_engineering_report'));
@@ -149,8 +163,16 @@ describe('Prompt 08 Autonomous Engineering Workflow Acceptance Suite (Tests A-G)
   // ==========================================================================
   describe('TEST E: Real Printing Pipeline & Truthful Reporting', () => {
     it('should prepare print sheet, trigger browser print dialog, and report truthful physical limits', async () => {
+      const proj = createProject({
+        name: 'Print Test Shaft',
+        description: 'Complete shaft project for print pipeline',
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140' },
+      });
       const prompt = 'Print the engineering report.';
-      const result = await processChatRequest([{ role: 'user', content: prompt }]);
+      const result = await processChatRequest(
+        [{ role: 'user', content: prompt }],
+        { id: proj.id, projectId: proj.id, ...proj.parameters }
+      );
 
       assert.strictEqual(result.operationState, 'Completed');
       assert.ok(result.toolsUsed.includes('generate_engineering_report'));

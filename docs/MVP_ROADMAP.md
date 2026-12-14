@@ -46,7 +46,7 @@ chat works in Postgres mode; no route writes to SQLite in PG mode.
 Acceptance: stepped-shaft worked example matches hand calculation;
 every result carries units, equation, assumptions, validation status.
 
-## Phase 4 — Parametric CAD workspace (5–8 days)
+## Phase 4 — Parametric CAD workspace (5–8 days) — DONE (roadmap scope + CAD workspace brief)
 
 - DXF export from the existing drawing model with parser round-trip
   test; viewport two-pick measurement tool; section-dimension

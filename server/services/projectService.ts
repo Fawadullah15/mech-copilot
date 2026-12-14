@@ -393,6 +393,9 @@ export function updateProject(id: string, updates: any, userId = 'user-default-o
 
     if (parametersChanged) {
       componentService.syncParametersToNormalizedInputs(id, updated.parameters, 'workspace', database);
+      // Honest Draft projects gain their shaft components only when real
+      // dimensions are supplied later; nothing is created before that.
+      componentService.ensureShaftHierarchy(id, updated.parameters, database);
       try {
         documentService.markProjectDocumentsStale(id, database);
         analysisService.markProjectAnalysesOutdated(id, database);

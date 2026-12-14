@@ -15,6 +15,15 @@ import {
   type GateRole,
 } from '../services/toolExecutionService.js';
 import { checkProjectPermission } from '../services/authService.js';
+import { isPostgresEnabled } from '../db/pgClient.js';
+import { checkProjectPermissionPg } from '../services/authPgService.js';
+import {
+  decideApprovalRequestPg,
+  getApprovalRequestByIdPg,
+  getConversationByIdPg,
+  getMessagesByConversationIdPg,
+  listApprovalRequestsPg,
+} from '../services/pgChatService.js';
 
 const router = Router();
 
@@ -62,6 +71,73 @@ router.post('/', async (req: Request, res: Response, next: NextFunction) => {
 
     const { projectId, conversationId, provider, userMessage, messages } = result.data;
     const authUser = req.authUser!;
+
+    if (isPostgresEnabled()) {
+      // Postgres mode: the PG-native copilot path is the MVP agent
+      // orchestrator (conversations, drafts, state, and tool persistence
+      // all in Postgres). The legacy provider tool layer executes against
+      // SQLite services, so it is not used here; the orchestrator result
+      // is mapped onto the chat response shape. Without a configured LLM
+      // provider the orchestrator returns AI_NOT_CONFIGURED (503), the
+      // same behaviour as POST /mvp in SQLite mode; the user message and
+      // conversation are still persisted before the provider call.
+      if (projectId) {
+        const access = await checkProjectPermissionPg(authUser, projectId, 'read');
+        if (!access.allowed) {
+          res.status(access.status).json({ error: access.reason });
+          return;
+        }
+      }
+      const lastUserText =
+        userMessage?.content ||
+        [...messages].reverse().find((m) => m.role === 'user')?.content ||
+        messages[messages.length - 1]?.content ||
+        '';
+      try {
+        const turn = await mvpAgentOrchestrator.handleUserTurn({
+          authUser,
+          projectId,
+          conversationId,
+          userMessage: lastUserText,
+        });
+        res.json({
+          message: { role: 'assistant', content: turn.assistantMessage },
+          toolsUsed: turn.toolsExecuted.filter((t) => t.ok).map((t) => t.tool),
+          engineeringResult: turn.activeCalculationResult || undefined,
+          operationState: turn.workflowState,
+          toolExecutionLogs: turn.toolsExecuted,
+          requirements: turn.activeRequirementDraft
+            ? {
+                missing: turn.activeRequirementDraft.missing || [],
+                invalid: turn.activeRequirementDraft.invalid || [],
+                unsupported: turn.activeRequirementDraft.unsupported || [],
+                validationStatus: turn.activeRequirementDraft.validationStatus,
+              }
+            : undefined,
+          action: turn.createdProject
+            ? { type: 'project_created', project: turn.createdProject }
+            : undefined,
+          conversationId: turn.conversationId,
+          projectId: turn.projectId,
+          activeRequirementDraft: turn.activeRequirementDraft,
+          savedAnalysisRunId: turn.savedAnalysisRunId,
+          generatedReport: turn.generatedReport,
+          generatedCadModel: turn.generatedCadModel,
+          proseVerification: turn.proseVerification,
+          provider: 'gemini',
+          providerStatus: 'Postgres copilot (MVP agent orchestrator)',
+          model: turn.model,
+        });
+      } catch (err: any) {
+        if (err instanceof LLMProviderError) {
+          res.status(err.statusCode).json({ error: err.message, code: err.code });
+          return;
+        }
+        throw err;
+      }
+      return;
+    }
+
     let project = null;
     if (projectId) {
       const access = checkProjectPermission(authUser, projectId, 'read');
@@ -148,6 +224,15 @@ router.post('/', async (req: Request, res: Response, next: NextFunction) => {
           toolExecutionLogs: responseData.toolExecutionLogs,
           requirements: responseData.requirements,
           proposedChange: responseData.proposedChange,
+          proseVerification: responseData.verificationSummary
+            ? {
+                status: responseData.verificationSummary.status,
+                unverifiedCount: Array.isArray(responseData.verificationSummary.unverifiedNumbers)
+                  ? responseData.verificationSummary.unverifiedNumbers.length
+                  : 0,
+                verifiedCount: responseData.verificationSummary.verifiedCount ?? 0,
+              }
+            : undefined,
         };
         addMessage(effectiveConversationId, assistantMsgToSave);
       }
@@ -163,9 +248,29 @@ const approvalDecisionSchema = z.object({
   reason: z.string().max(500).optional(),
 });
 
-router.get('/approvals', (req: Request, res: Response) => {
+router.get('/approvals', async (req: Request, res: Response) => {
   const projectId = typeof req.query.projectId === 'string' ? req.query.projectId : undefined;
   const authUser = req.authUser!;
+  if (isPostgresEnabled()) {
+    if (projectId) {
+      const access = await checkProjectPermissionPg(authUser, projectId, 'read');
+      if (!access.allowed) {
+        res.status(access.status || 403).json({ error: access.reason || 'Forbidden' });
+        return;
+      }
+    }
+    const all = await listApprovalRequestsPg(projectId);
+    const items: any[] = [];
+    for (const item of all) {
+      if (!item?.projectId) {
+        if (item?.requestedBy === authUser.id || authUser.role === 'owner' || authUser.role === 'administrator') items.push(item);
+      } else if ((await checkProjectPermissionPg(authUser, item.projectId, 'read')).allowed) {
+        items.push(item);
+      }
+    }
+    res.json({ approvals: items });
+    return;
+  }
   if (projectId) {
     const access = checkProjectPermission(authUser, projectId, 'read');
     if (!access.allowed) {
@@ -182,7 +287,7 @@ router.get('/approvals', (req: Request, res: Response) => {
   res.json({ approvals: items });
 });
 
-router.post('/approvals/:id/approve', (req: Request, res: Response, next: NextFunction) => {
+router.post('/approvals/:id/approve', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const parsedBody = approvalDecisionSchema.safeParse(req.body || {});
     if (!parsedBody.success) {
@@ -190,6 +295,48 @@ router.post('/approvals/:id/approve', (req: Request, res: Response, next: NextFu
       return;
     }
     const authUser = req.authUser!;
+    if (isPostgresEnabled()) {
+      const approvalId = String(req.params.id);
+      const existing = await getApprovalRequestByIdPg(approvalId);
+      if (!existing) {
+        res.status(404).json({ error: 'Approval request not found' });
+        return;
+      }
+      if (existing.projectId) {
+        const access = await checkProjectPermissionPg(authUser, existing.projectId, 'write');
+        if (!access.allowed) {
+          res.status(access.status || 403).json({ error: access.reason || 'Forbidden' });
+          return;
+        }
+      }
+      if (existing.status !== 'pending') {
+        res.status(409).json({ error: `Approval request is already ${existing.status}` });
+        return;
+      }
+      // PG boundary: approval decisions persist in Postgres, but executing
+      // the approved registry tool still runs on SQLite-bound services.
+      // Record the decision with a structured NOT_AVAILABLE_IN_PG_MODE
+      // execution outcome instead of faking execution.
+      const executionResult = {
+        executed: false,
+        code: 'NOT_AVAILABLE_IN_PG_MODE',
+        error: 'Tool execution after approval is not available in Postgres mode yet; the approval decision was recorded.',
+      };
+      const approval = await decideApprovalRequestPg(
+        approvalId,
+        'approved',
+        { userId: authUser.id, reason: parsedBody.data.reason },
+        executionResult
+      );
+      res.json({
+        approved: true,
+        approval,
+        execution: { executed: false, error: executionResult.error, code: executionResult.code, parsedResult: null },
+        action: undefined,
+        project: null,
+      });
+      return;
+    }
     const actor = {
       userId: authUser.id,
       userRole: authUser.role as GateRole,
@@ -225,7 +372,7 @@ router.post('/approvals/:id/approve', (req: Request, res: Response, next: NextFu
   }
 });
 
-router.post('/approvals/:id/reject', (req: Request, res: Response, next: NextFunction) => {
+router.post('/approvals/:id/reject', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const parsedBody = approvalDecisionSchema.safeParse(req.body || {});
     if (!parsedBody.success) {
@@ -233,6 +380,31 @@ router.post('/approvals/:id/reject', (req: Request, res: Response, next: NextFun
       return;
     }
     const authUser = req.authUser!;
+    if (isPostgresEnabled()) {
+      const approvalId = String(req.params.id);
+      const existing = await getApprovalRequestByIdPg(approvalId);
+      if (!existing) {
+        res.status(404).json({ error: 'Approval request not found' });
+        return;
+      }
+      if (existing.projectId) {
+        const access = await checkProjectPermissionPg(authUser, existing.projectId, 'write');
+        if (!access.allowed) {
+          res.status(access.status || 403).json({ error: access.reason || 'Forbidden' });
+          return;
+        }
+      }
+      if (existing.status !== 'pending') {
+        res.status(409).json({ error: `Approval request is already ${existing.status}` });
+        return;
+      }
+      const approval = await decideApprovalRequestPg(approvalId, 'rejected', {
+        userId: authUser.id,
+        reason: parsedBody.data.reason,
+      });
+      res.json({ rejected: true, approval });
+      return;
+    }
     const actor = {
       userId: authUser.id,
       userRole: authUser.role as GateRole,
@@ -302,7 +474,7 @@ router.post('/shaft-drafts/:draftId/confirm', async (req: Request, res: Response
     return;
   }
   try {
-    const confirmed = mvpAgentOrchestrator.confirmDraft({
+    const confirmed = await mvpAgentOrchestrator.confirmDraftAsync({
       authUser: req.authUser!,
       projectId: parsed.data.projectId,
       draftId: String(req.params.draftId),
@@ -343,8 +515,31 @@ router.post('/shaft-drafts/:draftId/confirm', async (req: Request, res: Response
   }
 });
 
-router.get('/conversations/:conversationId/state', (req: Request, res: Response) => {
+router.get('/conversations/:conversationId/state', async (req: Request, res: Response) => {
   const conversationId = String(req.params.conversationId);
+  if (isPostgresEnabled()) {
+    const conv = await getConversationByIdPg(conversationId);
+    if (!conv) {
+      res.status(404).json({ error: 'Conversation not found' });
+      return;
+    }
+    const access = await checkProjectPermissionPg(req.authUser!, conv.projectId, 'read');
+    if (!access.allowed) {
+      res.status(access.status).json({ error: access.reason });
+      return;
+    }
+    const state = await mvpAgentOrchestrator.getConversationStateAsync(conversationId, conv.projectId, req.authUser!.id);
+    const messages = await getMessagesByConversationIdPg(conversationId);
+    res.json({
+      conversation: conv,
+      workflowState: state.workflowState,
+      activeRequirementDraft: state.activeRequirementDraft,
+      activeCalculationDraftId: state.activeCalculationDraftId,
+      lastError: state.lastError,
+      messages,
+    });
+    return;
+  }
   const conv = getConversationById(conversationId);
   if (!conv) {
     res.status(404).json({ error: 'Conversation not found' });

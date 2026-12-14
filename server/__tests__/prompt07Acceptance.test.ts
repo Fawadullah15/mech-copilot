@@ -11,7 +11,7 @@ import {
   executeEngineeringTool,
   getToolMetadata,
 } from '../tools/engineeringTools.ts';
-import { getProjectById, getAllProjects } from '../services/projectService.js';
+import { getProjectById, getAllProjects, createProject } from '../services/projectService.js';
 
 describe('Prompt 07 Engineering Agent Acceptance Suite (8 Real Test Scenarios)', () => {
   const originalProvider = env.LLM_PROVIDER;
@@ -141,9 +141,13 @@ describe('Prompt 07 Engineering Agent Acceptance Suite (8 Real Test Scenarios)',
       const createdId = result.action.project.id;
       const storedProj = getProjectById(createdId);
       assert.ok(storedProj, `Project ${createdId} should exist in database`);
-      assert.strictEqual(storedProj.parameters.materialId, 'aisi-4140');
-      assert.strictEqual(storedProj.parameters.torque, 500);
-      assert.strictEqual(storedProj.parameters.rpm, 1450);
+      // Phase 5 honesty: a bare creation request carries no engineering
+      // values, so none may be seeded into the project parameters.
+      assert.strictEqual(storedProj.parameters.materialId, undefined, 'material must not be invented');
+      assert.strictEqual(storedProj.parameters.torque, undefined, 'torque must not be invented');
+      assert.strictEqual(storedProj.parameters.rpm, undefined, 'speed must not be invented');
+      assert.strictEqual(storedProj.parameters.diameter, undefined, 'diameter must not be invented');
+      assert.ok(result.message.content.includes('not provided'), 'response marks unprovided values honestly');
 
       // Verify execution telemetry
       assert.strictEqual(result.operationState, 'Completed');
@@ -204,8 +208,14 @@ describe('Prompt 07 Engineering Agent Acceptance Suite (8 Real Test Scenarios)',
   // ==========================================================================
   describe('Scenario 4: CAD Generation', () => {
     it('should read current parameters, execute CAD geometry generation, and report envelope', async () => {
+      // CAD generation is project-specific: bind a complete project instead
+      // of relying on a most-recent-project substitution.
+      const proj = createProject({
+        name: 'Prompt07 CAD Scenario Shaft',
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140' },
+      });
       const messages = [{ role: 'user' as const, content: 'Generate the shaft model' }];
-      const result = await processChatRequest(messages);
+      const result = await processChatRequest(messages, { id: proj.id, projectId: proj.id, ...proj.parameters });
 
       assert.ok(result.toolsUsed.includes('create_shaft_geometry') || result.toolsUsed.includes('regenerate_model'));
       assert.ok(result.action);
@@ -226,8 +236,12 @@ describe('Prompt 07 Engineering Agent Acceptance Suite (8 Real Test Scenarios)',
   // ==========================================================================
   describe('Scenario 5: Engineering Analysis', () => {
     it('should run complete solid mechanics analysis and validate stresses, FoS, and deflection', async () => {
+      const proj = createProject({
+        name: 'Prompt07 Analysis Scenario Shaft',
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140' },
+      });
       const messages = [{ role: 'user' as const, content: 'Run the shaft analysis' }];
-      const result = await processChatRequest(messages);
+      const result = await processChatRequest(messages, { id: proj.id, projectId: proj.id, ...proj.parameters });
 
       assert.ok(result.toolsUsed.includes('run_complete_shaft_analysis'));
       assert.ok(result.toolsUsed.includes('validate_design_results'));
@@ -306,7 +320,19 @@ describe('Prompt 07 Engineering Agent Acceptance Suite (8 Real Test Scenarios)',
         { role: 'user' as const, content: 'Increase its diameter to 50 mm' },
       ];
 
-      const result = await processChatRequest(messages2, { id: activeProjId, diameter: 45, length: 320 });
+      // The established design context carries the full input set; the
+      // recalculation must not fall back to invented torque/force/material.
+      const result = await processChatRequest(messages2, {
+        id: activeProjId,
+        projectId: activeProjId,
+        diameter: 45,
+        length: 320,
+        torque: 500,
+        force: 2500,
+        rpm: 1450,
+        safetyFactor: 2.0,
+        materialId: 'aisi-4140',
+      });
 
       assert.ok(result.toolsUsed.includes('set_shaft_diameter'));
       assert.ok(result.toolsUsed.includes('regenerate_model'));

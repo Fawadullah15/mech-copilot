@@ -598,4 +598,262 @@ async function initializePgSchema(): Promise<void> {
       ['003_project_requirements', new Date().toISOString()]
     );
   }
+
+  if (!appliedVersions.has(4)) {
+    // Phase 5: Postgres-backed copilot chat, agentic workflows, project
+    // memory. Mirrors SQLite migrations 007 (agent/tool executions +
+    // approvals), 014 (agentic workflows/steps/tool executions/approvals)
+    // and 018 (workflow DAG columns, project contexts, workflow events),
+    // plus conversation context columns and idempotency parity columns.
+    await pool.query(`
+      ALTER TABLE conversations ADD COLUMN IF NOT EXISTS workspace_id TEXT DEFAULT 'ws-default';
+      ALTER TABLE conversations ADD COLUMN IF NOT EXISTS active_component_id TEXT;
+      ALTER TABLE conversations ADD COLUMN IF NOT EXISTS component_revision TEXT;
+      ALTER TABLE conversations ADD COLUMN IF NOT EXISTS last_agent_execution_id TEXT;
+      ALTER TABLE conversations ADD COLUMN IF NOT EXISTS context_summary TEXT;
+      CREATE INDEX IF NOT EXISTS idx_pg_conversations_project ON conversations(projectId, deleted_at);
+      CREATE INDEX IF NOT EXISTS idx_pg_messages_conversation ON messages(conversationId, timestamp ASC);
+      CREATE INDEX IF NOT EXISTS idx_pg_req_drafts_conv ON shaft_requirement_drafts(conversation_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_pg_calc_drafts_conv ON shaft_calculation_drafts(conversation_id, created_at DESC);
+
+      ALTER TABLE idempotency_keys ADD COLUMN IF NOT EXISTS workspace_id TEXT;
+      ALTER TABLE idempotency_keys ADD COLUMN IF NOT EXISTS user_id TEXT;
+      ALTER TABLE idempotency_keys ADD COLUMN IF NOT EXISTS entity_id TEXT;
+      CREATE INDEX IF NOT EXISTS idx_pg_idempotency_scope_ws ON idempotency_keys(scope, workspace_id, idempotency_key);
+
+      CREATE TABLE IF NOT EXISTS agent_executions (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT REFERENCES conversations(id) ON DELETE SET NULL,
+        project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+        user_id TEXT,
+        operation_name TEXT NOT NULL,
+        execution_status TEXT NOT NULL CHECK(execution_status IN (
+          'suggested', 'attempted', 'awaiting_approval', 'approved', 'rejected', 'executed', 'completed', 'failed', 'interrupted'
+        )),
+        started_at TEXT NOT NULL,
+        completed_at TEXT,
+        execution_summary TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_pg_agent_executions_project ON agent_executions(project_id, started_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_pg_agent_executions_conv ON agent_executions(conversation_id);
+
+      CREATE TABLE IF NOT EXISTS tool_executions (
+        id TEXT PRIMARY KEY,
+        agent_execution_id TEXT NOT NULL REFERENCES agent_executions(id) ON DELETE CASCADE,
+        tool_name TEXT NOT NULL,
+        category TEXT,
+        permission TEXT,
+        approval_request_id TEXT,
+        input_summary TEXT NOT NULL DEFAULT '{}',
+        output_summary TEXT NOT NULL DEFAULT '{}',
+        execution_status TEXT NOT NULL CHECK(execution_status IN (
+          'attempted', 'awaiting_approval', 'approved', 'rejected', 'executed', 'success', 'failed', 'skipped'
+        )),
+        started_at TEXT NOT NULL,
+        completed_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_pg_tool_executions_agent ON tool_executions(agent_execution_id);
+
+      CREATE TABLE IF NOT EXISTS tool_approval_requests (
+        id TEXT PRIMARY KEY,
+        agent_execution_id TEXT REFERENCES agent_executions(id) ON DELETE SET NULL,
+        tool_execution_id TEXT,
+        project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+        conversation_id TEXT REFERENCES conversations(id) ON DELETE SET NULL,
+        provider TEXT NOT NULL DEFAULT 'offline',
+        requested_by TEXT NOT NULL DEFAULT 'user-default-owner',
+        tool_name TEXT NOT NULL,
+        category TEXT,
+        permission TEXT NOT NULL CHECK(permission IN ('READ_ONLY', 'REVERSIBLE', 'HIGH_IMPACT')),
+        arguments_json TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected', 'executed', 'failed', 'expired')),
+        proposed_change_json TEXT,
+        decision_by TEXT,
+        decision_reason TEXT,
+        decided_at TEXT,
+        execution_result_json TEXT,
+        executed_at TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_pg_tool_approvals_project ON tool_approval_requests(project_id, status, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_pg_tool_approvals_status ON tool_approval_requests(status, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS agentic_workflows (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL,
+        workflow_type TEXT NOT NULL CHECK(workflow_type IN (
+          'cad_to_manufacturing_plan',
+          'cam_program_inspection',
+          'complete_manufacturing_simulation',
+          'cost_and_process_optimization',
+          'custom_engineering_query'
+        )),
+        title TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'QUEUED' CHECK(status IN (
+          'QUEUED', 'PLANNING', 'WAITING_FOR_INPUT', 'RUNNING',
+          'WAITING_FOR_APPROVAL', 'COMPLETED', 'PARTIALLY_COMPLETED', 'FAILED', 'CANCELLED'
+        )),
+        current_step_index INTEGER NOT NULL DEFAULT 0,
+        total_steps INTEGER NOT NULL DEFAULT 0,
+        input_parameters_json TEXT NOT NULL DEFAULT '{}',
+        context_snapshot_json TEXT NOT NULL DEFAULT '{}',
+        final_result_json TEXT,
+        report_markdown TEXT,
+        error_message TEXT,
+        cancellation_reason TEXT,
+        started_at TEXT,
+        completed_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        workflow_template TEXT,
+        agent_objective TEXT,
+        component_id TEXT REFERENCES project_components(id) ON DELETE SET NULL,
+        component_revision TEXT,
+        conversation_id TEXT REFERENCES conversations(id) ON DELETE SET NULL,
+        plan_graph_json TEXT NOT NULL DEFAULT '{}',
+        verification_summary_json TEXT NOT NULL DEFAULT '{}',
+        idempotency_key TEXT,
+        interrupted_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_pg_agent_wf_project ON agentic_workflows(project_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_pg_agent_wf_status ON agentic_workflows(status);
+      CREATE INDEX IF NOT EXISTS idx_pg_agent_wf_idempotency ON agentic_workflows(project_id, idempotency_key);
+      CREATE INDEX IF NOT EXISTS idx_pg_agent_wf_component ON agentic_workflows(project_id, component_id);
+
+      CREATE TABLE IF NOT EXISTS agentic_workflow_steps (
+        id TEXT PRIMARY KEY,
+        workflow_id TEXT NOT NULL REFERENCES agentic_workflows(id) ON DELETE CASCADE,
+        step_order INTEGER NOT NULL,
+        step_key TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT,
+        tool_name TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN (
+          'PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'SKIPPED', 'WAITING_FOR_APPROVAL'
+        )),
+        input_data_json TEXT NOT NULL DEFAULT '{}',
+        output_data_json TEXT,
+        error_message TEXT,
+        duration_ms INTEGER,
+        started_at TEXT,
+        completed_at TEXT,
+        created_at TEXT NOT NULL,
+        dependencies_json TEXT NOT NULL DEFAULT '[]',
+        parallel_group TEXT,
+        retry_count INTEGER NOT NULL DEFAULT 0,
+        max_retries INTEGER NOT NULL DEFAULT 1,
+        timeout_ms INTEGER NOT NULL DEFAULT 30000,
+        requires_approval INTEGER NOT NULL DEFAULT 0,
+        verification_status TEXT,
+        verification_notes_json TEXT NOT NULL DEFAULT '{}',
+        UNIQUE(workflow_id, step_order)
+      );
+      CREATE INDEX IF NOT EXISTS idx_pg_agent_wf_steps_wf ON agentic_workflow_steps(workflow_id, step_order ASC);
+
+      CREATE TABLE IF NOT EXISTS agentic_tool_executions (
+        id TEXT PRIMARY KEY,
+        workflow_id TEXT REFERENCES agentic_workflows(id) ON DELETE SET NULL,
+        step_id TEXT REFERENCES agentic_workflow_steps(id) ON DELETE SET NULL,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        tool_category TEXT NOT NULL,
+        input_payload_json TEXT NOT NULL,
+        output_payload_json TEXT,
+        is_success INTEGER NOT NULL,
+        execution_duration_ms INTEGER NOT NULL,
+        error_code TEXT,
+        error_message TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_pg_agent_tool_exec_wf ON agentic_tool_executions(workflow_id);
+      CREATE INDEX IF NOT EXISTS idx_pg_agent_tool_exec_project ON agentic_tool_executions(project_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS agentic_approvals (
+        id TEXT PRIMARY KEY,
+        workflow_id TEXT NOT NULL REFERENCES agentic_workflows(id) ON DELETE CASCADE,
+        step_id TEXT NOT NULL REFERENCES agentic_workflow_steps(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        action_type TEXT NOT NULL,
+        description TEXT NOT NULL,
+        previous_state_json TEXT,
+        proposed_state_json TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING', 'APPROVED', 'REJECTED')),
+        approved_by TEXT,
+        approver_role TEXT,
+        decision_notes TEXT,
+        decided_at TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_pg_agent_appr_wf ON agentic_approvals(workflow_id);
+      CREATE INDEX IF NOT EXISTS idx_pg_agent_appr_status ON agentic_approvals(status);
+
+      CREATE TABLE IF NOT EXISTS agentic_project_contexts (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        component_id TEXT REFERENCES project_components(id) ON DELETE SET NULL,
+        component_revision TEXT DEFAULT 'Rev A',
+        requirements_json TEXT NOT NULL DEFAULT '[]',
+        constraints_json TEXT NOT NULL DEFAULT '[]',
+        design_decisions_json TEXT NOT NULL DEFAULT '[]',
+        engineering_corrections_json TEXT NOT NULL DEFAULT '[]',
+        outstanding_tasks_json TEXT NOT NULL DEFAULT '[]',
+        stale_artifacts_json TEXT NOT NULL DEFAULT '[]',
+        assumptions_json TEXT NOT NULL DEFAULT '[]',
+        revision_hash TEXT,
+        updated_by TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_pg_agentic_ctx_proj_comp
+        ON agentic_project_contexts(project_id, COALESCE(component_id, ''));
+      CREATE INDEX IF NOT EXISTS idx_pg_agentic_ctx_project ON agentic_project_contexts(project_id);
+
+      CREATE TABLE IF NOT EXISTS agentic_workflow_events (
+        id BIGSERIAL PRIMARY KEY,
+        workflow_id TEXT NOT NULL REFERENCES agentic_workflows(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        event_type TEXT NOT NULL,
+        step_key TEXT,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_pg_agent_wf_events_wf ON agentic_workflow_events(workflow_id, id ASC);
+    `);
+    await pool.query(
+      'INSERT INTO pg_schema_migrations (version, name, applied_at) VALUES (4, $1, $2) ON CONFLICT (version) DO NOTHING;',
+      ['004_copilot_workflows_memory', new Date().toISOString()]
+    );
+  }
+
+  if (!appliedVersions.has(5)) {
+    // Phase 4 brief: CAD generation job lifecycle (mirrors SQLite 031).
+    await pool.query(`
+      ALTER TABLE cad_models ADD COLUMN IF NOT EXISTS job_status TEXT NOT NULL DEFAULT 'SUCCEEDED';
+      ALTER TABLE cad_models ADD COLUMN IF NOT EXISTS job_error TEXT;
+      ALTER TABLE cad_models ADD COLUMN IF NOT EXISTS job_sequence INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE cad_models ADD COLUMN IF NOT EXISTS changed_parameters TEXT;
+      ALTER TABLE cad_models ADD COLUMN IF NOT EXISTS source_calculation_version TEXT;
+      ALTER TABLE cad_models ADD COLUMN IF NOT EXISTS archived_at TEXT;
+      CREATE INDEX IF NOT EXISTS idx_pg_cad_models_job ON cad_models(project_id, component_id, job_sequence DESC);
+      CREATE INDEX IF NOT EXISTS idx_pg_cad_models_job_status ON cad_models(project_id, job_status);
+    `);
+    await pool.query(
+      'INSERT INTO pg_schema_migrations (version, name, applied_at) VALUES (5, $1, $2) ON CONFLICT (version) DO NOTHING;',
+      ['005_cad_jobs', new Date().toISOString()]
+    );
+  }
+
+  if (!appliedVersions.has(6)) {
+    // Phase 5: copilot prose-verification outcome on assistant messages
+    // (mirrors SQLite migration 032).
+    await pool.query(`
+      ALTER TABLE messages ADD COLUMN IF NOT EXISTS prose_verification TEXT;
+    `);
+    await pool.query(
+      'INSERT INTO pg_schema_migrations (version, name, applied_at) VALUES (6, $1, $2) ON CONFLICT (version) DO NOTHING;',
+      ['006_message_prose_verification', new Date().toISOString()]
+    );
+  }
 }

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { pgExecute, pgQuery, pgQueryOne, pgWithTransaction } from '../db/pgClient.js';
-import { getProjectByIdPg, getProjectVersionsPg } from './projectPgService.js';
+import { getProjectAnalysesPg, getProjectByIdPg, getProjectVersionsPg } from './projectPgService.js';
 import {
   analysisService,
   type AnalysisExecutionInput,
@@ -11,11 +11,14 @@ import { materials as systemMaterials } from '../../src/data/materials.ts';
 import {
   cadGenerationService,
   CadGenerationError,
+  computeChangedParameters,
+  deriveGeometrySpecFromAnalysisRun,
+  type CadJobStatus,
   type CadModelRecord,
   type ShaftGeometrySpecification,
 } from './cadGenerationService.js';
 import { generateShaftViaOcpWorker } from './cadProcessors/ocpBridge.js';
-import { storePgArtifact, readPgArtifact } from './pgArtifactStorage.js';
+import { storePgArtifact, readPgArtifact, deletePgArtifact } from './pgArtifactStorage.js';
 import {
   reportService,
   ReportInputError,
@@ -331,12 +334,79 @@ function mapPgCadRow(row: any): CadModelRecord {
     updatedAt: row.updated_at,
     stepDownloadUrl: `/api/projects/${row.project_id}/cad-models/${row.id}/step`,
     stlDownloadUrl: row.stl_file_id || validationReport.stlFileId ? `/api/projects/${row.project_id}/cad-models/${row.id}/stl` : null,
+    jobStatus: (row.job_status || 'SUCCEEDED') as CadJobStatus,
+    jobError: row.job_error || null,
+    jobSequence: Number(row.job_sequence) || 0,
+    changedParameters: parseJsonSafe(row.changed_parameters, null),
+    sourceCalculationVersion: row.source_calculation_version || null,
+    archivedAt: row.archived_at || null,
   };
 }
 
-export async function listCadModelsPg(projectId: string): Promise<CadModelRecord[]> {
-  const rows = await pgQuery('SELECT * FROM cad_models WHERE project_id = $1 ORDER BY created_at DESC;', [projectId]);
+export async function listCadModelsPg(projectId: string, includeArchived = false): Promise<CadModelRecord[]> {
+  const rows = await pgQuery(
+    `SELECT * FROM cad_models WHERE project_id = $1 ${includeArchived ? '' : 'AND archived_at IS NULL'} ORDER BY created_at DESC;`,
+    [projectId]
+  );
   return rows.map(mapPgCadRow);
+}
+
+export async function archiveCadModelPg(projectId: string, modelId: string): Promise<CadModelRecord> {
+  const existing = await getCadModelPg(projectId, modelId, false);
+  if (!existing) throw new CadGenerationError('CAD_MODEL_NOT_FOUND', 404, 'CAD model not found.');
+  const now = new Date().toISOString();
+  await pgExecute(
+    `UPDATE cad_models SET archived_at = $1, status = 'ARCHIVED', updated_at = $1 WHERE id = $2 AND project_id = $3;`,
+    [now, modelId, projectId]
+  );
+  return (await getCadModelPg(projectId, modelId, false))!;
+}
+
+export async function deleteCadModelPg(projectId: string, modelId: string): Promise<void> {
+  const existing = await getCadModelPg(projectId, modelId, false);
+  if (!existing) throw new CadGenerationError('CAD_MODEL_NOT_FOUND', 404, 'CAD model not found.');
+  if (existing.jobStatus !== 'FAILED' && existing.jobStatus !== 'SUPERSEDED') {
+    throw new CadGenerationError(
+      'CAD_MODEL_DELETE_CONFLICT',
+      409,
+      `CAD model ${existing.revisionCode} has job status ${existing.jobStatus}; only FAILED or SUPERSEDED models can be permanently deleted. Archive the model instead.`
+    );
+  }
+  for (const fileId of [existing.fileId, existing.stlFileId, existing.tessellationFileId]) {
+    if (fileId) await deletePgArtifact(fileId);
+  }
+  await pgExecute('DELETE FROM cad_models WHERE id = $1 AND project_id = $2;', [modelId, projectId]);
+}
+
+export async function listCadAnalysisSourcesPg(projectId: string) {
+  const runs = await getProjectAnalysesPg(projectId);
+  return runs.map((run: any) => {
+    let derivable = false;
+    let derivationPreview: { sections: any[]; totalLengthMm: number; maxDiameterMm: number } | null = null;
+    let reason: string | null = null;
+    try {
+      const derived = deriveGeometrySpecFromAnalysisRun(run);
+      derivable = true;
+      derivationPreview = {
+        sections: derived.sections,
+        totalLengthMm: derived.sections.reduce((sum, s) => sum + s.lengthMm, 0),
+        maxDiameterMm: Math.max(...derived.sections.map((s) => s.diameterMm)),
+      };
+    } catch (err: any) {
+      reason = err?.message || 'Not derivable';
+    }
+    return {
+      id: run.id,
+      analysisType: run.analysisType,
+      status: run.status,
+      createdAt: run.startedAt,
+      summary: run.overallSummary,
+      engineVersion: run.calculationEngineVersion,
+      derivable,
+      derivationPreview,
+      reason,
+    };
+  });
 }
 
 export async function getCadModelPg(
@@ -358,18 +428,19 @@ export async function getCadModelPg(
   return mapped;
 }
 
-export async function generateShaftCadModelPg(input: {
+type PgCadInput = {
   projectId: string;
   analysisRunId?: string | null;
   componentId?: string | null;
   geometrySpec?: Partial<ShaftGeometrySpecification>;
   requestedBy?: string;
-}): Promise<CadModelRecord> {
+};
+
+async function prepareCadGenerationPg(input: PgCadInput) {
   const project = await getProjectByIdPg(input.projectId);
   if (!project) {
     throw new CadGenerationError('PROJECT_NOT_FOUND', 404, `Project '${input.projectId}' not found.`);
   }
-
   const analysisRunId = input.analysisRunId?.trim() || null;
   let run: AnalysisRunRecord | null = null;
   if (analysisRunId) {
@@ -396,122 +467,284 @@ export async function generateShaftCadModelPg(input: {
       );
     }
   }
-
   const prepared = cadGenerationService.prepareGeometrySpec(input, project, run);
+  return { project, run, prepared };
+}
 
-  let ocpResult;
-  try {
-    ocpResult = await generateShaftViaOcpWorker({
-      geometryType: 'solid_shaft',
-      unit: 'mm',
-      sections: prepared.validatedSections,
-      features: prepared.normalizedSpec.features || [],
-    });
-  } catch (err: any) {
-    throw new CadGenerationError('CAD_KERNEL_EXECUTION_ERROR', 500, err?.message || 'OpenCASCADE geometry worker failed to execute.');
-  }
-
-  const { stepBuffer, stlBuffer, meshBuffer, viewerPayload, validationReport } =
-    cadGenerationService.buildValidatedCadArtifacts(ocpResult);
+async function createQueuedCadJobPg(
+  input: PgCadInput,
+  ctx: Awaited<ReturnType<typeof prepareCadGenerationPg>>
+): Promise<CadModelRecord> {
+  const { project, run, prepared } = ctx;
+  const componentId = input.componentId || run?.componentId || null;
+  const now = new Date().toISOString();
+  const modelId = `cad-${randomUUID().slice(0, 12)}`;
+  const uploadedBy = input.requestedBy || 'system';
 
   const countRow = await pgQueryOne<{ c: string }>('SELECT COUNT(*)::text AS c FROM cad_models WHERE project_id = $1;', [
     input.projectId,
   ]);
   const revisionCode = `CAD-REV-${Number(countRow?.c || 0) + 1}`;
-  const modelId = `cad-${randomUUID().slice(0, 12)}`;
-  const now = new Date().toISOString();
-  const uploadedBy = input.requestedBy || 'system';
+  const seqRow = await pgQueryOne<{ seq: string }>(
+    `SELECT COALESCE(MAX(job_sequence), 0)::text AS seq FROM cad_models
+     WHERE project_id = $1 AND COALESCE(component_id, '') = COALESCE($2, '');`,
+    [input.projectId, componentId]
+  );
+  const jobSequence = Number(seqRow?.seq || 0) + 1;
+  const prevRow = await pgQueryOne(
+    `SELECT * FROM cad_models
+     WHERE project_id = $1 AND COALESCE(component_id, '') = COALESCE($2, '')
+       AND job_status = 'SUCCEEDED' AND archived_at IS NULL
+     ORDER BY job_sequence DESC LIMIT 1;`,
+    [input.projectId, componentId]
+  );
+  const previous = prevRow ? mapPgCadRow(prevRow) : null;
+  const changedParameters = computeChangedParameters(previous, prepared.normalizedSpec, prepared.analysisRunId);
 
-  const stepFile = await storePgArtifact({
-    projectId: input.projectId,
-    componentId: input.componentId || run?.componentId || null,
-    componentRevision: run?.componentRevision || null,
-    category: 'cad',
-    originalFilename: `shaft-${input.projectId}-${revisionCode}.step`,
-    buffer: stepBuffer,
-    mimeType: 'application/step',
-    uploadedBy,
-  });
-  const stlFile = await storePgArtifact({
-    projectId: input.projectId,
-    componentId: input.componentId || run?.componentId || null,
-    componentRevision: run?.componentRevision || null,
-    category: 'cad',
-    originalFilename: `shaft-${input.projectId}-${revisionCode}.stl`,
-    buffer: stlBuffer,
-    mimeType: 'model/stl',
-    uploadedBy,
-  });
-  (validationReport as any).stlFileId = stlFile.id;
-  (validationReport as any).stlChecksum = stlFile.checksum;
-  const meshFile = await storePgArtifact({
-    projectId: input.projectId,
-    componentId: input.componentId || run?.componentId || null,
-    componentRevision: run?.componentRevision || null,
-    category: 'cad',
-    originalFilename: `shaft-${input.projectId}-${revisionCode}.mesh.json`,
-    buffer: meshBuffer,
-    mimeType: 'application/json',
-    uploadedBy,
-  });
-
-  await pgWithTransaction(async (client) => {
-    await client.query(
-      `INSERT INTO cad_models (
-         id, project_id, project_version_id, component_id, analysis_run_id,
-         revision_code, model_format, geometry_type, geometry_spec,
-         file_id, tessellation_file_id, checksum, stl_file_id, stl_checksum,
-         validation_status, validation_report, kernel_version,
-         volume_mm3, bounding_box, status, created_by, created_at, updated_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, 'STEP', 'solid_shaft', $7, $8, $9, $10, $11, $12, 'VALIDATED', $13, $14, $15, $16, 'ACTIVE', $17, $18, $18);`,
-      [
-        modelId,
-        input.projectId,
-        run?.projectVersionId || project.currentVersion || 'v1.0',
-        input.componentId || run?.componentId || null,
-        analysisRunId,
-        revisionCode,
-        JSON.stringify(prepared.normalizedSpec),
-        stepFile.id,
-        meshFile.id,
-        stepFile.checksum,
-        stlFile.id,
-        stlFile.checksum,
-        JSON.stringify(validationReport),
-        ocpResult.kernelVersion || 'OCP',
-        ocpResult.volumeMm3 ?? null,
-        JSON.stringify(ocpResult.boundingBox || {}),
-        uploadedBy,
-        now,
-      ]
-    );
-    await client.query(
-      `INSERT INTO audit_logs (id, user_id, project_id, action_type, entity_type, entity_id, action_summary, metadata_json, timestamp, source)
-       VALUES ($1, $2, $3, 'cad.model_generated', 'cad_model', $4, $5, $6, $7, 'api');`,
-      [
-        `aud-${randomUUID()}`,
-        uploadedBy,
-        input.projectId,
-        modelId,
-        `Generated OpenCASCADE B-Rep shaft model ${revisionCode} (V=${ocpResult.volumeMm3} mm³) from analysis ${analysisRunId}`,
-        JSON.stringify({
-          analysisRunId,
-          revisionCode,
-          volumeMm3: ocpResult.volumeMm3,
-          stepFileId: stepFile.id,
-          checksum: stepFile.checksum,
-          stlFileId: stlFile.id,
-          stlChecksum: stlFile.checksum,
-          stlTriangleCount: ocpResult.stlExport?.triangleCount ?? null,
-        }),
-        now,
-      ]
-    );
-  });
-
+  await pgExecute(
+    `INSERT INTO cad_models (
+       id, project_id, project_version_id, component_id, analysis_run_id,
+       revision_code, model_format, geometry_type, geometry_spec,
+       file_id, tessellation_file_id, checksum, stl_file_id, stl_checksum,
+       validation_status, validation_report, kernel_version,
+       volume_mm3, bounding_box, status, created_by, created_at, updated_at,
+       job_status, job_error, job_sequence, changed_parameters, source_calculation_version, archived_at
+     ) VALUES ($1, $2, $3, $4, $5, $6, 'STEP', 'solid_shaft', $7, '', '', '', NULL, NULL, 'PENDING', '{}', 'OCP', NULL, '{}', 'GENERATING', $8, $9, $9, 'QUEUED', NULL, $10, $11, $12, NULL);`,
+    [
+      modelId,
+      input.projectId,
+      run?.projectVersionId || project.currentVersion || 'v1.0',
+      componentId,
+      prepared.analysisRunId,
+      revisionCode,
+      JSON.stringify(prepared.normalizedSpec),
+      uploadedBy,
+      now,
+      jobSequence,
+      JSON.stringify(changedParameters),
+      prepared.sourceCalculationVersion,
+    ]
+  );
   const created = await getCadModelPg(input.projectId, modelId, false);
-  if (!created) throw new Error('CAD model was not persisted');
-  return { ...created, warnings: prepared.warnings, tessellationPayload: viewerPayload };
+  if (!created) throw new Error('CAD job was not persisted');
+  return { ...created, warnings: prepared.warnings };
+}
+
+async function executeCadJobPg(
+  modelId: string,
+  input: PgCadInput,
+  ctx: Awaited<ReturnType<typeof prepareCadGenerationPg>>
+): Promise<CadModelRecord> {
+  const { run, prepared } = ctx;
+  const uploadedBy = input.requestedBy || 'system';
+  await pgExecute(`UPDATE cad_models SET job_status = 'RUNNING', updated_at = $1 WHERE id = $2;`, [
+    new Date().toISOString(),
+    modelId,
+  ]);
+  try {
+    const ocpResult = await generateShaftViaOcpWorker({
+      geometryType: 'solid_shaft',
+      unit: 'mm',
+      sections: prepared.validatedSections,
+      features: prepared.normalizedSpec.features || [],
+    });
+    if (!ocpResult.available) {
+      throw new CadGenerationError(
+        'CAD_KERNEL_UNAVAILABLE',
+        503,
+        ocpResult.reason || 'OpenCASCADE (OCP) kernel is unavailable in this environment.'
+      );
+    }
+    const { stepBuffer, stlBuffer, meshBuffer, viewerPayload, validationReport } =
+      cadGenerationService.buildValidatedCadArtifacts(ocpResult, prepared.expectedGeometry);
+
+    const current = await getCadModelPg(input.projectId, modelId, false);
+    if (!current) throw new CadGenerationError('CAD_MODEL_NOT_FOUND', 404, `CAD job '${modelId}' not found.`);
+    const revisionCode = current.revisionCode;
+    const componentId = current.componentId;
+
+    const stepFile = await storePgArtifact({
+      projectId: input.projectId,
+      componentId,
+      componentRevision: run?.componentRevision || null,
+      category: 'cad',
+      originalFilename: `shaft-${input.projectId}-${revisionCode}.step`,
+      buffer: stepBuffer,
+      mimeType: 'application/step',
+      uploadedBy,
+    });
+    const stlFile = await storePgArtifact({
+      projectId: input.projectId,
+      componentId,
+      componentRevision: run?.componentRevision || null,
+      category: 'cad',
+      originalFilename: `shaft-${input.projectId}-${revisionCode}.stl`,
+      buffer: stlBuffer,
+      mimeType: 'model/stl',
+      uploadedBy,
+    });
+    (validationReport as any).stlFileId = stlFile.id;
+    (validationReport as any).stlChecksum = stlFile.checksum;
+    const meshFile = await storePgArtifact({
+      projectId: input.projectId,
+      componentId,
+      componentRevision: run?.componentRevision || null,
+      category: 'cad',
+      originalFilename: `shaft-${input.projectId}-${revisionCode}.mesh.json`,
+      buffer: meshBuffer,
+      mimeType: 'application/json',
+      uploadedBy,
+    });
+
+    const now = new Date().toISOString();
+    let jobStatus: CadJobStatus = 'SUCCEEDED';
+    await pgWithTransaction(async (client) => {
+      const newer = await client.query(
+        `SELECT id FROM cad_models
+         WHERE project_id = $1 AND COALESCE(component_id, '') = COALESCE($2, '')
+           AND job_sequence > $3 AND job_status = 'SUCCEEDED' AND id != $4
+         LIMIT 1;`,
+        [input.projectId, componentId, current.jobSequence, modelId]
+      );
+      jobStatus = newer.rows.length > 0 ? 'SUPERSEDED' : 'SUCCEEDED';
+      await client.query(
+        `UPDATE cad_models SET
+           file_id = $1, tessellation_file_id = $2, checksum = $3, stl_file_id = $4, stl_checksum = $5,
+           validation_status = 'VALIDATED', validation_report = $6, kernel_version = $7,
+           volume_mm3 = $8, bounding_box = $9, status = $10, job_status = $11, job_error = NULL, updated_at = $12
+         WHERE id = $13;`,
+        [
+          stepFile.id,
+          meshFile.id,
+          stepFile.checksum,
+          stlFile.id,
+          stlFile.checksum,
+          JSON.stringify(validationReport),
+          ocpResult.kernelVersion || 'OCP',
+          ocpResult.volumeMm3 ?? null,
+          JSON.stringify(ocpResult.boundingBox || {}),
+          jobStatus === 'SUPERSEDED' ? 'SUPERSEDED' : 'ACTIVE',
+          jobStatus,
+          now,
+          modelId,
+        ]
+      );
+      await client.query(
+        `INSERT INTO audit_logs (id, user_id, project_id, action_type, entity_type, entity_id, action_summary, metadata_json, timestamp, source)
+         VALUES ($1, $2, $3, 'cad.model_generated', 'cad_model', $4, $5, $6, $7, 'api');`,
+        [
+          `aud-${randomUUID()}`,
+          uploadedBy,
+          input.projectId,
+          modelId,
+          `Generated OpenCASCADE B-Rep shaft model ${revisionCode} (V=${ocpResult.volumeMm3} mm³) from analysis ${prepared.analysisRunId}`,
+          JSON.stringify({
+            analysisRunId: prepared.analysisRunId,
+            revisionCode,
+            jobStatus,
+            volumeMm3: ocpResult.volumeMm3,
+            stepFileId: stepFile.id,
+            checksum: stepFile.checksum,
+            stlFileId: stlFile.id,
+            stlChecksum: stlFile.checksum,
+            stlTriangleCount: ocpResult.stlExport?.triangleCount ?? null,
+          }),
+          now,
+        ]
+      );
+    });
+
+    const finished = await getCadModelPg(input.projectId, modelId, false);
+    if (!finished) throw new Error('CAD model was not persisted');
+    return { ...finished, warnings: prepared.warnings, tessellationPayload: viewerPayload };
+  } catch (err: any) {
+    const message = err?.message || 'CAD generation failed.';
+    const code = err instanceof CadGenerationError ? err.code : 'CAD_GENERATION_FAILED';
+    await pgExecute(
+      `UPDATE cad_models SET job_status = 'FAILED', job_error = $1, validation_status = 'FAILED',
+         validation_report = $2, status = 'FAILED', updated_at = $3 WHERE id = $4;`,
+      [message, JSON.stringify({ jobErrorCode: code, jobError: message }), new Date().toISOString(), modelId]
+    );
+    const failed = await getCadModelPg(input.projectId, modelId, false);
+    if (!failed) throw err;
+    return failed;
+  }
+}
+
+function throwIfCadJobFailedPg(record: CadModelRecord): CadModelRecord {
+  if (record.jobStatus === 'FAILED') {
+    const code = (record.validationReport as any)?.jobErrorCode || 'CAD_GENERATION_FAILED';
+    const statusCode = code === 'CAD_KERNEL_UNAVAILABLE' ? 503 : code === 'CAD_GEOMETRY_INVALID' ? 422 : 500;
+    throw new CadGenerationError(code, statusCode, record.jobError || 'CAD generation failed.');
+  }
+  return record;
+}
+
+export async function generateShaftCadModelPg(input: PgCadInput): Promise<CadModelRecord> {
+  const ctx = await prepareCadGenerationPg(input);
+  const queued = await createQueuedCadJobPg(input, ctx);
+  const finished = await executeCadJobPg(queued.id, input, ctx);
+  return throwIfCadJobFailedPg(finished);
+}
+
+export async function startShaftCadModelJobPg(input: PgCadInput): Promise<CadModelRecord> {
+  const ctx = await prepareCadGenerationPg(input);
+  const queued = await createQueuedCadJobPg(input, ctx);
+  setImmediate(() => {
+    executeCadJobPg(queued.id, input, ctx).catch(() => undefined);
+  });
+  return queued;
+}
+
+async function resolveFromAnalysisSpecPg(projectId: string, fromAnalysisRunId: string) {
+  const run = await getAnalysisRunByIdPg(fromAnalysisRunId);
+  if (!run || run.projectId !== projectId) {
+    throw new CadGenerationError(
+      'ANALYSIS_RUN_NOT_FOUND',
+      404,
+      `Analysis run '${fromAnalysisRunId}' was not found for project '${projectId}'.`
+    );
+  }
+  const derived = deriveGeometrySpecFromAnalysisRun(run);
+  const geometrySpec: ShaftGeometrySpecification = {
+    geometryType: 'solid_shaft',
+    unit: 'mm',
+    sections: derived.sections,
+    sourceAnalysisRunId: run.id,
+  };
+  return { geometrySpec, analysisRunId: run.id };
+}
+
+export async function generateShaftCadModelFromAnalysisPg(input: {
+  projectId: string;
+  fromAnalysisRunId: string;
+  componentId?: string | null;
+  requestedBy?: string;
+}): Promise<CadModelRecord> {
+  const { geometrySpec, analysisRunId } = await resolveFromAnalysisSpecPg(input.projectId, input.fromAnalysisRunId);
+  return generateShaftCadModelPg({
+    projectId: input.projectId,
+    analysisRunId,
+    componentId: input.componentId ?? null,
+    geometrySpec,
+    requestedBy: input.requestedBy,
+  });
+}
+
+export async function startShaftCadModelJobFromAnalysisPg(input: {
+  projectId: string;
+  fromAnalysisRunId: string;
+  componentId?: string | null;
+  requestedBy?: string;
+}): Promise<CadModelRecord> {
+  const { geometrySpec, analysisRunId } = await resolveFromAnalysisSpecPg(input.projectId, input.fromAnalysisRunId);
+  return startShaftCadModelJobPg({
+    projectId: input.projectId,
+    analysisRunId,
+    componentId: input.componentId ?? null,
+    geometrySpec,
+    requestedBy: input.requestedBy,
+  });
 }
 
 export async function getCadModelStepFilePg(projectId: string, modelId: string) {

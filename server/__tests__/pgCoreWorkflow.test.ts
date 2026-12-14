@@ -250,6 +250,69 @@ describe('Postgres core workflow: project -> analysis -> CAD -> report -> restar
     assert.ok(fosRow && fosRow.delta > 0, 'PG compare shows FoS improvement for larger diameter');
   });
 
+  it('Phase 4 CAD create-from-analysis persists job lifecycle in Postgres and archives', async (t) => {
+    if (!ocpAvailable) return t.skip('OpenCASCADE worker unavailable');
+
+    const analyses = await fetch(`${BASE_URL}/api/projects/${projectId}/analyses`, { headers: authHeaders() });
+    assert.strictEqual(analyses.status, 200);
+    const analysesBody = await analyses.json();
+    const designRun = analysesBody.analyses.find((a: any) => a.analysisType === 'shaft_design' && a.status !== 'fail');
+    assert.ok(designRun, 'shaft_design run available as CAD source');
+
+    const sources = await fetch(`${BASE_URL}/api/projects/${projectId}/cad/analysis-sources`, { headers: authHeaders() });
+    assert.strictEqual(sources.status, 200);
+    const sourcesBody = await sources.json();
+    // Two shaft_design runs exist (Ø45 and Ø50); derive from the Ø45 source.
+    const source = sourcesBody.sources.find(
+      (s: any) => s.derivable && s.derivationPreview?.maxDiameterMm === 45
+    );
+    assert.ok(source, 'Ø45 analysis source listed as derivable');
+    assert.strictEqual(source.derivationPreview.totalLengthMm, 320);
+
+    const gen = await fetch(`${BASE_URL}/api/projects/${projectId}/cad/generate`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ fromAnalysisRunId: source.id, wait: true }),
+    });
+    assert.strictEqual(gen.status, 201);
+    const model = await gen.json();
+    assert.strictEqual(model.jobStatus, 'SUCCEEDED');
+    assert.strictEqual(model.sourceCalculationVersion, 'shaft-design/1.0.0');
+    assert.strictEqual(model.geometrySpec.sections[0].diameterMm, 45);
+    assert.strictEqual(model.validationReport.verification.withinTolerance, true);
+
+    const row = await pgQueryOne(
+      'SELECT job_status, job_sequence, source_calculation_version, changed_parameters, archived_at FROM cad_models WHERE id = $1;',
+      [model.id]
+    );
+    assert.ok(row, 'cad_models row exists in Postgres');
+    assert.strictEqual(row.job_status, 'SUCCEEDED');
+    assert.ok(Number(row.job_sequence) >= 1);
+    assert.strictEqual(row.source_calculation_version, 'shaft-design/1.0.0');
+    assert.ok(row.changed_parameters, 'changed_parameters persisted');
+    assert.strictEqual(row.archived_at, null);
+
+    const archive = await fetch(`${BASE_URL}/api/projects/${projectId}/cad-models/${model.id}/archive`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({}),
+    });
+    assert.strictEqual(archive.status, 200);
+    const archived = await archive.json();
+    assert.strictEqual(archived.status, 'ARCHIVED');
+    assert.ok(archived.archivedAt);
+
+    const list = await fetch(`${BASE_URL}/api/projects/${projectId}/cad-models`, { headers: authHeaders() });
+    const listBody = await list.json();
+    assert.ok(!listBody.models.some((m: any) => m.id === model.id), 'archived model excluded from PG default list');
+
+    const del = await fetch(`${BASE_URL}/api/projects/${projectId}/cad-models/${model.id}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    assert.strictEqual(del.status, 409, 'succeeded PG model cannot be permanently deleted');
+  });
+
   it('CAD generation persists STEP + STL artifacts with checksums', async (t) => {
     if (!ocpAvailable) return t.skip('OpenCASCADE worker unavailable');
     const res = await fetch(`${BASE_URL}/api/projects/${projectId}/cad/generate`, {
@@ -257,6 +320,7 @@ describe('Postgres core workflow: project -> analysis -> CAD -> report -> restar
       headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         analysisRunId,
+        wait: true,
         geometrySpec: {
           geometryType: 'solid_shaft',
           unit: 'mm',
@@ -346,5 +410,293 @@ describe('Postgres core workflow: project -> analysis -> CAD -> report -> restar
     const history = await historyRes.json();
     assert.ok(history.summaryCounts.analysisRuns >= 1);
     assert.ok(history.summaryCounts.reports >= 1);
+  });
+
+  // ────────────────────────────────────────────────────────────────────
+  // Phase 5 Slice B: Postgres-backed copilot chat, project memory,
+  // and agentic workflows.
+  // ────────────────────────────────────────────────────────────────────
+
+  let copilotConversationId = '';
+  let copilotDraftId = '';
+
+  it('Phase 5: copilot turn persists conversation, messages, state, and draft in Postgres', async () => {
+    const meRes = await fetch(`${BASE_URL}/api/auth/me`, { headers: authHeaders() });
+    assert.strictEqual(meRes.status, 200);
+    const me = await meRes.json();
+    const authUser = me.user || me;
+    assert.ok(authUser.id, 'authenticated user resolved');
+
+    const { AgentOrchestrator } = await import('../services/agent/agentOrchestrator.ts');
+    let providerCalls = 0;
+    const mockProvider = {
+      name: 'gemini' as const,
+      getStatus: async () => ({ configured: true, available: true, model: 'gemini-3.5-flash-lite' }),
+      generateTurn: async () => {
+        providerCalls++;
+        return {
+          assistantText: '',
+          toolCalls: [
+            {
+              id: 'tc-pg-val-1',
+              name: 'validate_shaft_requirements',
+              arguments: {
+                operation: 'size',
+                geometryType: 'solid_circular',
+                loadingCondition: 'static',
+                torqueValue: 500,
+                torqueUnit: 'N·m',
+                rotationalSpeedValue: 1450,
+                rotationalSpeedUnit: 'RPM',
+                bendingMomentValue: 300,
+                bendingMomentUnit: 'N·m',
+                materialId: 'aisi-4140',
+                requiredSafetyFactor: 2.0,
+              },
+            },
+          ],
+          completionStatus: 'requires_tool_action',
+          updatedHistory: [],
+          model: 'gemini-3.5-flash-lite',
+        };
+      },
+      continueWithToolResults: async () => ({
+        assistantText: 'Requirements validated. Please confirm the draft before sizing.',
+        toolCalls: [],
+        completionStatus: 'completed',
+        updatedHistory: [],
+        model: 'gemini-3.5-flash-lite',
+      }),
+    };
+
+    const orch = new AgentOrchestrator(() => mockProvider as any);
+    const turn = await orch.handleUserTurn({
+      authUser,
+      projectId,
+      userMessage: 'Size a solid shaft: 500 Nm at 1450 RPM, bending moment 300 Nm, AISI 4140, safety factor 2.',
+    });
+
+    assert.ok(turn.conversationId, 'conversation id returned');
+    assert.strictEqual(turn.projectId, projectId);
+    assert.strictEqual(turn.workflowState, 'AWAITING_USER_CONFIRMATION');
+    assert.ok(turn.activeRequirementDraft?.id, 'requirement draft created');
+    assert.strictEqual(turn.activeRequirementDraft.validationStatus, 'VALID');
+    copilotConversationId = turn.conversationId;
+    copilotDraftId = turn.activeRequirementDraft.id;
+
+    const convRow = await pgQueryOne('SELECT id, projectid, title FROM conversations WHERE id = $1;', [copilotConversationId]);
+    assert.ok(convRow, 'conversation row persisted in Postgres');
+    assert.strictEqual(convRow.projectid, projectId);
+
+    const msgCount = await pgQueryOne(
+      'SELECT COUNT(*)::int AS c FROM messages WHERE conversationid = $1;',
+      [copilotConversationId]
+    );
+    assert.ok(msgCount.c >= 2, `user + assistant messages persisted (got ${msgCount.c})`);
+
+    const stateRow = await pgQueryOne(
+      'SELECT workflow_state, active_requirement_draft_id FROM agent_conversation_state WHERE conversation_id = $1;',
+      [copilotConversationId]
+    );
+    assert.ok(stateRow, 'agent conversation state persisted');
+    assert.strictEqual(stateRow.workflow_state, 'AWAITING_USER_CONFIRMATION');
+    assert.strictEqual(stateRow.active_requirement_draft_id, copilotDraftId);
+
+    const draftRow = await pgQueryOne(
+      'SELECT id, validation_status, confirmed_at FROM shaft_requirement_drafts WHERE id = $1;',
+      [copilotDraftId]
+    );
+    assert.ok(draftRow, 'requirement draft persisted in Postgres');
+    assert.strictEqual(draftRow.validation_status, 'VALID');
+    assert.strictEqual(draftRow.confirmed_at, null);
+
+    const execRow = await pgQueryOne(
+      'SELECT COUNT(*)::int AS c FROM agent_executions WHERE conversation_id = $1;',
+      [copilotConversationId]
+    );
+    assert.ok(execRow.c >= 1, 'agent execution audit persisted');
+  });
+
+  it('Phase 5: conversation state endpoint serves PG conversation + messages', async () => {
+    const res = await fetch(`${BASE_URL}/api/chat/conversations/${copilotConversationId}/state`, { headers: authHeaders() });
+    assert.strictEqual(res.status, 200);
+    const body = await res.json();
+    assert.strictEqual(body.workflowState, 'AWAITING_USER_CONFIRMATION');
+    assert.strictEqual(body.activeRequirementDraft?.id, copilotDraftId);
+    assert.ok(body.messages.length >= 2);
+    assert.ok(body.messages.some((m: any) => m.role === 'user'));
+    assert.ok(body.messages.some((m: any) => m.role === 'assistant'));
+  });
+
+  it('Phase 5: POST /api/chat without an LLM key returns 503 but persists the user message', async () => {
+    const before = await pgQueryOne(
+      'SELECT COUNT(*)::int AS c FROM messages WHERE conversationid = $1 AND role = $2;',
+      [copilotConversationId, 'user']
+    );
+    const res = await fetch(`${BASE_URL}/api/chat`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        projectId,
+        conversationId: copilotConversationId,
+        messages: [{ role: 'user', content: 'Continue sizing the shaft.' }],
+      }),
+    });
+    assert.strictEqual(res.status, 503, 'AI_NOT_CONFIGURED surfaces honestly without a provider key');
+    const body = await res.json();
+    assert.strictEqual(body.code, 'AI_NOT_CONFIGURED');
+
+    const after = await pgQueryOne(
+      'SELECT COUNT(*)::int AS c FROM messages WHERE conversationid = $1 AND role = $2;',
+      [copilotConversationId, 'user']
+    );
+    assert.strictEqual(after.c, before.c + 1, 'user message persisted before provider call');
+
+    const stateRow = await pgQueryOne(
+      'SELECT workflow_state, last_error FROM agent_conversation_state WHERE conversation_id = $1;',
+      [copilotConversationId]
+    );
+    assert.strictEqual(stateRow.workflow_state, 'ERROR');
+    assert.ok(String(stateRow.last_error).includes('AI_NOT_CONFIGURED'));
+  });
+
+  it('Phase 5: project memory add/list persists in agentic_project_contexts', async () => {
+    const postRes = await fetch(`${BASE_URL}/api/projects/${projectId}/memory`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        kind: 'requirement',
+        text: 'PG memory proof: shaft must transmit 500 Nm at 1450 RPM',
+        key: 'pg-memory-proof',
+        value: 500,
+        unit: 'Nm',
+      }),
+    });
+    assert.strictEqual(postRes.status, 201);
+    const posted = await postRes.json();
+    assert.ok(posted.requirements.some((r: any) => r.key === 'pg-memory-proof'));
+
+    const getRes = await fetch(`${BASE_URL}/api/projects/${projectId}/memory`, { headers: authHeaders() });
+    assert.strictEqual(getRes.status, 200);
+    const mem = await getRes.json();
+    assert.ok(mem.requirements.some((r: any) => r.text.includes('PG memory proof')));
+
+    const row = await pgQueryOne(
+      'SELECT requirements_json FROM agentic_project_contexts WHERE project_id = $1;',
+      [projectId]
+    );
+    assert.ok(row, 'memory context row persisted in Postgres');
+    assert.ok(String(row.requirements_json).includes('pg-memory-proof'));
+  });
+
+  it('Phase 5: agentic workflow executes PG-capable steps and records NOT_AVAILABLE_IN_PG_MODE honestly', async () => {
+    const createRes = await fetch(`${BASE_URL}/api/agent/workflows`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        projectId,
+        workflowType: 'component_engineering_analysis',
+        objective: 'PG workflow proof: shaft analysis with honest tool boundary',
+        inputParameters: {
+          torque: 500,
+          rpm: 1450,
+          materialId: 'aisi-4140',
+          safetyFactor: 2.0,
+          bendingMoment: 300,
+          diameter: 45,
+          length: 320,
+        },
+      }),
+    });
+    assert.strictEqual(createRes.status, 201);
+    const created = await createRes.json();
+    const workflowId = created.workflow.id;
+    assert.strictEqual(created.workflow.status, 'QUEUED');
+    assert.ok(created.workflow.steps.length >= 8);
+
+    const execRes = await fetch(`${BASE_URL}/api/agent/workflows/${workflowId}/execute`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({}),
+    });
+    assert.strictEqual(execRes.status, 200);
+    const executed = await execRes.json();
+    const wf = executed.workflow;
+
+    // Fatigue + bearing tools have no PG execution path yet, so the
+    // mechanics wave ends PARTIALLY_COMPLETED with the shaft analysis
+    // genuinely executed and persisted.
+    assert.strictEqual(wf.status, 'PARTIALLY_COMPLETED');
+    const shaftStep = wf.steps.find((s: any) => s.stepKey === 'run_shaft_analysis');
+    assert.strictEqual(shaftStep.status, 'COMPLETED');
+    assert.ok(shaftStep.outputData?.analysisRunId, 'shaft analysis run persisted from workflow');
+    assert.ok(Number.isFinite(shaftStep.outputData.equivalentStressMPa));
+
+    const fatigueStep = wf.steps.find((s: any) => s.stepKey === 'run_fatigue_check');
+    assert.strictEqual(fatigueStep.status, 'FAILED');
+    assert.strictEqual(fatigueStep.verificationStatus, 'NOT_AVAILABLE_IN_PG_MODE');
+    assert.ok(String(fatigueStep.errorMessage).includes('NOT_AVAILABLE_IN_PG_MODE'));
+
+    const runRow = await pgQueryOne('SELECT id, analysis_type FROM analysis_runs WHERE id = $1;', [
+      shaftStep.outputData.analysisRunId,
+    ]);
+    assert.ok(runRow, 'workflow shaft analysis persisted in analysis_runs');
+    assert.strictEqual(runRow.analysis_type, 'shaft_structural');
+
+    const stepRows = await pgQueryOne(
+      'SELECT COUNT(*)::int AS c FROM agentic_workflow_steps WHERE workflow_id = $1;',
+      [workflowId]
+    );
+    assert.ok(stepRows.c >= 8, 'workflow steps persisted');
+
+    const eventRows = await pgQueryOne(
+      'SELECT COUNT(*)::int AS c FROM agentic_workflow_events WHERE workflow_id = $1;',
+      [workflowId]
+    );
+    assert.ok(eventRows.c >= 5, 'workflow events persisted');
+
+    const toolRows = await pgQueryOne(
+      'SELECT COUNT(*)::int AS c FROM agentic_tool_executions WHERE workflow_id = $1;',
+      [workflowId]
+    );
+    assert.ok(toolRows.c >= 5, 'tool executions persisted');
+
+    const getRes = await fetch(`${BASE_URL}/api/agent/workflows/${workflowId}`, { headers: authHeaders() });
+    assert.strictEqual(getRes.status, 200);
+    const fetched = await getRes.json();
+    assert.strictEqual(fetched.workflow.status, 'PARTIALLY_COMPLETED');
+    assert.ok(fetched.workflow.events.length >= 5);
+  });
+
+  it('Phase 5: after server restart, copilot conversation re-reads from Postgres', async () => {
+    (server as any).closeAllConnections?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => {
+      server = app.listen(PORT, () => resolve());
+    });
+
+    const fetchAfterRestart = async (path: string): Promise<Response> => {
+      let lastErr: unknown;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          return await fetch(`${BASE_URL}${path}`, { headers: authHeaders() });
+        } catch (err) {
+          lastErr = err;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+      }
+      throw lastErr;
+    };
+
+    const res = await fetchAfterRestart(`/api/chat/conversations/${copilotConversationId}/state`);
+    assert.strictEqual(res.status, 200);
+    const body = await res.json();
+    assert.ok(body.messages.length >= 2, 'conversation messages survive restart via Postgres');
+    assert.strictEqual(body.activeRequirementDraft?.id, copilotDraftId);
+
+    const memRes = await fetchAfterRestart(`/api/projects/${projectId}/memory`);
+    assert.strictEqual(memRes.status, 200);
+    const mem = await memRes.json();
+    assert.ok(mem.requirements.some((r: any) => r.key === 'pg-memory-proof'), 'project memory survives restart via Postgres');
   });
 });

@@ -400,8 +400,13 @@ describe('Prompt 13: Project Lifecycle, Database Integrity & Copilot Foundation'
     assert.ok(resumed.toolsUsed.includes('get_project'));
     assert.ok(resumed.toolsUsed.includes('retrieve_project_history'));
     assert.ok(resumed.toolsUsed.includes('list_project_files'));
-    assert.ok(resumed.toolsUsed.includes('run_complete_shaft_analysis'));
+    // Phase 5 honesty: this project was created from a bare name with no
+    // engineering parameters, so retrieval succeeds but analysis must be
+    // blocked with the missing inputs named — never run on seeded defaults.
+    assert.ok(!resumed.toolsUsed.includes('run_complete_shaft_analysis'), 'no analysis on invented parameters');
+    assert.strictEqual(resumed.operationState, 'Waiting for Information');
     assert.ok(resumed.message.content.includes('Industrial Gearbox Design'));
+    assert.ok(resumed.message.content.includes('diameter'), 'missing inputs are named');
 
     // D. Controlled project context distinguishes provenance and binds conversation -> active component
     const ctx = projectContextService.buildControlledProjectContext({

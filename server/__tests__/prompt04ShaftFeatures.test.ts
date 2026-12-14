@@ -164,6 +164,7 @@ describe('Prompt 04: Engineering-Driven Shaft Feature Modeling (Shoulders, Beari
       headers: authHeaders(owner.token, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         analysisRunId: run.id,
+        wait: true,
         geometrySpec: {
           schemaVersion: 1,
           geometryType: 'solid_shaft',
