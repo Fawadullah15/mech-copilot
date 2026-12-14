@@ -193,7 +193,7 @@ export async function processGeminiChat(
       async () => {
         providerAttempts += 1;
         const timeoutPromise = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error('Timeout contacting Gemini API (15s)')), 15000)
+          setTimeout(() => reject(new Error('Timeout contacting Gemini API (12s)')), 12000)
         );
         try {
           return (await Promise.race([
@@ -209,10 +209,10 @@ export async function processGeminiChat(
         }
       },
       {
-        attempts: 3,
+        attempts: 2,
         onRetry: ({ attempt, delayMs, error }) => {
           console.warn(
-            `[Gemini Provider] Transient failure (${(error as LLMProviderError)?.code || 'unknown'}), retry ${attempt}/3 in ${delayMs}ms...`
+            `[Gemini Provider] Transient failure (${(error as LLMProviderError)?.code || 'unknown'}), retry ${attempt}/2 in ${delayMs}ms...`
           );
         },
       }

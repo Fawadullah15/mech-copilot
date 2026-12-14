@@ -472,6 +472,59 @@ export interface OcpShaftGenerationResponse {
   };
 }
 
+
+async function generateShaftViaHttp(
+  workersBaseUrl: string,
+  req: OcpShaftGenerationRequest,
+  options?: { timeoutMs?: number; signal?: AbortSignal }
+): Promise<OcpShaftGenerationResponse> {
+  const timeoutMs = options?.timeoutMs ?? 30000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onParentAbort = () => controller.abort();
+  if (options?.signal) {
+    if (options.signal.aborted) {
+      clearTimeout(timer);
+      throw new Error('PROCESSING_CANCELLED: CAD generation worker aborted');
+    }
+    options.signal.addEventListener('abort', onParentAbort, { once: true });
+  }
+  try {
+    const endpoint = new URL('/generate', workersBaseUrl);
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const workerSecret = process.env.CAD_WORKER_SECRET?.trim();
+    if (workerSecret) headers['x-cad-worker-secret'] = workerSecret;
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        action: 'generate_shaft',
+        geometryType: req.geometryType,
+        unit: req.unit,
+        sections: req.sections.map((s) => ({
+          ...(s.sectionId ? { sectionId: s.sectionId } : {}),
+          diameterMm: s.diameterMm,
+          lengthMm: s.lengthMm,
+        })),
+        features: req.features || [],
+        maxTriangles: req.maxTriangles ?? 120000,
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`CAD generation worker HTTP ${res.status}: ${await res.text()}`);
+    }
+    return (await res.json()) as OcpShaftGenerationResponse;
+  } catch (err: any) {
+    if (options?.signal?.aborted) throw new Error('PROCESSING_CANCELLED: CAD generation worker aborted');
+    if (err?.name === 'AbortError') throw new Error(`PROCESSING_TIMEOUT: CAD generation kernel exceeded ${timeoutMs}ms`);
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (options?.signal) options.signal.removeEventListener('abort', onParentAbort);
+  }
+}
+
 export function generateShaftViaOcpWorkerSync(
   req: OcpShaftGenerationRequest,
   options?: { timeoutMs?: number }
@@ -509,6 +562,10 @@ export function generateShaftViaOcpWorker(
   req: OcpShaftGenerationRequest,
   options?: { timeoutMs?: number; signal?: AbortSignal }
 ): Promise<OcpShaftGenerationResponse> {
+  const workersUrl = process.env.WORKERS_URL?.trim();
+  if (workersUrl) {
+    return generateShaftViaHttp(workersUrl, req, options);
+  }
   return new Promise((resolve, reject) => {
     const workerScript = path.resolve(process.cwd(), 'server', 'workers', 'cad_geometry_worker.py');
     const pythonCmd = resolveCadWorkerPython();

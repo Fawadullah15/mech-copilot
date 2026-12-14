@@ -669,6 +669,10 @@ export class AgentOrchestrator {
 
     const provider = this.providerFactory();
     const maxRounds = Math.max(1, Math.min(10, Number(env.GEMINI_MAX_TOOL_ROUNDS) || 6));
+    // Serverless turn deadline: stop starting new tool rounds past this
+    // budget so the turn always responds inside the platform limit.
+    const turnStartedAt = Date.now();
+    const turnDeadlineMs = Math.max(10000, Number((env as any).AGENT_TURN_DEADLINE_MS) || 40000);
 
     let workflowState: AgentWorkflowState =
       prevState.workflowState === 'IDLE' ? 'COLLECTING_INPUTS' : prevState.workflowState;
@@ -790,7 +794,7 @@ export class AgentOrchestrator {
       let totalUsage = providerResp.usage;
       let roundsUsed = 0;
 
-      for (let round = 0; round < maxRounds && providerResp.toolCalls.length > 0; round++) {
+      for (let round = 0; round < maxRounds && providerResp.toolCalls.length > 0 && Date.now() - turnStartedAt < turnDeadlineMs; round++) {
         roundsUsed = round + 1;
         const toolResults: ProviderToolResult[] = [];
 
@@ -915,7 +919,7 @@ export class AgentOrchestrator {
         const completed = toolsExecuted.filter((x) => x.ok).map((x) => x.tool);
         const failed = toolsExecuted.filter((x) => !x.ok).map((x) => `${x.tool} (${x.errorCode || 'failed'})`);
         assistantText = [
-          `Tool-round limit reached (${maxRounds} rounds). The workflow stopped before the model finished; no final engineering conclusion is claimed.`,
+          `Tool-round limit reached (${maxRounds} rounds${Date.now() - turnStartedAt >= turnDeadlineMs ? ', turn time budget exhausted' : ''}). The workflow stopped before the model finished; no final engineering conclusion is claimed.`,
           completed.length > 0 ? `Completed tool results: ${completed.join(', ')}.` : 'No tool completed successfully.',
           failed.length > 0 ? `Failed or rejected tool calls: ${failed.join(', ')}.` : '',
           activeCalculationResult
@@ -1364,6 +1368,10 @@ export class AgentOrchestrator {
 
     const provider = this.providerFactory();
     const maxRounds = Math.max(1, Math.min(10, Number(env.GEMINI_MAX_TOOL_ROUNDS) || 6));
+    // Serverless turn deadline: stop starting new tool rounds past this
+    // budget so the turn always responds inside the platform limit.
+    const turnStartedAt = Date.now();
+    const turnDeadlineMs = Math.max(10000, Number((env as any).AGENT_TURN_DEADLINE_MS) || 40000);
 
     let workflowState: AgentWorkflowState =
       prevState.workflowState === 'IDLE' ? 'COLLECTING_INPUTS' : prevState.workflowState;
@@ -1481,7 +1489,7 @@ export class AgentOrchestrator {
       let totalUsage = providerResp.usage;
       let roundsUsed = 0;
 
-      for (let round = 0; round < maxRounds && providerResp.toolCalls.length > 0; round++) {
+      for (let round = 0; round < maxRounds && providerResp.toolCalls.length > 0 && Date.now() - turnStartedAt < turnDeadlineMs; round++) {
         roundsUsed = round + 1;
         const toolResults: ProviderToolResult[] = [];
 
@@ -1603,7 +1611,7 @@ export class AgentOrchestrator {
         const completed = toolsExecuted.filter((x) => x.ok).map((x) => x.tool);
         const failed = toolsExecuted.filter((x) => !x.ok).map((x) => `${x.tool} (${x.errorCode || 'failed'})`);
         assistantText = [
-          `Tool-round limit reached (${maxRounds} rounds). The workflow stopped before the model finished; no final engineering conclusion is claimed.`,
+          `Tool-round limit reached (${maxRounds} rounds${Date.now() - turnStartedAt >= turnDeadlineMs ? ', turn time budget exhausted' : ''}). The workflow stopped before the model finished; no final engineering conclusion is claimed.`,
           completed.length > 0 ? `Completed tool results: ${completed.join(', ')}.` : 'No tool completed successfully.',
           failed.length > 0 ? `Failed or rejected tool calls: ${failed.join(', ')}.` : '',
           activeCalculationResult
