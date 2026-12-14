@@ -1774,6 +1774,68 @@ router.get('/:id/cad-models/:modelId', validateProjectIdParam, authorizeProjectA
   res.json(model);
 });
 
+// Reporting retrieval: everything a report generator needs about a CAD
+// model — identity, dimensions, sections, material, revision, preview
+// reference, source calculation, and export references. Values come from
+// the persisted model record only; nothing is synthesized.
+router.get('/:id/cad-models/:modelId/report-summary', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res) => {
+  const projectId = String(req.params.id);
+  const modelId = String(req.params.modelId);
+  const model: any = isPostgresEnabled()
+    ? await getCadModelPg(projectId, modelId, false)
+    : cadGenerationService.getCadModelById(projectId, modelId, false);
+  if (!model) {
+    return res.status(404).json({ error: 'CAD model not found for this project' });
+  }
+  const project: any = isPostgresEnabled() ? await getProjectByIdPg(projectId) : getProjectById(projectId);
+  const sections = (model.geometrySpec?.sections || []).map((s: any, i: number) => ({
+    index: i + 1,
+    sectionId: s.sectionId || `sec-${i + 1}`,
+    role: s.role || null,
+    diameterMm: s.diameterMm,
+    lengthMm: s.lengthMm,
+    provenance: s.provenance,
+  }));
+  const totalLengthMm = sections.reduce((sum: number, s: any) => sum + Number(s.lengthMm || 0), 0);
+  const maxDiameterMm = sections.reduce((max: number, s: any) => Math.max(max, Number(s.diameterMm || 0)), 0);
+  return res.json({
+    modelId: model.id,
+    projectId,
+    modelName: `shaft-${projectId}-${model.revisionCode}`,
+    geometryType: model.geometryType,
+    revisionCode: model.revisionCode,
+    status: model.status,
+    jobStatus: model.jobStatus ?? null,
+    validationStatus: model.validationStatus,
+    kernelVersion: model.kernelVersion,
+    material: {
+      materialId: project?.parameters?.materialId || null,
+      note: 'Material reference from project parameters; CAD geometry itself is material-agnostic.',
+    },
+    dimensions: { totalLengthMm, maxDiameterMm, sectionCount: sections.length },
+    sections,
+    features: model.geometrySpec?.features || [],
+    changedParameters: model.changedParameters ?? null,
+    sourceCalculation: {
+      analysisRunId: model.analysisRunId || model.geometrySpec?.sourceAnalysisRunId || null,
+      calculationVersion: model.sourceCalculationVersion ?? null,
+    },
+    preview: {
+      available: Boolean(model.tessellationFileId),
+      tessellationFileId: model.tessellationFileId || null,
+      volumeMm3: model.volumeMm3,
+      boundingBox: model.boundingBox,
+    },
+    exports: {
+      step: model.stepDownloadUrl ? { available: true, url: model.stepDownloadUrl, checksum: model.checksum } : { available: false },
+      stl: model.stlDownloadUrl ? { available: true, url: model.stlDownloadUrl, checksum: model.stlChecksum } : { available: false },
+      parametricDefinition: { available: true, schemaVersion: model.geometrySpec?.schemaVersion ?? null },
+    },
+    createdAt: model.createdAt,
+    updatedAt: model.updatedAt,
+  });
+});
+
 router.get('/:id/cad-models/:modelId/step', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res) => {
   try {
     const { file, buffer } = isPostgresEnabled()

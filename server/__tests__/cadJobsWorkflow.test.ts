@@ -302,6 +302,40 @@ describe('Phase 4 brief: CAD jobs, create-from-analysis, revisions, archive', ()
     assert.strictEqual(gen.body.code, 'CALCULATION_FAILED');
   });
 
+  it('serves a reporting summary with dimensions, source calculation and export references', ocpDescribeOptions, async () => {
+    const owner = ensureTestOwnerSession();
+    const { projectId, runId } = await createProjectWithDesign(owner.token, 'CAD Report Summary');
+
+    const gen = await fetchJson(`/api/projects/${projectId}/cad/generate`, {
+      method: 'POST',
+      headers: authHeaders(owner.token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ fromAnalysisRunId: runId, wait: true }),
+    });
+    assert.strictEqual(gen.status, 201);
+    const modelId = gen.body.id;
+
+    const summary = await fetchJson(`/api/projects/${projectId}/cad-models/${modelId}/report-summary`, {
+      headers: authHeaders(owner.token),
+    });
+    assert.strictEqual(summary.status, 200);
+    assert.strictEqual(summary.body.modelId, modelId);
+    assert.strictEqual(summary.body.revisionCode, 'CAD-REV-1');
+    assert.strictEqual(summary.body.dimensions.totalLengthMm, 320);
+    assert.strictEqual(summary.body.dimensions.maxDiameterMm, 45);
+    assert.strictEqual(summary.body.sections.length, 1);
+    assert.strictEqual(summary.body.sourceCalculation.analysisRunId, runId);
+    assert.strictEqual(summary.body.sourceCalculation.calculationVersion, 'shaft-design/1.0.0');
+    assert.strictEqual(summary.body.exports.step.available, true);
+    assert.strictEqual(summary.body.exports.stl.available, true);
+    assert.strictEqual(summary.body.preview.available, true);
+    assert.ok(summary.body.preview.volumeMm3 > 0);
+
+    const missing = await fetchJson(`/api/projects/${projectId}/cad-models/cad-missing/report-summary`, {
+      headers: authHeaders(owner.token),
+    });
+    assert.strictEqual(missing.status, 404);
+  });
+
   it('archives revisions out of the default list and guards permanent deletion', ocpDescribeOptions, async () => {
     const owner = ensureTestOwnerSession();
     const { projectId, runId } = await createProjectWithDesign(owner.token, 'CAD Archive');

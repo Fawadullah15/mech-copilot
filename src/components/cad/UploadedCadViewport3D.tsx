@@ -94,6 +94,7 @@ export const UploadedCadViewport3D: React.FC<UploadedCadViewport3DProps> = ({
   const orthoCameraRef = useRef<THREE.OrthographicCamera | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const gridRef = useRef<THREE.GridHelper | null>(null);
+  const preservedCameraRef = useRef<{ position: THREE.Vector3; target: THREE.Vector3 } | null>(null);
   const axesRef = useRef<THREE.AxesHelper | null>(null);
   const highlightGroupRef = useRef<THREE.Group | null>(null);
   const [orthographic, setOrthographic] = useState(false);
@@ -238,6 +239,7 @@ export const UploadedCadViewport3D: React.FC<UploadedCadViewport3DProps> = ({
     cam.position.copy(center).add(dir);
     ctrl.target.copy(center);
     ctrl.update();
+    preservedCameraRef.current = { position: cam.position.clone(), target: ctrl.target.clone() };
   };
 
   const resetView = () => {
@@ -278,6 +280,7 @@ export const UploadedCadViewport3D: React.FC<UploadedCadViewport3DProps> = ({
     next.update();
     controlsRef.current = next;
     cameraRef.current = to;
+    preservedCameraRef.current = { position: to.position.clone(), target: next.target.clone() };
     setOrthographic(nextOrtho);
   };
 
@@ -297,6 +300,7 @@ export const UploadedCadViewport3D: React.FC<UploadedCadViewport3DProps> = ({
     if (preset === 'Right') cam.position.set(center.x + dist, center.y, center.z);
     ctrl.target.copy(center);
     ctrl.update();
+    preservedCameraRef.current = { position: cam.position.clone(), target: ctrl.target.clone() };
   };
 
   // Simulation playback actions
@@ -369,7 +373,7 @@ export const UploadedCadViewport3D: React.FC<UploadedCadViewport3DProps> = ({
     const height = container.clientHeight || 360;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#0F172A');
+    scene.background = new THREE.Color('#F8FAFC');
 
     const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 100000);
     perspCameraRef.current = camera;
@@ -428,7 +432,7 @@ export const UploadedCadViewport3D: React.FC<UploadedCadViewport3DProps> = ({
     modelLocalGroup.add(measureGroup);
     measureGroupRef.current = measureGroup;
 
-    const grid = new THREE.GridHelper(Math.max(diag * 2, 50), 16, '#334155', '#1E293B');
+    const grid = new THREE.GridHelper(Math.max(diag * 2, 50), 16, '#94A3B8', '#CBD5E1');
     grid.position.set(center.x, bbox.min[1], center.z);
     gridRef.current = grid;
     scene.add(grid);
@@ -746,14 +750,31 @@ export const UploadedCadViewport3D: React.FC<UploadedCadViewport3DProps> = ({
     }
 
     const dist = Math.max(radius * 2.4, 20);
-    camera.position.set(center.x + dist * 0.7, center.y + dist * 0.6, center.z + dist * 0.7);
-    controls.target.copy(center);
+    const preserved = preservedCameraRef.current;
+    if (preserved) {
+      // Regeneration during editing: keep the user's viewpoint (no camera jump).
+      camera.position.copy(preserved.position);
+      orthoCamera.position.copy(preserved.position);
+      controls.target.copy(preserved.target);
+    } else {
+      camera.position.set(center.x + dist * 0.7, center.y + dist * 0.6, center.z + dist * 0.7);
+      controls.target.copy(center);
+    }
     controls.update();
 
     // Measurement picking: a pointer press+release with < 5px movement is a
     // pick; larger movement is an orbit drag and never places a point.
     const raycaster = new THREE.Raycaster();
     let pointerDownPos: { x: number; y: number } | null = null;
+
+    const recordCameraState = () => {
+      if (!cameraRef.current) return;
+      preservedCameraRef.current = {
+        position: cameraRef.current.position.clone(),
+        target: controls.target.clone(),
+      };
+    };
+    controls.addEventListener('end', recordCameraState);
 
     const handlePointerDown = (event: PointerEvent) => {
       pointerDownPos = { x: event.clientX, y: event.clientY };
