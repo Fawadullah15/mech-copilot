@@ -7,6 +7,10 @@ import {
   validateEngineeringInputsForMethod,
   runSolidShaftStaticAnalysis,
   SHAFT_STATIC_SOLVER_VERSION,
+  runShaftDesignCalculation,
+  SHAFT_DESIGN_VERSION,
+  type ShaftDesignInput,
+  type ShaftDesignMaterialSnapshot,
   type ShaftStaticInput,
   type ShaftStaticMaterialInput,
   type InputPolicyProvenance as ParameterProvenance,
@@ -135,6 +139,8 @@ export class AnalysisService {
         ? ISO_6336_ENGINE_VERSION
         : analysisType === 'shaft_static_design'
         ? SHAFT_STATIC_SOLVER_VERSION
+        : analysisType === 'shaft_design'
+        ? SHAFT_DESIGN_VERSION
         : '2.4.0';
 
     let params: Record<string, any> = rawParams;
@@ -295,6 +301,112 @@ export class AnalysisService {
           verification: 'info',
           details: {},
         });
+      }
+
+    } else if (!computed && analysisType === 'shaft_design') {
+      const designInput = {
+        ...(input.parameters || {}),
+        projectId: input.projectId,
+      } as ShaftDesignInput;
+
+      const designResult = runShaftDesignCalculation(
+        designInput,
+        (matId: string): ShaftDesignMaterialSnapshot | null => {
+          const dbMat = resolveMaterial(matId);
+          if (!dbMat) return null;
+          const hasSource = Boolean(dbMat.sourceCitation || dbMat.specification || dbMat.sourceId);
+          const verified =
+            dbMat.verificationStatus === 'verified' &&
+            hasSource &&
+            Boolean(dbMat.designation) &&
+            Boolean(dbMat.condition);
+          const eRaw = Number(dbMat.elasticModulus);
+          return {
+            materialId: dbMat.id,
+            name: dbMat.name,
+            grade: dbMat.designation || dbMat.grade || null,
+            yieldStrengthMPa: Number(dbMat.yieldStrength),
+            ultimateTensileStrengthMPa: dbMat.tensileStrength != null ? Number(dbMat.tensileStrength) : null,
+            // Catalog sources store E in GPa (e.g. 205) or MPa (e.g. 205000); normalize to MPa.
+            elasticModulusMPa: Number.isFinite(eRaw) && eRaw > 0 ? (eRaw < 1000 ? eRaw * 1000 : eRaw) : null,
+            provenance: verified ? 'DATABASE_VERIFIED' : 'DATABASE_UNVERIFIED',
+            source: dbMat.sourceCitation || dbMat.specification || null,
+            propertyBasis: verified ? 'minimum_specified' : 'typical',
+          };
+        }
+      );
+
+      if (designResult.status === 'INCOMPLETE' || designResult.status === 'INVALID') {
+        throw new EngineeringInputError(
+          designResult.status === 'INCOMPLETE'
+            ? `INPUT_INCOMPLETE: Missing required inputs (${designResult.missingInputs.map((m) => m.parameter).join(', ')}).`
+            : `INPUT_INVALID: ${designResult.validationErrors.map((e) => e.message).join(' ')}`,
+          designResult.missingInputs.map((m) => ({
+            parameter: m.parameter,
+            expectedUnit: m.expectedUnit || 'specified',
+            requirement: 'mandatory',
+            reason: m.message,
+          })),
+          designResult.validationErrors.map((e) => ({
+            parameter: e.parameter,
+            value: null,
+            expectedUnit: e.expectedUnit || 'specified',
+            reason: e.message,
+          }))
+        );
+      }
+
+      computed = designResult;
+      params = designResult.inputSnapshot as Record<string, any>;
+      material = designResult.material
+        ? {
+            id: designResult.material.materialId,
+            name: designResult.material.name,
+            category: 'Shaft Design Material',
+            yieldStrength: designResult.material.yieldStrengthMPa,
+            tensileStrength: designResult.material.ultimateTensileStrengthMPa,
+            elasticModulus: designResult.material.elasticModulusMPa,
+            specification: designResult.material.source ?? undefined,
+            provenance: designResult.material.provenance,
+            propertyBasis: designResult.material.propertyBasis,
+            dataQualityStatus:
+              designResult.material.provenance === 'DATABASE_VERIFIED'
+                ? 'verified'
+                : designResult.material.provenance === 'USER_SUPPLIED'
+                ? 'user_supplied'
+                : 'unverified',
+            sourceDocument: designResult.material.source ?? undefined,
+          }
+        : null;
+      status = designResult.status === 'FAIL' ? 'fail' : 'pass';
+      summary = `Shaft design ${designResult.status} (${designResult.criterion === 'tresca' ? 'Tresca' : 'von Mises'}): d_required=${designResult.diameters.theoreticalMinimumMm?.toFixed(3)} mm, FoS=${designResult.factorOfSafety?.actual?.toFixed(3) ?? 'unbounded'} vs required ${designResult.factorOfSafety?.required}`;
+
+      const pushMetric = (type: string, numeric: number | null, unit: string, verification: string, details: Record<string, any> = {}) => {
+        if (numeric === null || !Number.isFinite(numeric)) return;
+        metricRows.push({ type, value: numeric.toFixed(5), numeric, unit, verification, details });
+      };
+      pushMetric('required_diameter', designResult.diameters.theoreticalMinimumMm, 'mm', status, {
+        selectedDiameterMm: designResult.diameters.selectedMm,
+        standardizedDiameterMm: designResult.diameters.standardizedMm,
+        standardizedVerified: designResult.diameters.standardizedVerified,
+      });
+      if (designResult.stresses) {
+        pushMetric('bending_stress', designResult.stresses.bendingStressMPa, 'MPa', 'info');
+        pushMetric('torsional_shear_stress', designResult.stresses.torsionalShearStressMPa, 'MPa', 'info');
+        pushMetric('axial_stress', designResult.stresses.axialStressMPa, 'MPa', 'info');
+        pushMetric('equivalent_stress', designResult.stresses.equivalentStressMPa, 'MPa', status, {
+          criterion: designResult.criterion,
+        });
+      }
+      if (designResult.factorOfSafety) {
+        pushMetric('factor_of_safety', designResult.factorOfSafety.actual, 'x', status, {
+          required: designResult.factorOfSafety.required,
+          satisfied: designResult.factorOfSafety.satisfied,
+        });
+      }
+      if (designResult.operatingPoint) {
+        pushMetric('transmitted_power', designResult.operatingPoint.powerKW, 'kW', 'info');
+        pushMetric('torque', designResult.operatingPoint.torqueNm, 'Nm', 'info');
       }
     } else if (!computed && analysisType === 'gear_rating') {
       const gearInput = (input.parameters || rawParams) as GearRatingInput;
@@ -583,6 +695,8 @@ export class AnalysisService {
         ? 'ISO 6336-1/2/3/5:2019 Method B + ISO 21771-1:2024'
         : analysisType === 'shaft_static_design'
         ? 'Solid Circular Shaft Static Strength (Plane-Stress von Mises)'
+        : analysisType === 'shaft_design'
+        ? 'Solid Circular Shaft Design (von Mises / Tresca, deterministic)'
         : 'Closed-form Euler-Bernoulli + Combined Stress (Von Mises / Tresca)');
     const source = input.source || 'deterministic_engine';
     const assumptions =
@@ -593,7 +707,7 @@ export class AnalysisService {
             'Constant-torque steady-state duty (ISO 6336-6 variable load spectrum unsupported)',
             'Solid gear rim geometry (YB = 1.0, YDT = 1.0)',
           ]
-        : analysisType === 'shaft_static_design' && Array.isArray(computed?.assumptions)
+        : (analysisType === 'shaft_static_design' || analysisType === 'shaft_design') && Array.isArray(computed?.assumptions)
         ? computed.assumptions
         : [
             'Uniform circular cross-section between supports',

@@ -22,3 +22,11 @@ export * from './gears';
 export * from './vibration';
 export * from './cad/shaftFeatureModel';
 export * from './shaftStatic';
+export {
+  runShaftDesignCalculation,
+  SHAFT_DESIGN_VERSION,
+  type ShaftDesignInput,
+  type ShaftDesignResult,
+  type ShaftDesignMaterialSnapshot,
+  type ShaftDesignMaterialLookup,
+} from './shaftDesign';

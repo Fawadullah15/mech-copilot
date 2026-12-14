@@ -20,6 +20,7 @@ import {
 } from '../services/projectService.js';
 import { componentService } from '../services/componentService.js';
 import { analysisService, UnsupportedEngineeringError } from '../services/analysisService.js';
+import { runShaftDesignForProject, compareShaftDesignRuns } from '../services/shaftDesignService.js';
 import { resourceService } from '../services/resourceService.js';
 import { ResourceError } from '../services/manufacturingResourceService.js';
 import { projectHistoryService } from '../services/projectHistoryService.js';
@@ -1445,6 +1446,43 @@ router.get('/:id/analyses/:analysisId', validateProjectIdParam, authorizeProject
     return res.status(404).json({ error: 'Analysis run not found for this project' });
   }
   res.json(run);
+});
+
+
+// Phase 3 shaft design: run deterministic calculation; PASS/FAIL persist as analysis history
+router.post('/:id/shaft-design/run', validateProjectIdParam, authorizeProjectAccess('write'), async (req, res) => {
+  const body = (req.body || {}) as Record<string, any>;
+  const input = (body.input && typeof body.input === 'object' ? body.input : body) as Record<string, any>;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return res.status(400).json({ error: 'Shaft design input object is required', code: 'INPUT_INVALID' });
+  }
+  try {
+    const outcome = await runShaftDesignForProject(String(req.params.id), input as any, req.authUser!.id);
+    return res.status(outcome.saved ? 201 : 200).json({
+      saved: outcome.saved,
+      result: outcome.result,
+      run: outcome.run,
+    });
+  } catch (err: any) {
+    if (err.message?.includes('not found')) return res.status(404).json({ error: err.message });
+    return res.status(400).json({ error: err?.message || 'Failed to run shaft design calculation' });
+  }
+});
+
+// Phase 3 shaft design: compare two saved revisions
+router.post('/:id/shaft-design/compare', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res) => {
+  const leftRunId = String(req.body?.leftRunId || '');
+  const rightRunId = String(req.body?.rightRunId || '');
+  if (!leftRunId || !rightRunId) {
+    return res.status(400).json({ error: 'leftRunId and rightRunId are required', code: 'INPUT_INVALID' });
+  }
+  try {
+    const comparison = await compareShaftDesignRuns(String(req.params.id), leftRunId, rightRunId);
+    return res.json(comparison);
+  } catch (err: any) {
+    if (err.message?.includes('not found')) return res.status(404).json({ error: err.message });
+    return res.status(400).json({ error: err?.message || 'Failed to compare shaft design revisions' });
+  }
 });
 
 // Unified complete engineering project history dossier

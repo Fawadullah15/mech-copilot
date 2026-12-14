@@ -4,6 +4,7 @@ import { useApp } from '../../../context/AppContext';
 import { useCalculationHistory } from '../hooks/useCalculationHistory';
 import { useEngineeringCalculations } from '../hooks/useEngineeringCalculations';
 import ShaftStaticCalculatorPanel from '../components/ShaftStaticCalculatorPanel';
+import ShaftDesignPanel from '../components/ShaftDesignPanel';
 import EngineeringResultPanel from '../components/EngineeringResultPanel';
 import CalculationHistory from '../components/CalculationHistory';
 import EngineeringAssumptions from '../components/EngineeringAssumptions';
@@ -15,6 +16,8 @@ export default function EngineeringPage() {
 
   const {
     runs,
+    designRuns,
+    prependDesignRun,
     activeRun,
     cadModels,
     reports,
@@ -111,6 +114,13 @@ export default function EngineeringPage() {
       {/* Main Workspace: Calculator + Server Result */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-5 items-start">
         <div className="xl:col-span-2 space-y-5">
+          <ShaftDesignPanel
+            projectId={activeProject.id}
+            allMaterials={allMaterials}
+            designRuns={designRuns}
+            onSaved={prependDesignRun}
+          />
+
           <ShaftStaticCalculatorPanel
             hasActiveProject={Boolean(activeProject)}
             allMaterials={allMaterials}

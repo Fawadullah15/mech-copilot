@@ -204,6 +204,52 @@ describe('Postgres core workflow: project -> analysis -> CAD -> report -> restar
     assert.strictEqual(fetched.resultsSnapshot.calculationId, run.resultsSnapshot.calculationId);
   });
 
+  it('Phase 3 shaft_design calculation persists to Postgres and compares revisions', async () => {
+    const designInput = (diameterMm: number) => ({
+      operating: { power: { value: 75, unit: 'kW' }, speed: { value: 1450, unit: 'RPM' } },
+      loading: { bendingMoment: { value: 960, unit: 'Nm' } },
+      geometry: { diameter: { value: diameterMm, unit: 'mm' }, length: { value: 320, unit: 'mm' } },
+      material: {
+        manual: {
+          name: 'PG test alloy steel',
+          yieldStrength: { value: 655, unit: 'MPa' },
+          ultimateTensileStrength: { value: 1020, unit: 'MPa' },
+          elasticModulus: { value: 205, unit: 'GPa' },
+        },
+      },
+      requirements: { targetSafetyFactor: 2.0, criterion: 'von_mises' },
+    });
+
+    const runIds: string[] = [];
+    for (const d of [45, 50]) {
+      const res = await fetch(`${BASE_URL}/api/projects/${projectId}/shaft-design/run`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ input: designInput(d) }),
+      });
+      assert.strictEqual(res.status, 201);
+      const body = await res.json();
+      assert.strictEqual(body.saved, true);
+      assert.strictEqual(body.result.status, 'PASS');
+      assert.ok(Math.abs(body.result.operatingPoint.torqueNm - (60 * 75000) / (2 * Math.PI * 1450)) < 1e-6);
+      runIds.push(body.run.id);
+
+      const row = await pgQueryOne('SELECT id, analysis_type FROM analysis_runs WHERE id = $1;', [body.run.id]);
+      assert.ok(row, 'shaft_design analysis_runs row exists in Postgres');
+      assert.strictEqual(row.analysis_type, 'shaft_design');
+    }
+
+    const compare = await fetch(`${BASE_URL}/api/projects/${projectId}/shaft-design/compare`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ leftRunId: runIds[0], rightRunId: runIds[1] }),
+    });
+    assert.strictEqual(compare.status, 200);
+    const compareBody = await compare.json();
+    const fosRow = compareBody.rows.find((r: any) => r.field === 'factorOfSafety');
+    assert.ok(fosRow && fosRow.delta > 0, 'PG compare shows FoS improvement for larger diameter');
+  });
+
   it('CAD generation persists STEP + STL artifacts with checksums', async (t) => {
     if (!ocpAvailable) return t.skip('OpenCASCADE worker unavailable');
     const res = await fetch(`${BASE_URL}/api/projects/${projectId}/cad/generate`, {

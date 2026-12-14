@@ -83,3 +83,56 @@ export async function generateAnalysisReport(
 }
 
 export { downloadSavedReportFile };
+
+export interface ShaftDesignRunResponse {
+  saved: boolean;
+  result: Record<string, any>;
+  run: AnalysisRunDTO | null;
+}
+
+export async function runShaftDesignCalculationApi(
+  projectId: string,
+  input: Record<string, any>
+): Promise<ShaftDesignRunResponse> {
+  const res = await authorizedFetch(
+    `${API_BASE_URL}/api/projects/${encodeURIComponent(projectId)}/shaft-design/run`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ input }),
+    }
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new EngineeringApiError({
+      code: 'HTTP_ERROR',
+      status: res.status,
+      message: data?.error || `Shaft design calculation failed (HTTP ${res.status})`,
+    });
+  }
+  return data as ShaftDesignRunResponse;
+}
+
+export async function compareShaftDesignRunsApi(
+  projectId: string,
+  leftRunId: string,
+  rightRunId: string
+): Promise<Record<string, any>> {
+  const res = await authorizedFetch(
+    `${API_BASE_URL}/api/projects/${encodeURIComponent(projectId)}/shaft-design/compare`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ leftRunId, rightRunId }),
+    }
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new EngineeringApiError({
+      code: 'HTTP_ERROR',
+      status: res.status,
+      message: data?.error || `Revision comparison failed (HTTP ${res.status})`,
+    });
+  }
+  return data;
+}

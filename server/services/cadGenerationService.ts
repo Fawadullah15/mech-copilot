@@ -262,7 +262,11 @@ export class CadGenerationService {
         'No linked static strength analysis run was provided. This CAD model is geometrically validated (OpenCASCADE B-Rep), NOT mechanically verified for strength, fatigue, or manufacturability.'
       );
     }
-    const minRequiredDia = Number(run?.resultsSnapshot?.minRequiredDiameterMm);
+    const minRequiredDia = Number(
+      run?.resultsSnapshot?.minRequiredDiameterMm ??
+        run?.resultsSnapshot?.diameters?.theoreticalMinimumMm ??
+        run?.resultsSnapshot?.theoreticalMinDiameterMm
+    );
 
     for (let i = 0; i < spec.sections.length; i++) {
       const s = spec.sections[i] as any;

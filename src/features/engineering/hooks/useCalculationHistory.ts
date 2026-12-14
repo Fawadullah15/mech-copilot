@@ -6,6 +6,7 @@ import { fetchProjectEngineeringHistory } from '../services/engineeringApi';
 
 export function useCalculationHistory(activeProjectId: string | null) {
   const [runs, setRuns] = useState<AnalysisRunDTO[]>([]);
+  const [designRuns, setDesignRuns] = useState<AnalysisRunDTO[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [cadModels, setCadModels] = useState<CadModelDTO[]>([]);
   const [reports, setReports] = useState<SavedReportDTO[]>([]);
@@ -41,6 +42,7 @@ export function useCalculationHistory(activeProjectId: string | null) {
       }
       const shaftRuns = data.analyses.filter((r) => r.analysisType === 'shaft_static_design');
       setRuns(shaftRuns);
+      setDesignRuns(data.analyses.filter((r) => r.analysisType === 'shaft_design'));
       setCadModels(data.cadModels);
       setReports(data.reports);
       setSelectedRunId((prev) =>
@@ -63,6 +65,7 @@ export function useCalculationHistory(activeProjectId: string | null) {
   // Clear previous project state immediately and reload on project switch
   useEffect(() => {
     setRuns([]);
+    setDesignRuns([]);
     setSelectedRunId(null);
     setCadModels([]);
     setReports([]);
@@ -85,8 +88,15 @@ export function useCalculationHistory(activeProjectId: string | null) {
     setSelectedRunId(run.id);
   }, []);
 
+  const prependDesignRun = useCallback((run: AnalysisRunDTO) => {
+    if (run.projectId !== activeProjectIdRef.current) return;
+    setDesignRuns((prev) => [run, ...prev.filter((r) => r.id !== run.id)]);
+  }, []);
+
   return {
     runs,
+    designRuns,
+    prependDesignRun,
     activeRun,
     selectedRunId,
     setSelectedRunId,
