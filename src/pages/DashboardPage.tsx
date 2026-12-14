@@ -1,6 +1,6 @@
 import React, { useMemo, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
-import { computeAnalysis } from '../data/analysisResults';
 import { fetchAuditLogsApi, type AuditLogItemDTO } from '../services/workspaceApi';
 import {
   Activity,
@@ -68,9 +68,10 @@ export default function DashboardPage() {
     };
   }, [activeProject?.id, saveStatus]);
 
+  const navigate = useNavigate();
   const handleProjectClick = (project: any) => {
     setActiveProject(project);
-    setActivePage('workspace');
+    navigate(`/projects/${project.id}`);
   };
 
   const healthScores: ComputedHealthMetric[] = useMemo(() => {
@@ -85,16 +86,27 @@ export default function DashboardPage() {
       ];
     }
 
-    const res = analysisResults || computeAnalysis(designParams);
-    const yieldStrength = Math.max(1, selectedMaterial.yieldStrength);
+    if (!analysisResults) {
+      return [
+        { name: 'Structural Stress', score: null, status: 'warning', badge: 'unavailable', label: 'Run server analysis' },
+        { name: 'Factor of Safety', score: null, status: 'warning', badge: 'unavailable', label: 'Run server analysis' },
+        { name: 'Shaft Deflection', score: null, status: 'warning', badge: 'unavailable', label: 'Run server analysis' },
+        { name: 'Fatigue Endurance', score: null, status: 'warning', badge: 'unavailable', label: 'Run server analysis' },
+        { name: 'Mass Estimate', score: null, status: 'warning', badge: 'unavailable', label: 'Run server analysis' },
+        { name: 'Thermal Envelope', score: null, status: 'warning', badge: 'unavailable', label: 'Run server analysis' },
+      ];
+    }
+
+    const res = analysisResults;
+    const yieldStrength = Math.max(1, selectedMaterial.yieldStrength ?? 0);
     const allowableStress = yieldStrength / Math.max(0.1, designParams.safetyFactor);
     const stressPct = Math.round(Math.max(0, Math.min(100, (1 - res.vonMisesStress / (allowableStress * 1.4)) * 100)));
     const stressStatus: 'pass' | 'warning' | 'critical' =
       res.vonMisesStress <= allowableStress ? 'pass' : res.vonMisesStress <= yieldStrength ? 'warning' : 'critical';
 
-    const fosRatioPct = Math.round(Math.max(0, Math.min(100, (res.factorOfSafety / Math.max(0.1, designParams.safetyFactor)) * 100)));
+    const fosRatioPct = res.factorOfSafety === null ? 0 : Math.round(Math.max(0, Math.min(100, (res.factorOfSafety / Math.max(0.1, designParams.safetyFactor)) * 100)));
     const fosStatus: 'pass' | 'warning' | 'critical' =
-      res.factorOfSafety >= designParams.safetyFactor ? 'pass' : res.factorOfSafety >= 1.0 ? 'warning' : 'critical';
+      res.factorOfSafety === null ? 'warning' : res.factorOfSafety >= designParams.safetyFactor ? 'pass' : res.factorOfSafety >= 1.0 ? 'warning' : 'critical';
 
     const deflLimit = designParams.length / (designParams.deflectionLimitRatio || 1000);
     const deflPct = Math.round(Math.max(0, Math.min(100, (1 - res.maxDeflection / (deflLimit * 1.5)) * 100)));
@@ -129,7 +141,7 @@ export default function DashboardPage() {
         score: fosRatioPct,
         status: fosStatus,
         badge: fosStatus,
-        label: `${res.factorOfSafety.toFixed(2)}x vs ${designParams.safetyFactor.toFixed(1)}x target`,
+        label: res.factorOfSafety === null ? 'undefined (no load)' : `${res.factorOfSafety.toFixed(2)}x vs ${designParams.safetyFactor.toFixed(1)}x target`,
       },
       {
         name: 'Shaft Deflection',

@@ -7,6 +7,7 @@ import type {
   Material,
   UploadedEngineeringFile,
 } from '../types';
+import { isCompleteMaterial } from '../types';
 import { getMaterialById } from './materials';
 import {
   calculateRequiredShaftDiameter,
@@ -21,6 +22,31 @@ export function evaluateEngineeringWarnings(
 ): EngineeringWarning[] {
   const warnings: EngineeringWarning[] = [];
   const criterion = params.criterion || 'Von Mises';
+
+  // Incomplete design state (0 = not provided yet): report what is missing
+  // instead of running solvers that require these inputs. Sizing must never
+  // throw during render, and no default may be substituted.
+  const missingInputs: string[] = [];
+  if (!material || !isCompleteMaterial(material)) missingInputs.push('material yield strength, tensile strength, elastic modulus and density (material record incomplete)');
+  if (!Number.isFinite(params.safetyFactor) || params.safetyFactor <= 0) missingInputs.push('target factor of safety');
+  if (!Number.isFinite(params.diameter) || params.diameter <= 0) missingInputs.push('shaft diameter');
+  if ((!Number.isFinite(params.torque) || params.torque <= 0) && (!Number.isFinite(params.force) || params.force <= 0)) {
+    missingInputs.push('applied torque or radial force');
+  }
+  if (missingInputs.length > 0) {
+    warnings.push({
+      id: 'warn-input-incomplete',
+      severity: 'warning',
+      title: 'Design Inputs Incomplete',
+      reason: `Engineering checks cannot run yet. Missing: ${missingInputs.join(', ')}. No default values were substituted.`,
+      affectedParameter: 'Design inputs',
+      currentValue: 'Incomplete',
+      requiredValue: missingInputs.join(', '),
+      recommendedAction: 'Provide the missing inputs in the Engineering workspace or through the Copilot, then run the analysis.',
+    });
+    return warnings;
+  }
+  if (!isCompleteMaterial(material)) return warnings;
 
   // Minimum diameter check: solves combined bending + torque (or pure torque if force = 0)
   const sizingSolution = solveMinimumShaftDiameterCombined({
@@ -68,12 +94,14 @@ export function evaluateEngineeringWarnings(
     targetSafetyFactor: params.safetyFactor,
     operatingTempC: params.temperature,
     criterion,
-    deflectionLimitRatio: params.deflectionLimitRatio
+    deflectionLimitRatio: params.deflectionLimitRatio,
+    shearModulusGPa: material.shearModulus && material.shearModulus > 0 ? material.shearModulus : undefined,
+    shearModulusSource: `materials catalog record ${material.id}`
   });
 
   const estFoS = analysis.combinedStress.result.factorOfSafety;
 
-  if (estFoS < params.safetyFactor) {
+  if (estFoS !== null && estFoS < params.safetyFactor) {
     warnings.push({
       id: 'warn-fos-low',
       severity: 'warning',

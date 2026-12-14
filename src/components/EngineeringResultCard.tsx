@@ -27,7 +27,7 @@ function resolveMaterialIdFromResult(
     if (byName) return byName.id;
   }
   if (typeof yieldStrength === 'number' && Number.isFinite(yieldStrength)) {
-    const byYield = materials.find((m) => Math.abs(m.yieldStrength - yieldStrength) < 1e-3);
+    const byYield = materials.find((m) => m.yieldStrength !== null && m.yieldStrength !== undefined && Math.abs(m.yieldStrength - yieldStrength) < 1e-3);
     if (byYield) return byYield.id;
   }
   return undefined;

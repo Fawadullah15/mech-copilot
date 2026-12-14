@@ -59,14 +59,14 @@ export function calculateInterferenceFit(input: InterferenceFitInput): Interfere
   const SysMpa = shaftMaterial.yieldStrength;
   const SyhMpa = hubMaterial.yieldStrength;
 
-  if (EsGPa <= 0 || EhGPa <= 0) {
-    throw new Error('Elastic moduli of shaft and hub materials must be positive numbers.');
+  if (EsGPa == null || EhGPa == null || !Number.isFinite(EsGPa) || !Number.isFinite(EhGPa) || EsGPa <= 0 || EhGPa <= 0) {
+    throw new Error('Elastic moduli of shaft and hub materials must be positive numbers (missing modulus: source the property before running the fit calculation).');
   }
   if (nus == null || nus <= 0 || nus >= 0.5 || nuh == null || nuh <= 0 || nuh >= 0.5) {
     throw new Error('Poisson ratios of shaft and hub materials must be configured and between 0 and 0.5.');
   }
-  if (SysMpa <= 0 || SyhMpa <= 0) {
-    throw new Error('Yield strengths of shaft and hub materials must be positive.');
+  if (SysMpa == null || SyhMpa == null || !Number.isFinite(SysMpa) || !Number.isFinite(SyhMpa) || SysMpa <= 0 || SyhMpa <= 0) {
+    throw new Error('Yield strengths of shaft and hub materials must be positive (missing yield strength: source the property before running the fit calculation).');
   }
 
   // Dimensional interference bounds (raw, in mm and converted to μm)

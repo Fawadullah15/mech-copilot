@@ -11,6 +11,19 @@ import { manufacturingDecisionService } from '../services/manufacturingDecisionS
 import { costIntelligenceService } from '../services/costIntelligenceService.js';
 import { industrialOnboardingService } from '../services/industrialOnboardingService.js';
 import { requireRole } from '../middleware/auth.js';
+import { isPostgresEnabled } from '../db/pgClient.js';
+import { getMaterialPg, listMaterialsPg } from '../services/projectPgService.js';
+import { compareMaterials } from '../../src/engineering/materials/materialComparison.ts';
+import { selectShaftMaterials } from '../../src/engineering/materials/materialSelection.ts';
+import {
+  addMaterialPricePg,
+  addMaterialPropertyPg,
+  createMaterialSourcePg,
+  getMaterialPricesPg,
+  getMaterialPropertiesPg,
+  listIncompleteMaterialsPg,
+  materialIntelligence,
+} from '../services/materialIntelligence.js';
 
 export const resourcesRouter = Router();
 
@@ -365,10 +378,14 @@ const materialCreateSchema = z.object({
   heatTreatmentConditions: z.string().nullish(),
   suitableProcesses: z.array(z.string().trim()).optional(),
   costCategory: z.enum(['Low', 'Medium', 'High', 'Very High']).optional(),
-  yieldStrength: z.number().positive(),
-  tensileStrength: z.number().positive(),
-  elasticModulus: z.number().positive(),
-  density: z.number().positive(),
+  family: z.string().nullish(),
+  productForm: z.string().nullish(),
+  temper: z.string().nullish(),
+  // Null/omitted = property missing (incomplete record); never an invented default.
+  yieldStrength: z.number().positive().nullish(),
+  tensileStrength: z.number().positive().nullish(),
+  elasticModulus: z.number().positive().nullish(),
+  density: z.number().positive().nullish(),
   poissonsRatio: z.number().min(0).max(0.5).nullish(),
   thermalExpansion: z.number().positive().nullish(),
   shearModulus: z.number().positive().nullish(),
@@ -386,6 +403,55 @@ const materialCreateSchema = z.object({
   sourceType: sourceTypeEnum.optional(),
   verificationStatus: verificationStatusEnum.optional(),
   machiningProfile: materialMachiningProfileSchema.nullish(),
+});
+
+const materialPropertySchema = z.object({
+  propertyKey: z.string().trim().min(1).max(60),
+  value: z.number().nullish(),
+  valueMin: z.number().nullish(),
+  valueMax: z.number().nullish(),
+  unit: z.string().trim().min(1).max(30),
+  basis: z.enum(['minimum_specified', 'typical', 'range', 'maximum_specified', 'user_provided', 'estimated', 'not_applicable']),
+  provenanceTier: z.enum(['verified', 'manufacturer', 'user', 'estimated']),
+  sourceId: z.string().nullish(),
+  conditionLabel: z.string().nullish(),
+  productForm: z.string().nullish(),
+  sizeRange: z.string().nullish(),
+  temperatureC: z.number().nullish(),
+  isDesignBasis: z.boolean().optional(),
+  notes: z.string().max(2000).nullish(),
+});
+
+const materialSourceSchema = z.object({
+  sourceName: z.string().trim().min(1).max(300),
+  sourceType: z.enum(['manufacturer_spec', 'standard_derived', 'supplier_quotation', 'engineer_entered', 'demonstration', 'unverified_estimate']),
+  organization: z.string().nullish(),
+  title: z.string().nullish(),
+  referenceUrl: z.string().nullish(),
+  documentId: z.string().nullish(),
+  standardDesignation: z.string().nullish(),
+  tableSection: z.string().nullish(),
+  grade: z.string().nullish(),
+  conditionLabel: z.string().nullish(),
+  productForm: z.string().nullish(),
+  publicationDate: z.string().nullish(),
+  accessDate: z.string().nullish(),
+  applicabilityNotes: z.string().max(2000).nullish(),
+  verificationStatus: z.enum(['verified', 'unverified']).optional(),
+  notes: z.string().max(2000).nullish(),
+});
+
+const materialPriceSchema = z.object({
+  amount: z.number().min(0),
+  currency: z.string().trim().min(3).max(3),
+  priceUnit: z.enum(['per_kg', 'per_m', 'per_piece', 'per_tonne']),
+  supplier: z.string().nullish(),
+  location: z.string().nullish(),
+  sourceId: z.string().nullish(),
+  quotationDate: z.string().trim().min(1),
+  productForm: z.string().nullish(),
+  availabilityStatus: z.enum(['available', 'unavailable', 'unknown']).optional(),
+  notes: z.string().max(2000).nullish(),
 });
 
 // ── Zod validation helper ────────────────────────────────────────────────────
@@ -417,14 +483,29 @@ resourcesRouter.put('/preferences', (req: Request, res: Response) => {
   res.json(updated);
 });
 
-resourcesRouter.get('/materials', wrapAsync((req: Request, res: Response) => {
+resourcesRouter.get('/materials', wrapAsync(async (req: Request, res: Response) => {
+  if (isPostgresEnabled()) {
+    const materials = await listMaterialsPg({
+      search: qs(req.query.search),
+      category: qs(req.query.category),
+      family: qs(req.query.family),
+      isoGroup: qs(req.query.isoGroup),
+      hasProperty: qs(req.query.hasProperty),
+      passEligibleOnly: qs(req.query.passEligible) === 'true',
+    });
+    res.json({ count: materials.length, materials });
+    return;
+  }
   const actor = getActor(req);
   const materials = resourceService.getAllMaterials({
     workspaceIds: actor.workspaceIds,
     includeArchived: qs(req.query.includeArchived) === 'true',
     search: qs(req.query.search),
     category: qs(req.query.category),
+    family: qs(req.query.family),
     isoGroup: qs(req.query.isoGroup),
+    hasProperty: qs(req.query.hasProperty),
+    passEligibleOnly: qs(req.query.passEligible) === 'true',
   });
   res.json({ count: materials.length, materials });
 }));
@@ -438,7 +519,221 @@ resourcesRouter.get('/standards', (_req: Request, res: Response) => {
 // MATERIAL EXTENSIONS
 // ═══════════════════════════════════════════════════════════════════════════════
 
-resourcesRouter.get('/materials/:id', wrapAsync((req: Request, res: Response) => {
+resourcesRouter.get('/materials/incomplete', requireEngineerPlus, wrapAsync(async (_req: Request, res: Response) => {
+  const incomplete = isPostgresEnabled()
+    ? await listIncompleteMaterialsPg()
+    : materialIntelligence.listIncomplete();
+  res.json({ count: incomplete.length, materials: incomplete });
+}));
+
+resourcesRouter.get('/materials/:id/properties', wrapAsync(async (req: Request, res: Response) => {
+  const includeHistory = qs(req.query.history) === 'true';
+  const properties = isPostgresEnabled()
+    ? await getMaterialPropertiesPg(routeParam(req.params.id), includeHistory)
+    : materialIntelligence.getProperties(routeParam(req.params.id), includeHistory);
+  res.json({ count: properties.length, properties });
+}));
+
+resourcesRouter.post('/materials/:id/properties', requireEngineerPlus, wrapAsync(async (req: Request, res: Response) => {
+  const data = validateBody(materialPropertySchema, req.body, res);
+  if (!data) return;
+  const property = isPostgresEnabled()
+    ? await addMaterialPropertyPg(routeParam(req.params.id), data, getActor(req))
+    : materialIntelligence.addProperty(routeParam(req.params.id), data, getActor(req));
+  res.status(201).json(property);
+}));
+
+resourcesRouter.patch('/materials/:id/properties/:propertyId', requireEngineerPlus, wrapAsync(async (req: Request, res: Response) => {
+  const data = validateBody(materialPropertySchema.partial(), req.body, res);
+  if (!data) return;
+  if (isPostgresEnabled()) {
+    const existing = (await getMaterialPropertiesPg(routeParam(req.params.id))).find((p) => p.id === routeParam(req.params.propertyId));
+    if (!existing) {
+      res.status(404).json({ error: 'Property not found' });
+      return;
+    }
+    if (existing.provenanceTier === 'estimated' && (data.provenanceTier === 'verified' || data.provenanceTier === 'manufacturer')) {
+      res.status(400).json({ error: 'An estimated property cannot be relabelled as verified. Add a new sourced property revision instead.' });
+      return;
+    }
+    const property = await addMaterialPropertyPg(routeParam(req.params.id), {
+      propertyKey: existing.propertyKey,
+      value: data.value !== undefined ? data.value : existing.value,
+      valueMin: data.valueMin !== undefined ? data.valueMin : existing.valueMin,
+      valueMax: data.valueMax !== undefined ? data.valueMax : existing.valueMax,
+      unit: data.unit ?? existing.unit,
+      basis: data.basis ?? existing.basis,
+      provenanceTier: data.provenanceTier ?? existing.provenanceTier,
+      sourceId: data.sourceId !== undefined ? data.sourceId : existing.sourceId,
+      conditionLabel: data.conditionLabel !== undefined ? data.conditionLabel : existing.conditionLabel,
+      productForm: data.productForm !== undefined ? data.productForm : existing.productForm,
+      sizeRange: data.sizeRange !== undefined ? data.sizeRange : existing.sizeRange,
+      temperatureC: data.temperatureC !== undefined ? data.temperatureC : existing.temperatureC,
+      isDesignBasis: data.isDesignBasis !== undefined ? data.isDesignBasis : existing.isDesignBasis,
+      notes: data.notes !== undefined ? data.notes : existing.notes,
+    }, getActor(req));
+    res.json(property);
+    return;
+  }
+  const property = materialIntelligence.updateProperty(
+    routeParam(req.params.id), routeParam(req.params.propertyId), data, getActor(req)
+  );
+  res.json(property);
+}));
+
+resourcesRouter.get('/materials/:id/sources', wrapAsync(async (req: Request, res: Response) => {
+  const materialId = routeParam(req.params.id);
+  if (isPostgresEnabled()) {
+    const properties = await getMaterialPropertiesPg(materialId);
+    const seen = new Map<string, any>();
+    for (const p of properties) if (p.source) seen.set(p.source.id, p.source);
+    const material = await getMaterialPg(materialId);
+    if (material?.source) seen.set(material.source.id, material.source);
+    const sources = [...seen.values()];
+    res.json({ count: sources.length, sources });
+    return;
+  }
+  const sources = materialIntelligence.getSources(materialId);
+  res.json({ count: sources.length, sources });
+}));
+
+resourcesRouter.post('/materials/sources', requireEngineerPlus, wrapAsync(async (req: Request, res: Response) => {
+  const data = validateBody(materialSourceSchema, req.body, res);
+  if (!data) return;
+  const source = isPostgresEnabled()
+    ? await createMaterialSourcePg(data, getActor(req))
+    : materialIntelligence.createSource(data, getActor(req));
+  res.status(201).json(source);
+}));
+
+resourcesRouter.get('/materials/:id/prices', wrapAsync(async (req: Request, res: Response) => {
+  const prices = isPostgresEnabled()
+    ? await getMaterialPricesPg(routeParam(req.params.id))
+    : materialIntelligence.getPrices(routeParam(req.params.id));
+  res.json({
+    count: prices.length,
+    prices,
+    pricingStatus: prices.length > 0 ? 'quoted' : 'unavailable',
+    note: prices.length > 0
+      ? 'Supplier quotations with dates; not current market prices unless freshly quoted.'
+      : 'No verified supplier pricing on record. Material mass estimates remain available from density and geometry.',
+  });
+}));
+
+resourcesRouter.post('/materials/:id/prices', requireEngineerPlus, wrapAsync(async (req: Request, res: Response) => {
+  const data = validateBody(materialPriceSchema, req.body, res);
+  if (!data) return;
+  const price = isPostgresEnabled()
+    ? await addMaterialPricePg(routeParam(req.params.id), data, getActor(req))
+    : materialIntelligence.addPrice(routeParam(req.params.id), data, getActor(req));
+  res.status(201).json(price);
+}));
+
+const materialCompareSchema = z.object({
+  materialIds: z.array(z.string().trim().min(1).max(120)).min(2).max(6),
+  propertyKeys: z.array(z.string().trim().min(1).max(60)).max(30).optional(),
+});
+
+resourcesRouter.post('/materials/compare', wrapAsync(async (req: Request, res: Response) => {
+  const data = validateBody(materialCompareSchema, req.body, res);
+  if (!data) return;
+  const actor = getActor(req);
+  const candidates: any[] = [];
+  for (const id of data.materialIds) {
+    if (isPostgresEnabled()) {
+      const material = await getMaterialPg(id);
+      if (!material) {
+        res.status(404).json({ error: `Material "${id}" not found` });
+        return;
+      }
+      candidates.push({ material, properties: material.properties || [] });
+    } else {
+      const material = resourceService.getMaterialById(id, { workspaceIds: actor.workspaceIds, includeArchived: true });
+      if (!material) {
+        res.status(404).json({ error: `Material "${id}" not found` });
+        return;
+      }
+      candidates.push({ material, properties: material.properties || [] });
+    }
+  }
+  res.json(compareMaterials(candidates, data.propertyKeys));
+}));
+
+const materialSelectSchema = z.object({
+  powerKw: z.number().positive().optional(),
+  speedRpm: z.number().positive().optional(),
+  torqueNm: z.number().nonnegative().optional(),
+  bendingMomentNm: z.number().nonnegative().optional(),
+  transverseForceN: z.number().nonnegative().optional(),
+  spanMm: z.number().positive().optional(),
+  axialForceN: z.number().optional(),
+  diameterMm: z.number().positive().optional(),
+  lengthMm: z.number().positive(),
+  targetSafetyFactor: z.number().positive(),
+  criterion: z.enum(['von_mises', 'tresca']).optional(),
+  maxMassKg: z.number().positive().optional(),
+  candidateMaterialIds: z.array(z.string().trim().min(1).max(120)).max(40).optional(),
+  userConfirmedYields: z.record(z.string(), z.number().positive()).optional(),
+});
+
+resourcesRouter.post('/materials/select-for-shaft', wrapAsync(async (req: Request, res: Response) => {
+  const data = validateBody(materialSelectSchema, req.body, res);
+  if (!data) return;
+  const actor = getActor(req);
+  let candidates: any[] = [];
+  if (isPostgresEnabled()) {
+    const all = data.candidateMaterialIds && data.candidateMaterialIds.length > 0
+      ? await Promise.all(data.candidateMaterialIds.map((id) => getMaterialPg(id)))
+      : await listMaterialsPg();
+    for (const material of all) {
+      if (!material) continue;
+      const properties = material.properties || (await getMaterialPropertiesPg(material.id));
+      candidates.push({ material, properties });
+    }
+  } else {
+    const all = data.candidateMaterialIds && data.candidateMaterialIds.length > 0
+      ? data.candidateMaterialIds.map((id) => resourceService.getMaterialById(id, { workspaceIds: actor.workspaceIds, includeArchived: true })).filter(Boolean)
+      : resourceService.getAllMaterials({ workspaceIds: actor.workspaceIds });
+    candidates = all.map((material: any) => ({
+      material,
+      properties: material.properties || materialIntelligence.getProperties(material.id),
+    }));
+  }
+  const selection = selectShaftMaterials(candidates, {
+    powerKw: data.powerKw,
+    speedRpm: data.speedRpm,
+    torqueNm: data.torqueNm,
+    bendingMomentNm: data.bendingMomentNm,
+    transverseForceN: data.transverseForceN,
+    spanMm: data.spanMm,
+    axialForceN: data.axialForceN,
+    diameterMm: data.diameterMm,
+    lengthMm: data.lengthMm,
+    targetSafetyFactor: data.targetSafetyFactor,
+    criterion: data.criterion,
+    maxMassKg: data.maxMassKg,
+    userConfirmedYields: data.userConfirmedYields,
+  });
+  // Strip full engine results from the list payload; keep the decision data.
+  const strip = (e: any) => ({ ...e, result: e.result ? { status: e.result.status, diameters: e.result.diameters, factorOfSafety: e.result.factorOfSafety, stresses: e.result.stresses, warnings: e.result.warnings, limitations: e.result.limitations } : null });
+  res.json({
+    orderingCriterion: selection.orderingCriterion,
+    eligible: selection.eligible.map(strip),
+    ineligible: selection.ineligible.map(strip),
+    scopeNote: selection.scopeNote,
+  });
+}));
+
+resourcesRouter.get('/materials/:id', wrapAsync(async (req: Request, res: Response) => {
+  if (isPostgresEnabled()) {
+    const material = await getMaterialPg(routeParam(req.params.id));
+    if (!material) {
+      res.status(404).json({ error: 'Material not found' });
+      return;
+    }
+    res.json(material);
+    return;
+  }
   const actor = getActor(req);
   const material = resourceService.getMaterialById(routeParam(req.params.id), {
     workspaceIds: actor.workspaceIds,
@@ -449,6 +744,15 @@ resourcesRouter.get('/materials/:id', wrapAsync((req: Request, res: Response) =>
     return;
   }
   res.json(material);
+}));
+
+resourcesRouter.get('/materials/:id/revisions', wrapAsync((req: Request, res: Response) => {
+  const actor = getActor(req);
+  const revisions = resourceService.getMaterialRevisions(
+    routeParam(req.params.id),
+    actor.workspaceIds
+  );
+  res.json({ count: revisions.length, revisions });
 }));
 
 resourcesRouter.post('/materials', requireEngineerPlus, wrapAsync((req: Request, res: Response) => {

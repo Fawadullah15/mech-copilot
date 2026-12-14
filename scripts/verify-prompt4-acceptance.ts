@@ -82,7 +82,9 @@ describe('Prompt 04 Acceptance Verification Suite (10 Real Criteria)', () => {
     assert.strictEqual(layout.scaleLabel, '1:2');
 
     const dimensions = generateDrawingDimensions(layout, baseParams);
-    assert.ok(dimensions.length >= 8, `Expected at least 8 dimensions, got ${dimensions.length}`);
+    // Single-section shaft: only dimensions for geometry that exists (total length + diameter)
+    assert.ok(dimensions.length >= 2, `Expected core dimensions, got ${dimensions.length}`);
+    assert.strictEqual(dimensions.find((d) => d.id === 'dim-left-journal-dia'), undefined, 'No invented journal dimension');
 
     const spec = generateManufacturingSpec(baseParams, baseMaterial);
     assert.ok(spec.overallDimensions.finishWeightKg > 0);
@@ -125,9 +127,10 @@ describe('Prompt 04 Acceptance Verification Suite (10 Real Criteria)', () => {
     // Geometry updates
     assert.strictEqual(updatedLayout.model.mainDia, 75);
     assert.strictEqual(updatedLayout.model.totalLength, 450);
-    assert.strictEqual(updatedLayout.model.journalDia, 75 * 0.9);
-    assert.strictEqual(updatedLayout.model.journalLength, 50);
-    assert.strictEqual(updatedLayout.model.mainLength, 450 - 100);
+    // Single-section shaft: journal fields mirror the shaft body, no invented steps
+    assert.strictEqual(updatedLayout.model.journalDia, 75);
+    assert.strictEqual(updatedLayout.model.journalLength, 0);
+    assert.strictEqual(updatedLayout.model.mainLength, 450);
 
     // Scale adaptation: 450mm length on A3 requires 1:2 scale
     assert.strictEqual(updatedLayout.scaleLabel, '1:2');
@@ -154,9 +157,22 @@ describe('Prompt 04 Acceptance Verification Suite (10 Real Criteria)', () => {
     assert.strictEqual(diaDim.parameterKey, 'diameter');
     assert.strictEqual(diaDim.editable, true);
 
-    const leftJournalDim = dimensions.find((d) => d.id === 'dim-left-journal-dia');
+    // Single-section shaft has no journal distinct from the body: no journal dimension
+    assert.strictEqual(dimensions.find((d) => d.id === 'dim-left-journal-dia'), undefined);
+
+    // Stepped geometry produces journal dimensions at the actual section diameters
+    const steppedParams = {
+      ...baseParams,
+      sections: [
+        { diameterMm: 40, lengthMm: 80 },
+        { diameterMm: 45, lengthMm: 160 },
+        { diameterMm: 40, lengthMm: 80 },
+      ],
+    } as DesignParameters;
+    const steppedDims = generateDrawingDimensions(computeDrawingLayout(steppedParams, 'A3', 'landscape', 'first-angle'), steppedParams);
+    const leftJournalDim = steppedDims.find((d) => d.id === 'dim-left-journal-dia');
     assert.ok(leftJournalDim);
-    assert.strictEqual(leftJournalDim.nominalValue, baseParams.diameter * 0.9);
+    assert.strictEqual(leftJournalDim.nominalValue, 40);
     assert.strictEqual(leftJournalDim.fitTolerance, 'k5');
   });
 

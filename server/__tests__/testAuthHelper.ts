@@ -34,3 +34,22 @@ export function authHeaders(token: string, extra: Record<string, string> = {}): 
     ...extra,
   };
 }
+
+/** Extracts the mech_session token from a login/setup HTTP response cookie. */
+export function sessionTokenFromResponse(res: Response): string {
+  const cookies = typeof (res.headers as any).getSetCookie === 'function'
+    ? (res.headers as any).getSetCookie()
+    : [res.headers.get('set-cookie') || ''];
+  for (const c of cookies) {
+    const m = /mech_session=([^;]+)/.exec(String(c));
+    if (m) return decodeURIComponent(m[1]);
+  }
+  throw new Error('mech_session cookie missing from auth response');
+}
+
+/** Parses an auth HTTP response and attaches the cookie session token. */
+export async function httpAuthSession(res: Response): Promise<any> {
+  const body = await res.json();
+  body.token = sessionTokenFromResponse(res);
+  return body;
+}

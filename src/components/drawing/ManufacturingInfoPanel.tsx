@@ -143,6 +143,7 @@ export const ManufacturingInfoPanel: React.FC<ManufacturingInfoPanelProps> = ({
                   <td className="py-2.5 pl-3">{b.widthMm.toFixed(1)} mm</td>
                 </tr>
               ))}
+              {spec.gearSeat && (
               <tr className="hover:bg-gray-50/50 dark:hover:bg-white/[0.02]">
                 <td className="py-2.5 pr-3 font-sans font-medium text-gray-800 dark:text-gray-200">Midspan Gear Seat</td>
                 <td className="py-2.5 px-3">Ø {spec.gearSeat.nominalDiaMm.toFixed(2)} mm</td>
@@ -151,6 +152,14 @@ export const ManufacturingInfoPanel: React.FC<ManufacturingInfoPanelProps> = ({
                 <td className="py-2.5 px-3 text-emerald-600 font-semibold">Ra {spec.gearSeat.surfaceFinishRa} µm (Turned)</td>
                 <td className="py-2.5 pl-3">{spec.gearSeat.widthMm.toFixed(1)} mm</td>
               </tr>
+              )}
+              {spec.bearingSeats.length === 0 && !spec.gearSeat && (
+                <tr>
+                  <td colSpan={6} className="py-2.5 text-gray-500 dark:text-gray-400 font-sans">
+                    Single-section shaft — no stepped bearing journals or gear seat specified.
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
@@ -168,6 +177,7 @@ export const ManufacturingInfoPanel: React.FC<ManufacturingInfoPanelProps> = ({
               DIN 6885-1 Form A
             </span>
           </div>
+          {spec.keyway ? (
           <div className="grid grid-cols-2 gap-2 text-xs">
             <div className="p-2 rounded bg-[#F8FAFC] dark:bg-[#0B0F17]">
               <span className="text-gray-500 dark:text-gray-400 block text-[10px]">Slot Width (b)</span>
@@ -194,6 +204,9 @@ export const ManufacturingInfoPanel: React.FC<ManufacturingInfoPanelProps> = ({
               </span>
             </div>
           </div>
+          ) : (
+            <p className="text-xs text-gray-500 dark:text-gray-400">No keyway specified in the current geometry.</p>
+          )}
         </div>
 
         {/* GD&T Table */}

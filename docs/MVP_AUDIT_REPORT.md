@@ -1,4 +1,7 @@
 # QUANTUM AI // MECHANICAL ENGINEERING COPILOT
+
+> **Superseded (2026-12-14):** Status claims in this document predate the Phase 1 audit and fixes on `mvp/industrial-pilot`. For current, evidence-backed status see `docs/MVP_AUDIT.md`, `docs/MVP_ACCEPTANCE_CRITERIA.md`, and `docs/TECHNICAL_ARCHITECTURE.md`. Test totals and "fully operational" claims below should not be quoted.
+
 # Technical Audit Report: Industrial MVP Readiness Assessment
 
 **Repository:** `c:\Users\Pc\.gemini\antigravity\scratch\mech-copilot`  

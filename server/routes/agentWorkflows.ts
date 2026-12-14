@@ -4,6 +4,19 @@ import { checkProjectPermission } from '../services/authService.js';
 import { agenticWorkflowOrchestrator, WorkflowType } from '../services/agenticWorkflowOrchestrator.js';
 import { agentPlannerService } from '../services/agentPlannerService.js';
 import { EngineeringToolRegistry } from '../services/agenticToolRegistry.js';
+import { isPostgresEnabled } from '../db/pgClient.js';
+import { checkProjectPermissionPg } from '../services/authPgService.js';
+import {
+  cancelWorkflowPg,
+  createWorkflowPg,
+  decideApprovalPg,
+  executeWorkflowPg,
+  getWorkflowByIdPg,
+  listWorkflowEventsPg,
+  listWorkflowsByProjectPg,
+  loadPgPlannerContext,
+  resumeWorkflowPg,
+} from '../services/pgWorkflowService.js';
 
 export const agentWorkflowRouter = Router();
 
@@ -22,12 +35,30 @@ agentWorkflowRouter.get('/tools', (_req: Request, res: Response) => {
 });
 
 // POST /api/agent/workflows/plan - Preview structured DAG execution plan & missing inputs
-agentWorkflowRouter.post('/workflows/plan', (req: Request, res: Response) => {
+agentWorkflowRouter.post('/workflows/plan', async (req: Request, res: Response) => {
   try {
     const actor = req.authUser!;
     const { projectId, workflowType, objective, title, componentId, componentRevision, inputParameters } = req.body;
     if (!projectId) {
       return res.status(400).json({ error: 'Missing required field: projectId' });
+    }
+    if (isPostgresEnabled()) {
+      const access = await checkProjectPermissionPg(actor, String(projectId), 'read');
+      if (!access.allowed) {
+        return res.status(access.status).json({ error: access.reason });
+      }
+      const preloadedContext = await loadPgPlannerContext(String(projectId));
+      const plan = agentPlannerService.createStructuredPlan({
+        projectId: String(projectId),
+        workflowType: workflowType as WorkflowType | undefined,
+        objective: objective ? String(objective) : undefined,
+        title: title ? String(title) : undefined,
+        componentId: componentId ? String(componentId) : undefined,
+        componentRevision: componentRevision ? String(componentRevision) : undefined,
+        inputParameters,
+        preloadedContext,
+      });
+      return res.json({ success: true, plan });
     }
     const access = checkProjectPermission(actor, String(projectId), 'read');
     if (!access.allowed) {
@@ -49,7 +80,7 @@ agentWorkflowRouter.post('/workflows/plan', (req: Request, res: Response) => {
 });
 
 // POST /api/agent/workflows - Create a new workflow
-agentWorkflowRouter.post('/workflows', (req: Request, res: Response) => {
+agentWorkflowRouter.post('/workflows', async (req: Request, res: Response) => {
   try {
     const actor = req.authUser!;
     const {
@@ -66,6 +97,27 @@ agentWorkflowRouter.post('/workflows', (req: Request, res: Response) => {
 
     if (!projectId || (!workflowType && !objective)) {
       return res.status(400).json({ error: 'Missing required fields: projectId and workflowType or objective' });
+    }
+
+    if (isPostgresEnabled()) {
+      const access = await checkProjectPermissionPg(actor, String(projectId), 'write');
+      if (!access.allowed) {
+        return res.status(access.status).json({ error: access.reason });
+      }
+      const resolvedType = (workflowType || agentPlannerService.inferTemplateFromPrompt(String(objective || ''))) as WorkflowType;
+      const wf = await createWorkflowPg({
+        projectId: String(projectId),
+        userId: actor.id,
+        workflowType: resolvedType,
+        objective: objective ? String(objective) : undefined,
+        title,
+        componentId: componentId ? String(componentId) : undefined,
+        componentRevision: componentRevision ? String(componentRevision) : undefined,
+        conversationId: conversationId ? String(conversationId) : undefined,
+        idempotencyKey: idempotencyKey ? String(idempotencyKey) : undefined,
+        inputParameters,
+      });
+      return res.status(201).json({ success: true, workflow: wf });
     }
 
     const access = checkProjectPermission(actor, String(projectId), 'write');
@@ -94,9 +146,17 @@ agentWorkflowRouter.post('/workflows', (req: Request, res: Response) => {
 });
 
 // GET /api/agent/workflows/project/:projectId - List project workflows
-agentWorkflowRouter.get('/workflows/project/:projectId', (req: Request, res: Response) => {
+agentWorkflowRouter.get('/workflows/project/:projectId', async (req: Request, res: Response) => {
   try {
     const projectId = String(req.params.projectId);
+    if (isPostgresEnabled()) {
+      const access = await checkProjectPermissionPg(req.authUser!, projectId, 'read');
+      if (!access.allowed) {
+        return res.status(access.status).json({ error: access.reason });
+      }
+      const workflows = await listWorkflowsByProjectPg(projectId);
+      return res.json({ success: true, workflows });
+    }
     const access = checkProjectPermission(req.authUser!, projectId, 'read');
     if (!access.allowed) {
       return res.status(access.status).json({ error: access.reason });
@@ -109,8 +169,17 @@ agentWorkflowRouter.get('/workflows/project/:projectId', (req: Request, res: Res
 });
 
 // GET /api/agent/workflows/:workflowId - Get workflow details
-agentWorkflowRouter.get('/workflows/:workflowId', (req: Request, res: Response) => {
+agentWorkflowRouter.get('/workflows/:workflowId', async (req: Request, res: Response) => {
   try {
+    if (isPostgresEnabled()) {
+      const wf = await getWorkflowByIdPg(String(req.params.workflowId));
+      if (!wf) return res.status(404).json({ error: 'Workflow not found' });
+      const access = await checkProjectPermissionPg(req.authUser!, wf.projectId, 'read');
+      if (!access.allowed) {
+        return res.status(access.status).json({ error: access.reason });
+      }
+      return res.json({ success: true, workflow: wf });
+    }
     const wf = agenticWorkflowOrchestrator.getWorkflowById(String(req.params.workflowId));
     if (!wf) return res.status(404).json({ error: 'Workflow not found' });
     const access = checkProjectPermission(req.authUser!, wf.projectId, 'read');
@@ -127,6 +196,16 @@ agentWorkflowRouter.get('/workflows/:workflowId', (req: Request, res: Response) 
 agentWorkflowRouter.post('/workflows/:workflowId/execute', async (req: Request, res: Response) => {
   try {
     const actor = req.authUser!;
+    if (isPostgresEnabled()) {
+      const wf = await getWorkflowByIdPg(String(req.params.workflowId));
+      if (!wf) return res.status(404).json({ error: 'Workflow not found' });
+      const access = await checkProjectPermissionPg(actor, wf.projectId, 'write');
+      if (!access.allowed) {
+        return res.status(access.status).json({ error: access.reason });
+      }
+      const result = await executeWorkflowPg(wf.id, actor.id, actor.workspaceIds);
+      return res.json({ success: true, workflow: result });
+    }
     const wf = agenticWorkflowOrchestrator.getWorkflowById(String(req.params.workflowId));
     if (!wf) return res.status(404).json({ error: 'Workflow not found' });
     const access = checkProjectPermission(actor, wf.projectId, 'write');
@@ -144,6 +223,16 @@ agentWorkflowRouter.post('/workflows/:workflowId/execute', async (req: Request, 
 agentWorkflowRouter.post('/workflows/:workflowId/resume', async (req: Request, res: Response) => {
   try {
     const actor = req.authUser!;
+    if (isPostgresEnabled()) {
+      const wf = await getWorkflowByIdPg(String(req.params.workflowId));
+      if (!wf) return res.status(404).json({ error: 'Workflow not found' });
+      const access = await checkProjectPermissionPg(actor, wf.projectId, 'write');
+      if (!access.allowed) {
+        return res.status(access.status).json({ error: access.reason });
+      }
+      const result = await resumeWorkflowPg(wf.id, actor.id, actor.workspaceIds);
+      return res.json({ success: true, workflow: result });
+    }
     const wf = agenticWorkflowOrchestrator.getWorkflowById(String(req.params.workflowId));
     if (!wf) return res.status(404).json({ error: 'Workflow not found' });
     const access = checkProjectPermission(actor, wf.projectId, 'write');
@@ -165,6 +254,28 @@ agentWorkflowRouter.post('/workflows/:workflowId/resume', async (req: Request, r
 agentWorkflowRouter.post('/workflows/:workflowId/approvals/:approvalId/decide', async (req: Request, res: Response) => {
   try {
     const actor = req.authUser!;
+    if (isPostgresEnabled()) {
+      const wf = await getWorkflowByIdPg(String(req.params.workflowId));
+      if (!wf) return res.status(404).json({ error: 'Workflow not found' });
+      const access = await checkProjectPermissionPg(actor, wf.projectId, 'write');
+      if (!access.allowed) {
+        return res.status(access.status).json({ error: access.reason });
+      }
+      const decision = String(req.body?.decision || '').toUpperCase();
+      if (decision !== 'APPROVED' && decision !== 'REJECTED') {
+        return res.status(400).json({ error: 'decision must be APPROVED or REJECTED' });
+      }
+      const updated = await decideApprovalPg({
+        workflowId: wf.id,
+        approvalId: String(req.params.approvalId),
+        actorUserId: actor.id,
+        actorRole: actor.role,
+        decision: decision as 'APPROVED' | 'REJECTED',
+        notes: req.body?.notes ? String(req.body.notes) : undefined,
+        workspaceIds: actor.workspaceIds,
+      });
+      return res.json({ success: true, workflow: updated });
+    }
     const wf = agenticWorkflowOrchestrator.getWorkflowById(String(req.params.workflowId));
     if (!wf) return res.status(404).json({ error: 'Workflow not found' });
     const access = checkProjectPermission(actor, wf.projectId, 'write');
@@ -194,8 +305,60 @@ agentWorkflowRouter.post('/workflows/:workflowId/approvals/:approvalId/decide', 
 });
 
 // GET /api/agent/workflows/:workflowId/stream - Unified SSE progress event stream
-agentWorkflowRouter.get('/workflows/:workflowId/stream', (req: Request, res: Response) => {
+agentWorkflowRouter.get('/workflows/:workflowId/stream', async (req: Request, res: Response) => {
   try {
+    if (isPostgresEnabled()) {
+      const wf = await getWorkflowByIdPg(String(req.params.workflowId));
+      if (!wf) return res.status(404).json({ error: 'Workflow not found' });
+      const access = await checkProjectPermissionPg(req.authUser!, wf.projectId, 'read');
+      if (!access.allowed) {
+        return res.status(access.status).json({ error: access.reason });
+      }
+
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Connection', 'keep-alive');
+      res.flushHeaders?.();
+
+      let lastEventId = Number(req.query.afterId || 0) || 0;
+      const sendBatchPg = async () => {
+        const events = await listWorkflowEventsPg(wf.id, lastEventId);
+        for (const ev of events) {
+          lastEventId = ev.id;
+          res.write(`id: ${ev.id}\nevent: ${ev.eventType}\ndata: ${JSON.stringify(ev)}\n\n`);
+        }
+        const current = await getWorkflowByIdPg(wf.id);
+        if (
+          current &&
+          ['COMPLETED', 'PARTIALLY_COMPLETED', 'FAILED', 'CANCELLED', 'WAITING_FOR_APPROVAL', 'WAITING_FOR_INPUT'].includes(current.status)
+        ) {
+          res.write(`event: workflow_state\ndata: ${JSON.stringify({ status: current.status, workflow: current })}\n\n`);
+          return true;
+        }
+        return false;
+      };
+
+      if (await sendBatchPg()) {
+        res.end();
+        return;
+      }
+
+      const timer = setInterval(() => {
+        sendBatchPg()
+          .then((done) => {
+            if (done) {
+              clearInterval(timer);
+              res.end();
+            }
+          })
+          .catch(() => clearInterval(timer));
+      }, 350);
+
+      req.on('close', () => {
+        clearInterval(timer);
+      });
+      return;
+    }
     const wf = agenticWorkflowOrchestrator.getWorkflowById(String(req.params.workflowId));
     if (!wf) return res.status(404).json({ error: 'Workflow not found' });
     const access = checkProjectPermission(req.authUser!, wf.projectId, 'read');
@@ -253,8 +416,21 @@ agentWorkflowRouter.get('/workflows/:workflowId/stream', (req: Request, res: Res
 });
 
 // GET /api/agent/workflows/:workflowId/report - Get or download workflow report
-agentWorkflowRouter.get('/workflows/:workflowId/report', (req: Request, res: Response) => {
+agentWorkflowRouter.get('/workflows/:workflowId/report', async (req: Request, res: Response) => {
   try {
+    if (isPostgresEnabled()) {
+      const wf = await getWorkflowByIdPg(String(req.params.workflowId));
+      if (!wf) return res.status(404).json({ error: 'Workflow not found' });
+      const access = await checkProjectPermissionPg(req.authUser!, wf.projectId, 'read');
+      if (!access.allowed) {
+        return res.status(access.status).json({ error: access.reason });
+      }
+      if (req.query.format === 'markdown' || req.query.format === 'raw') {
+        res.setHeader('Content-Type', 'text/markdown');
+        return res.send(wf.reportMarkdown || '# No report generated');
+      }
+      return res.json({ success: true, reportMarkdown: wf.reportMarkdown });
+    }
     const wf = agenticWorkflowOrchestrator.getWorkflowById(String(req.params.workflowId));
     if (!wf) return res.status(404).json({ error: 'Workflow not found' });
     const access = checkProjectPermission(req.authUser!, wf.projectId, 'read');
@@ -272,9 +448,20 @@ agentWorkflowRouter.get('/workflows/:workflowId/report', (req: Request, res: Res
 });
 
 // POST /api/agent/workflows/:workflowId/cancel - Cancel workflow
-agentWorkflowRouter.post('/workflows/:workflowId/cancel', (req: Request, res: Response) => {
+agentWorkflowRouter.post('/workflows/:workflowId/cancel', async (req: Request, res: Response) => {
   try {
     const actor = req.authUser!;
+    if (isPostgresEnabled()) {
+      const existing = await getWorkflowByIdPg(String(req.params.workflowId));
+      if (!existing) return res.status(404).json({ error: 'Workflow not found' });
+      const access = await checkProjectPermissionPg(actor, existing.projectId, 'write');
+      if (!access.allowed) {
+        return res.status(access.status).json({ error: access.reason });
+      }
+      const { reason } = req.body;
+      const wf = await cancelWorkflowPg(existing.id, reason);
+      return res.json({ success: true, workflow: wf });
+    }
     const existing = agenticWorkflowOrchestrator.getWorkflowById(String(req.params.workflowId));
     if (!existing) return res.status(404).json({ error: 'Workflow not found' });
     const access = checkProjectPermission(actor, existing.projectId, 'write');

@@ -31,9 +31,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useTheme } from '../design-system/ThemeContext';
-import { PageId } from '../types';
-import { productionApi } from '../services/productionApi';
-import { supplyChainApi } from '../services/supplyChainApi';
+import { PRIMARY_ROUTES } from '../app/routeConfig';
 
 interface CommandItem {
   id: string;
@@ -68,9 +66,6 @@ export default function CommandPalette() {
   const { theme, toggleTheme } = useTheme();
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [liveJobs, setLiveJobs] = useState<any[]>([]);
-  const [liveInv, setLiveInv] = useState<any[]>([]);
-  const [liveCustomers, setLiveCustomers] = useState<any[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -78,15 +73,6 @@ export default function CommandPalette() {
       setQuery('');
       setSelectedIndex(0);
       setTimeout(() => inputRef.current?.focus(), 50);
-      Promise.all([
-        productionApi.listJobs().catch(() => ({ jobs: [] })),
-        supplyChainApi.listInventory().catch(() => ({ items: [] })),
-        supplyChainApi.listCustomers().catch(() => ({ customers: [] })),
-      ]).then(([j, inv, c]) => {
-        setLiveJobs(j.jobs || []);
-        setLiveInv(inv.items || []);
-        setLiveCustomers(c.customers || []);
-      });
     }
   }, [isCommandPaletteOpen]);
 
@@ -107,7 +93,7 @@ export default function CommandPalette() {
       perform: () => {
         close();
         runAnalysis();
-        setActivePage('analysis');
+        setActivePage('engineering');
       },
     },
     {
@@ -183,247 +169,21 @@ export default function CommandPalette() {
       },
     },
 
-    // Navigation
-    {
-      id: 'nav-workspace',
-      category: 'Navigation',
-      title: 'Go to Design Workspace',
-      subtitle: '3D assembly view and live dimensions',
-      icon: <PenTool size={16} className="text-slate-300" />,
-      shortcut: 'G W',
-      perform: () => {
-        close();
-        setActivePage('workspace');
-      },
-    },
-    {
-      id: 'nav-dashboard',
-      category: 'Navigation',
-      title: 'Go to Dashboard',
-      subtitle: 'Project command center and health scores',
-      icon: <LayoutDashboard size={16} className="text-slate-300" />,
-      shortcut: 'G D',
-      perform: () => {
-        close();
-        setActivePage('dashboard');
-      },
-    },
-    {
-      id: 'nav-analysis',
-      category: 'Navigation',
-      title: 'Go to Engineering Analysis',
-      subtitle: 'Stress distributions, S-N curve, and margins',
-      icon: <BarChart3 size={16} className="text-slate-300" />,
-      shortcut: 'G A',
-      perform: () => {
-        close();
-        setActivePage('analysis');
-      },
-    },
-    {
-      id: 'nav-materials',
-      category: 'Navigation',
-      title: 'Go to Materials Database',
-      subtitle: 'Explore alloys, titanium, and steel catalog',
-      icon: <Layers size={16} className="text-slate-300" />,
-      shortcut: 'G M',
-      perform: () => {
-        close();
-        setActivePage('materials');
-      },
-    },
-    {
-      id: 'nav-calc',
-      category: 'Navigation',
-      title: 'Go to Calculations',
-      subtitle: 'Interactive formulas and derivations',
-      icon: <Calculator size={16} className="text-slate-300" />,
-      shortcut: 'G C',
-      perform: () => {
-        close();
-        setActivePage('calculations');
-      },
-    },
-    {
-      id: 'nav-tolerances',
-      category: 'Navigation',
-      title: 'Go to Tolerances & Fits',
-      subtitle: 'ISO 286 cylindrical limits, fits, and 1D stack-up analysis',
-      icon: <Sliders size={16} className="text-[#64D6C5]" />,
-      shortcut: 'G T',
-      perform: () => {
-        close();
-        setActivePage('tolerances');
-      },
-    },
-    {
-      id: 'nav-gdt',
-      category: 'Navigation',
-      title: 'Go to GD&T & CAD Controls',
-      subtitle: 'Feature Control Frames, Datum Reference Frames, and ISO 1101 / ASME Y14.5',
-      icon: <Compass size={16} className="text-[#64D6C5]" />,
-      shortcut: 'G G',
-      perform: () => {
-        close();
-        setActivePage('gdt');
-      },
-    },
-    {
-      id: 'nav-fatigue',
-      category: 'Navigation',
-      title: 'Go to Fatigue & S-N Curves',
-      subtitle: 'Stress concentrations (Kt, Kf), notch sensitivity, Marin factors, and S-N life',
-      icon: <Activity size={16} className="text-[#64D6C5]" />,
-      shortcut: 'G F',
-      perform: () => {
-        close();
-        setActivePage('fatigue');
-      },
-    },
-    {
-      id: 'nav-bearings',
-      category: 'Navigation',
-      title: 'Go to Bearings & L10 Life',
-      subtitle: 'ISO 281 dynamic L10 rating life, ISO 76 static safety, and shaft reactions',
-      icon: <CircleDot size={16} className="text-[#64D6C5]" />,
-      shortcut: 'G B',
-      perform: () => {
-        close();
-        setActivePage('bearings');
-      },
-    },
-    {
-      id: 'nav-connections',
-      category: 'Navigation',
-      title: 'Go to Shaft–Hub Connections',
-      subtitle: 'DIN 6885-1 parallel keys, DIN 7190-1 interference fits, and thermal assembly',
-      icon: <Link2 size={16} className="text-[#64D6C5]" />,
-      shortcut: 'G H',
-      perform: () => {
-        close();
-        setActivePage('connections');
-      },
-    },
-    {
-      id: 'nav-production',
-      category: 'Navigation',
-      title: 'Go to Production Operations',
-      subtitle: 'Manufacturing jobs, production routing, operation cards & execution logs',
-      icon: <Cog size={16} className="text-blue-600" />,
-      perform: () => { close(); setActivePage('production'); },
-    },
-    {
-      id: 'nav-quality',
-      category: 'Navigation',
-      title: 'Go to Quality & NCR / CAPA',
-      subtitle: 'FAI, in-process, final inspections and nonconformance management',
-      icon: <Activity size={16} className="text-blue-600" />,
-      perform: () => { close(); setActivePage('quality'); },
-    },
-    {
-      id: 'nav-inventory',
-      category: 'Navigation',
-      title: 'Go to Materials & Inventory',
-      subtitle: 'Stock ledger, warehouses, cycle counts, reservations & MRP',
-      icon: <Package size={16} className="text-blue-600" />,
-      perform: () => { close(); setActivePage('inventory'); },
-    },
-    {
-      id: 'nav-procurement',
-      category: 'Navigation',
-      title: 'Go to Procurement & Receiving',
-      subtitle: 'Suppliers, purchase requisitions, POs, GRNs & incoming QC',
-      icon: <Package size={16} className="text-blue-600" />,
-      perform: () => { close(); setActivePage('procurement'); },
-    },
-    {
-      id: 'nav-sales',
-      category: 'Navigation',
-      title: 'Go to Sales & Customer Orders',
-      subtitle: 'Customers, RFQs, quotations, sales orders & order fulfillment',
-      icon: <FileText size={16} className="text-blue-600" />,
-      perform: () => { close(); setActivePage('sales'); },
-    },
-    {
-      id: 'nav-maintenance',
-      category: 'Navigation',
-      title: 'Go to Maintenance & Tooling',
-      subtitle: 'Machine calibration, preventive maintenance & cutting tool life logs',
-      icon: <Cog size={16} className="text-blue-600" />,
-      perform: () => { close(); setActivePage('maintenance'); },
-    },
-    ...liveJobs.slice(0, 6).map((j) => ({
-      id: `job-${j.id}`,
-      category: 'Actions' as const,
-      title: `Job ${j.job_number} (${j.status})`,
-      subtitle: `Batch Qty: ${j.batch_quantity} · Project: ${j.project_id}`,
-      icon: <Cog size={15} className="text-slate-600" />,
-      perform: () => { close(); setActivePage('production'); },
-    })),
-    ...liveInv.slice(0, 6).map((i) => ({
-      id: `inv-${i.id}`,
-      category: 'Actions' as const,
-      title: `Inventory ${i.sku} (${i.available_qty} ${i.unit})`,
-      subtitle: `${i.category} · ${i.description}`,
-      icon: <Package size={15} className="text-slate-600" />,
-      perform: () => { close(); setActivePage('inventory'); },
-    })),
-    ...liveCustomers.slice(0, 5).map((c) => ({
-      id: `cust-${c.id}`,
-      category: 'Actions' as const,
-      title: `Customer ${c.company_name}`,
-      subtitle: `${c.customer_code} · ${c.status}`,
-      icon: <FileText size={15} className="text-slate-600" />,
-      perform: () => { close(); setActivePage('sales'); },
-    })),
-    {
-      id: 'nav-gears',
-      category: 'Navigation',
-      title: 'Go to Cylindrical Gears',
-      subtitle: 'ISO 21771-1 spur/helical gear pairs, kinematics, and 3D mesh forces',
-      icon: <Cog size={16} className="text-[#64D6C5]" />,
-      shortcut: 'G E',
-      perform: () => {
-        close();
-        setActivePage('gears');
-      },
-    },
-    {
-      id: 'nav-vibration',
-      category: 'Navigation',
-      title: 'Go to Vibration & Dynamic Rotor Analysis',
-      subtitle: 'Lateral modal frequencies, critical speeds, unbalance response, and ISO 21940-11 balancing',
-      icon: <Waves size={16} className="text-[#64D6C5]" />,
-      shortcut: 'G V',
-      perform: () => {
-        close();
-        setActivePage('vibration');
-      },
-    },
-    {
-      id: 'nav-products',
-      category: 'Navigation',
-      title: 'Go to Product Master & Revisions',
-      subtitle: 'Finished products, subassemblies, raw materials catalog, and lifecycle control',
-      icon: <Package size={16} className="text-[#64D6C5]" />,
-      shortcut: 'G P',
-      perform: () => {
-        close();
-        setActivePage('products');
-      },
-    },
-    {
-      id: 'nav-boms',
-      category: 'Navigation',
-      title: 'Go to Bill of Materials Workstation',
-      subtitle: 'Hierarchical BOMs, multi-level explosion engine, and release validation',
-      icon: <GitFork size={16} className="text-[#64D6C5]" />,
-      shortcut: 'G B',
-      perform: () => {
-        close();
-        setActivePage('boms');
-      },
-    },
+    // Navigation (driven by central routeConfig)
+    ...PRIMARY_ROUTES.map((route) => {
+      const Icon = route.icon;
+      return {
+        id: `nav-${route.id}`,
+        category: 'Navigation' as const,
+        title: `Go to ${route.label}`,
+        subtitle: route.path,
+        icon: <Icon size={16} className="text-slate-300" />,
+        perform: () => {
+          close();
+          setActivePage(route.id);
+        },
+      };
+    }),
     {
       id: 'nav-standards',
       category: 'Navigation',
@@ -434,30 +194,6 @@ export default function CommandPalette() {
       perform: () => {
         close();
         navigateToStandards();
-      },
-    },
-    {
-      id: 'nav-reports',
-      category: 'Navigation',
-      title: 'Go to Reports',
-      subtitle: 'Generate formal engineering calculation report',
-      icon: <FileText size={16} className="text-slate-300" />,
-      shortcut: 'G R',
-      perform: () => {
-        close();
-        setActivePage('reports');
-      },
-    },
-    {
-      id: 'nav-settings',
-      category: 'Navigation',
-      title: 'Go to Settings',
-      subtitle: 'Units, preferences, and workspace options',
-      icon: <Settings size={16} className="text-slate-300" />,
-      shortcut: 'G S',
-      perform: () => {
-        close();
-        setActivePage('settings');
       },
     },
 
@@ -471,7 +207,7 @@ export default function CommandPalette() {
       perform: () => {
         close();
         setActiveProject(p);
-        setActivePage('workspace');
+        setActivePage('cad-workspace');
       },
     })),
 

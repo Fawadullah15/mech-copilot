@@ -4,7 +4,7 @@ import type { Server } from 'node:http';
 import app from '../app.ts';
 import { env } from '../config/env.ts';
 import { resetDatabase } from '../db/client.js';
-import { authHeaders, ensureTestOwnerSession } from './testAuthHelper.ts';
+import { authHeaders, ensureTestOwnerSession, httpAuthSession, sessionTokenFromResponse } from './testAuthHelper.ts';
 
 describe('Task 9 Backend Endpoints: Normalized Provider Status, User Preferences & Scoped Audit Logs', () => {
   let server: Server;
@@ -116,8 +116,7 @@ describe('Task 9 Backend Endpoints: Normalized Provider Status, User Preferences
       }),
     });
 
-    const regB = await (
-      await fetch(`${BASE_URL}/api/auth/register`, {
+    const regB = await httpAuthSession(await fetch(`${BASE_URL}/api/auth/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -125,8 +124,7 @@ describe('Task 9 Backend Endpoints: Normalized Provider Status, User Preferences
           email: 'userb-audit@example.com',
           password: 'PasswordB!123',
         }),
-      })
-    ).json();
+      }));
 
     // User B cannot query audit logs for Owner's project
     const crossAudit = await fetch(`${BASE_URL}/api/audit-logs?projectId=proj-audit-a`, {

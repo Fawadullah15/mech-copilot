@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { db as defaultDb } from '../db/client.js';
 import { EngineeringAgent } from './engineeringAgent.ts';
 import { reportService } from './reportService.ts';
+import { analysisService } from './analysisService.js';
 import { documentService } from './documentService.ts';
 import { getProjectById, updateProject } from './projectService.js';
 
@@ -304,7 +305,11 @@ export class WorkflowOrchestrator {
         if (op.tool === 'generate_engineering_report') {
           // Transition state: Generating documentation
           this.updateWorkflow(wf.id, { state: 'Generating documentation' });
-          const docBundle = reportService.generateAndSaveReportDocuments(projId);
+          const runs = analysisService.getAnalysisRunsByProject(projId);
+          const targetRunId = runs[0]?.id || analysisService.executeAndSaveAnalysis({ projectId: projId }).id;
+          const docBundle = reportService.generateAndSaveReportDocuments(projId, {
+            analysisRunId: targetRunId,
+          });
           toolResult = {
             success: true,
             report: docBundle.reportData,

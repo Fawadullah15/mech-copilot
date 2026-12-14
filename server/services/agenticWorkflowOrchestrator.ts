@@ -404,7 +404,7 @@ export class AgenticWorkflowOrchestrator {
     try {
       const stepOutputs: Record<string, any> = {};
       for (const s of initialWf.steps) {
-        if (s.status === 'COMPLETED' && s.outputData) {
+        if ((s.status === 'COMPLETED' || s.status === 'INPUT_INCOMPLETE' || s.status === 'INSUFFICIENT_DATA') && s.outputData) {
           stepOutputs[s.stepKey] = s.outputData;
         }
       }
@@ -423,7 +423,9 @@ export class AgenticWorkflowOrchestrator {
 
         const current = this.getWorkflowById(workflowId)!;
         const completedKeys = new Set(
-          current.steps.filter((s: any) => s.status === 'COMPLETED' || s.status === 'SKIPPED').map((s: any) => s.stepKey)
+          current.steps
+            .filter((s: any) => s.status === 'COMPLETED' || s.status === 'SKIPPED' || s.status === 'INPUT_INCOMPLETE' || s.status === 'INSUFFICIENT_DATA')
+            .map((s: any) => s.stepKey)
         );
         const pendingSteps = current.steps.filter((s: any) => s.status === 'PENDING');
 
@@ -525,10 +527,42 @@ export class AgenticWorkflowOrchestrator {
 
             // Inherit stored project baseline parameters cleanly when explicit inputs omitted
             const activeProj = getProjectById(current.projectId);
+            // Derive downstream mechanics inputs deterministically from the
+            // completed shaft analysis instead of relying on tool defaults.
+            // Rotating bending gives the alternating stress; steady torsion
+            // gives a von Mises mean equivalent of sqrt(3)*tau. The fatigue
+            // stress-concentration factor kf is intentionally NOT derived:
+            // no notch geometry (fillet radius, keyway form) is present in
+            // workflow inputs, so the fatigue step reports INPUT_INCOMPLETE
+            // rather than assuming a smooth shaft.
+            const shaftOut: any = stepOutputs.run_shaft_analysis || stepOutputs.recalc_shaft || null;
+            const derivedToolInput: Record<string, any> = {};
+            if (shaftOut) {
+              if (shaftOut.equivalentStressMPa !== undefined) derivedToolInput.equivalentStressMPa = shaftOut.equivalentStressMPa;
+              if (shaftOut.maxDeflectionMm !== undefined) derivedToolInput.maxDeflectionMm = shaftOut.maxDeflectionMm;
+              if (shaftOut.bendingStressMPa !== undefined) derivedToolInput.bendingStressMPa = shaftOut.bendingStressMPa;
+              if (shaftOut.torsionalShearMPa !== undefined) derivedToolInput.torsionalShearMPa = shaftOut.torsionalShearMPa;
+              if (step.toolName === 'calculate_fatigue_and_stress_concentration') {
+                if (shaftOut.bendingStressMPa !== undefined) {
+                  derivedToolInput.alternatingStressMpa = Number(shaftOut.bendingStressMPa);
+                  derivedToolInput.alternatingStressMPa = Number(shaftOut.bendingStressMPa);
+                  derivedToolInput.alternatingStressSource =
+                    'CALCULATED_RESULT: rotating-bending stress from run_complete_shaft_analysis';
+                }
+                if (shaftOut.torsionalShearMPa !== undefined) {
+                  const meanEq = Math.sqrt(3) * Number(shaftOut.torsionalShearMPa);
+                  derivedToolInput.meanStressMpa = meanEq;
+                  derivedToolInput.meanStressMPa = meanEq;
+                  derivedToolInput.meanStressSource =
+                    'CALCULATED_RESULT: von Mises mean equivalent of steady torsional shear (sqrt(3)*tau)';
+                }
+              }
+            }
             const toolInput: Record<string, any> = {
               ...(activeProj?.parameters || {}),
               ...current.inputParameters,
               ...stepOutputs,
+              ...derivedToolInput,
               ...(preferredCategory ? { preferredCategory } : {}),
               ...(resolvedPlanId ? { planId: resolvedPlanId } : {}),
               ...(resolvedFileId ? { fileId: resolvedFileId } : {}),
@@ -571,6 +605,52 @@ export class AgenticWorkflowOrchestrator {
               execRes.verification?.verificationStatus,
               execRes.error
             );
+
+            // Honest missing-input outcomes are terminal workflow results,
+            // not execution failures: the step ran, refused to fabricate
+            // inputs, and downstream steps proceed with that limitation
+            // recorded (planner completion conditions allow steps to be
+            // "explicitly marked with honest missing-input statuses").
+            const honestIncomplete =
+              execRes.verification?.verificationStatus === 'INPUT_INCOMPLETE' ||
+              String(execRes.data?.status || execRes.data?.code || '').toUpperCase() === 'INPUT_INCOMPLETE' ||
+              String(execRes.data?.status || '').toUpperCase() === 'INSUFFICIENT_DATA';
+            if (honestIncomplete) {
+              const incompleteStatus =
+                String(execRes.data?.status || '').toUpperCase() === 'INSUFFICIENT_DATA' ? 'INSUFFICIENT_DATA' : 'INPUT_INCOMPLETE';
+              const incompleteOutput = execRes.data || {
+                status: incompleteStatus,
+                missingInputs: execRes.verification?.missingInputs || [],
+              };
+              stepOutputs[step.stepKey] = incompleteOutput;
+              // agentic_workflow_steps.status has a CHECK constraint without
+              // INPUT_INCOMPLETE, so the step is recorded COMPLETED with
+              // verification_status INPUT_INCOMPLETE and the missing-input
+              // payload preserved in output_data_json.
+              this.db
+                .prepare(
+                  `UPDATE agentic_workflow_steps
+                   SET status = 'COMPLETED', output_data_json = ?, error_message = ?, retry_count = ?, verification_status = ?,
+                       verification_notes_json = ?, duration_ms = ?, completed_at = ?
+                   WHERE id = ?;`
+                )
+                .run(
+                  JSON.stringify(redactSecrets(incompleteOutput)),
+                  execRes.error || incompleteOutput.error || incompleteOutput.reason || 'Required inputs are missing.',
+                  attempts - 1,
+                  'INPUT_INCOMPLETE',
+                  JSON.stringify(execRes.verification || {}),
+                  durationMs,
+                  completedAt,
+                  step.id
+                );
+              this.emitEvent(workflowId, current.projectId, 'step_input_incomplete', step.stepKey, {
+                durationMs,
+                verificationStatus: 'INPUT_INCOMPLETE',
+                missingInputs: execRes.verification?.missingInputs || incompleteOutput.missingInputs || [],
+              });
+              return { step, ok: true, incomplete: true };
+            }
 
             if (!execRes.success) {
               const errStr = execRes.error || 'Step failed verification';

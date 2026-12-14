@@ -8,12 +8,20 @@ import {
   type ToolExecutionContext,
 } from '../toolExecutionService.js';
 import { projectContextService } from '../projectContextService.js';
+import { verifyCopilotProse, buildRequirementsSummary } from '../copilotProseVerifier.js';
+import { withTransientRetry } from './retry.ts';
 import { ChatMessage } from '../../types/api.ts';
 import {
-  LLMProviderResult,
-  ProposedEngineeringChange,
-  ProviderStatusInfo,
-  ToolExecutionLogEntry,
+  LLMProviderError,
+  type LLMProvider,
+  type ProviderRequest,
+  type ProviderResponse,
+  type ProviderToolCall,
+  type ProviderToolResult,
+  type LLMProviderResult,
+  type ProposedEngineeringChange,
+  type ProviderStatusInfo,
+  type ToolExecutionLogEntry,
 } from './types.ts';
 
 const SYSTEM_PROMPT = `You are a Mechanical Engineering Design Copilot specializing in solid circular shaft design and power transmission mechanics.
@@ -174,40 +182,49 @@ export async function processGeminiChat(
     temperature: 0.2
   };
 
-  // Helper with transient retry and timeout guard
-  const callWithRetry = async (payloadContents: any[], targetModel: string, attempts = 2) => {
-    let lastErr: any;
-    for (let attempt = 1; attempt <= attempts; attempt++) {
-      try {
+  // Bounded transient retry (3 attempts) with timeout guard. Errors are
+  // classified first so non-transient failures (auth, safety, malformed)
+  // are never retried and surface as LLMProviderError with stable codes.
+  let providerAttempts = 0;
+  let providerCalls = 0;
+  const callWithRetry = async (payloadContents: any[], targetModel: string) => {
+    providerCalls += 1;
+    const { value, attempts } = await withTransientRetry(
+      async () => {
+        providerAttempts += 1;
         const timeoutPromise = new Promise((_, reject) =>
           setTimeout(() => reject(new Error('Timeout contacting Gemini API (15s)')), 15000)
         );
-        return (await Promise.race([
-          ai.models.generateContent({
-            model: targetModel,
-            contents: payloadContents,
-            config
-          }),
-          timeoutPromise
-        ])) as any;
-      } catch (err: any) {
-        lastErr = err;
-        const msg = err.message || '';
-        // If transient 503, 429, or timeout, retry with backoff
-        if ((msg.includes('503') || msg.includes('high demand') || msg.includes('429') || msg.includes('Timeout')) && attempt < attempts) {
-          console.warn(`[Gemini Provider] Transient ${msg.includes('503') ? '503' : 'retry'} encountered, retrying in 1s...`);
-          await new Promise((resolve) => setTimeout(resolve, 1000));
-          continue;
+        try {
+          return (await Promise.race([
+            ai.models.generateContent({
+              model: targetModel,
+              contents: payloadContents,
+              config
+            }),
+            timeoutPromise
+          ])) as any;
+        } catch (err: any) {
+          throw classifyGeminiError(err);
         }
-        throw err;
+      },
+      {
+        attempts: 3,
+        onRetry: ({ attempt, delayMs, error }) => {
+          console.warn(
+            `[Gemini Provider] Transient failure (${(error as LLMProviderError)?.code || 'unknown'}), retry ${attempt}/3 in ${delayMs}ms...`
+          );
+        },
       }
-    }
-    throw lastErr;
+    );
+    return value;
   };
 
   // Multi-turn tool execution loop (supports up to 8 chained tool rounds)
   const toolsUsed: string[] = [];
   const toolExecutionLogs: ToolExecutionLogEntry[] = [];
+  const executedToolOutputs: any[] = [];
+  const executedToolInputs: any[] = [];
   const actions: any[] = [];
   let latestAction: any = null;
   let primaryEngineeringResult: any = null;
@@ -267,6 +284,10 @@ export async function processGeminiChat(
         });
         const toolDuration = Math.max(1, Date.now() - toolStart);
         const parsedResult = outcome.parsedResult;
+        if (parsedResult) {
+          executedToolOutputs.push(parsedResult);
+          executedToolInputs.push(call.args || {});
+        }
 
         toolExecutionLogs.push({
           tool: toolName,
@@ -349,6 +370,7 @@ export async function processGeminiChat(
         provider: 'gemini',
         providerStatus: 'Waiting for Approval',
         model,
+        providerMetadata: { servedBy: 'gemini', attempts: providerAttempts },
       };
     }
 
@@ -366,6 +388,7 @@ export async function processGeminiChat(
         provider: 'gemini',
         providerStatus: 'Permission Denied',
         model,
+        providerMetadata: { servedBy: 'gemini', attempts: providerAttempts },
       };
     }
 
@@ -390,6 +413,25 @@ export async function processGeminiChat(
       }
     }
 
+    // Deterministic prose verification: the model explains, tools calculate.
+    const proseVerification = verifyCopilotProse({
+      text: finalContent,
+      toolOutputs: executedToolOutputs,
+      toolInputs: executedToolInputs,
+      userMessage: [...messages].reverse().find((m) => m.role === 'user')?.content,
+      projectParameters: projectParams,
+    });
+    if (proseVerification.replacementText) {
+      finalContent = proseVerification.replacementText;
+    } else if (proseVerification.appendedNote) {
+      finalContent = `${finalContent}${proseVerification.appendedNote}`;
+    }
+    const requirements = buildRequirementsSummary({
+      projectParameters: projectParams,
+      toolInputs: executedToolInputs,
+      toolOutputs: executedToolOutputs,
+    });
+
     finishAgentExecution(agentExecutionId, 'completed', `Gemini completed with ${toolsUsed.length} tool call(s)`);
     return {
       message: {
@@ -402,12 +444,285 @@ export async function processGeminiChat(
       engineeringResult: primaryEngineeringResult || (latestAction ? { tool: latestAction.type, action: latestAction, outputs: latestAction } : null),
       action: latestAction,
       actions: actions.length > 0 ? actions : undefined,
+      requirements,
+      verificationSummary: proseVerification,
       provider: 'gemini',
-      providerStatus: toolsUsed.length > 0 ? 'Engineering Calculation Completed' : 'Gemini Connected',
-      model
+      providerStatus:
+        proseVerification.status === 'RESULT_UNVERIFIED'
+          ? 'Result Unverified — deterministic summary shown'
+          : toolsUsed.length > 0
+            ? 'Engineering Calculation Completed'
+            : 'Gemini Connected',
+      model,
+      providerMetadata: {
+        servedBy: 'gemini',
+        attempts: providerAttempts,
+        retries: Math.max(0, providerAttempts - providerCalls),
+      },
     };
   } catch (err: any) {
     finishAgentExecution(agentExecutionId, 'failed', err?.message || String(err));
     throw err;
+  }
+}
+
+// ============================================================================
+// Phase 4: Official Gemini Interactions API Adapter (store: false, stateless)
+// ============================================================================
+
+export interface GeminiClientLike {
+  interactions: {
+    create: (params: Record<string, any>) => Promise<any>;
+  };
+  models?: {
+    generateContent: (params: Record<string, any>) => Promise<any>;
+  };
+}
+
+export function classifyGeminiError(err: any): LLMProviderError {
+  if (err instanceof LLMProviderError) return err;
+  const raw = String(err?.message || err || '');
+  const lower = raw.toLowerCase();
+
+  if (lower.includes('timeout') || lower.includes('etimedout') || lower.includes('aborted')) {
+    return new LLMProviderError('TIMEOUT', 'Gemini API request timed out.', 'gemini', 504, true);
+  }
+  if (
+    lower.includes('401') ||
+    lower.includes('403') ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('unauthorized')
+  ) {
+    return new LLMProviderError('AUTH_ERROR', 'Gemini API authentication failed. Verify server credentials.', 'gemini', 401, false);
+  }
+  if (lower.includes('quota') || lower.includes('resource_exhausted')) {
+    return new LLMProviderError('AI_QUOTA_EXCEEDED', 'Gemini API quota exceeded.', 'gemini', 429, false);
+  }
+  if (lower.includes('429') || lower.includes('rate limit') || lower.includes('too many requests')) {
+    return new LLMProviderError('RATE_LIMIT', 'Gemini API rate limit reached. Retry shortly.', 'gemini', 429, true);
+  }
+  if (
+    (lower.includes('model') && (lower.includes('not found') || lower.includes('unsupported') || lower.includes('404'))) ||
+    lower.includes('invalid_argument') && lower.includes('model')
+  ) {
+    return new LLMProviderError(
+      'INVALID_MODEL',
+      `Configured Gemini model '${env.GEMINI_MODEL}' is unavailable or invalid.`,
+      'gemini',
+      400,
+      false
+    );
+  }
+  if (lower.includes('safety') || lower.includes('blocked')) {
+    return new LLMProviderError('SAFETY_BLOCKED', 'Gemini response was blocked by safety filters.', 'gemini', 400, false);
+  }
+  if (lower.includes('econnrefused') || lower.includes('enotfound') || lower.includes('fetch failed') || lower.includes('network')) {
+    return new LLMProviderError('NETWORK_ERROR', 'Network error contacting Gemini API.', 'gemini', 503, true);
+  }
+  if (lower.includes('503') || lower.includes('unavailable') || lower.includes('high demand')) {
+    return new LLMProviderError('NETWORK_ERROR', 'Gemini service temporarily unavailable.', 'gemini', 503, true);
+  }
+  if (lower.includes('504') || lower.includes('gateway timeout')) {
+    return new LLMProviderError('TIMEOUT', 'Gemini API gateway timeout.', 'gemini', 504, true);
+  }
+  if (lower.includes('500') || lower.includes('502') || lower.includes('internal error') || lower.includes('bad gateway')) {
+    return new LLMProviderError('NETWORK_ERROR', 'Gemini service returned a transient server error.', 'gemini', 502, true);
+  }
+  return new LLMProviderError('UNKNOWN_ERROR', 'Gemini provider invocation failed.', 'gemini', 502, false);
+}
+
+export class GeminiInteractionsProvider implements LLMProvider {
+  public readonly name = 'gemini' as const;
+  private readonly clientFactory: (apiKey: string) => GeminiClientLike;
+
+  constructor(clientFactory?: (apiKey: string) => GeminiClientLike) {
+    this.clientFactory =
+      clientFactory ||
+      ((apiKey: string) => new GoogleGenAI({ apiKey }) as unknown as GeminiClientLike);
+  }
+
+  private assertConfigured(): { apiKey: string; model: string; timeoutMs: number } {
+    if (String(env.GEMINI_ENABLED || 'true').toLowerCase() === 'false') {
+      throw new LLMProviderError('AI_NOT_CONFIGURED', 'Gemini integration is disabled by GEMINI_ENABLED=false.', 'gemini', 503, false);
+    }
+    const apiKey = env.GEMINI_API_KEY?.trim() || '';
+    if (!apiKey) {
+      throw new LLMProviderError('AI_NOT_CONFIGURED', 'GEMINI_API_KEY is not configured on the server.', 'gemini', 503, false);
+    }
+    const timeoutMs = Math.max(1000, Number(env.GEMINI_REQUEST_TIMEOUT_MS) || 20000);
+    return { apiKey, model: env.GEMINI_MODEL, timeoutMs };
+  }
+
+  public async getStatus(forceCheck = false): Promise<ProviderStatusInfo> {
+    return verifyGeminiConnection(forceCheck);
+  }
+
+  public async generateTurn(request: ProviderRequest): Promise<ProviderResponse> {
+    const { apiKey, model, timeoutMs } = this.assertConfigured();
+    const targetModel = request.model || model;
+    const history: any[] = Array.isArray(request.history) ? [...request.history] : [];
+
+    if (request.userMessage && request.userMessage.trim() !== '') {
+      history.push({
+        type: 'user_input',
+        content: [{ type: 'text', text: request.userMessage }],
+      });
+    }
+
+    return this.executeInteraction(apiKey, targetModel, request.timeoutMs ?? timeoutMs, history, request);
+  }
+
+  public async continueWithToolResults(
+    request: ProviderRequest,
+    toolResults: ProviderToolResult[]
+  ): Promise<ProviderResponse> {
+    const { apiKey, model, timeoutMs } = this.assertConfigured();
+    const targetModel = request.model || model;
+    const history: any[] = Array.isArray(request.history) ? [...request.history] : [];
+
+    for (const tr of toolResults) {
+      history.push({
+        type: 'function_result',
+        name: tr.name,
+        call_id: tr.callId,
+        result: typeof tr.result === 'string' ? tr.result : JSON.stringify(tr.result),
+      });
+    }
+
+    return this.executeInteraction(apiKey, targetModel, request.timeoutMs ?? timeoutMs, history, request);
+  }
+
+  private async executeInteraction(
+    apiKey: string,
+    model: string,
+    timeoutMs: number,
+    history: any[],
+    request: ProviderRequest
+  ): Promise<ProviderResponse> {
+    const client = this.clientFactory(apiKey);
+    const toolsPayload = request.tools.map((t) => ({
+      type: 'function',
+      name: t.name,
+      description: t.description,
+      parameters: t.parameters,
+    }));
+
+    const { value: interactionResult, attempts: interactionAttempts } = await withTransientRetry(
+      async () => {
+        const timeoutPromise = new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new LLMProviderError('TIMEOUT', `Gemini request exceeded ${timeoutMs}ms timeout.`, 'gemini', 504, true)), timeoutMs)
+        );
+
+        let response: any;
+        try {
+          response = await Promise.race([
+            client.interactions.create({
+              model,
+              input: history,
+              system_instruction: request.systemInstruction,
+              tools: toolsPayload.length > 0 ? toolsPayload : undefined,
+              store: false,
+              generation_config: {
+                temperature: 0.2,
+                max_output_tokens: request.maxOutputTokens ?? 2048,
+              },
+            }),
+            timeoutPromise,
+          ]);
+        } catch (err: any) {
+          throw classifyGeminiError(err);
+        }
+
+        if (!response || !Array.isArray(response.steps)) {
+          throw new LLMProviderError(
+            'MALFORMED_RESPONSE',
+            'Gemini Interactions API returned an empty or malformed response without steps.',
+            'gemini',
+            502,
+            false
+          );
+        }
+
+        if (response.status === 'failed' || response.finish_reason === 'SAFETY') {
+          throw new LLMProviderError(
+            'SAFETY_BLOCKED',
+            'Gemini interaction failed or was blocked by safety filters.',
+            'gemini',
+            400,
+            false
+          );
+        }
+
+        const updatedHistory = [...history, ...response.steps];
+        const toolCalls: ProviderToolCall[] = [];
+        const textChunks: string[] = [];
+
+        for (const step of response.steps) {
+          if (step?.type === 'function_call') {
+            if (!step.name || typeof step.arguments !== 'object' || step.arguments === null || Array.isArray(step.arguments)) {
+              throw new LLMProviderError(
+                'MALFORMED_RESPONSE',
+                `Malformed function_call step returned by Gemini for tool '${step?.name || 'unknown'}'.`,
+                'gemini',
+                502,
+                false
+              );
+            }
+            toolCalls.push({
+              id: String(step.id || `call-${toolCalls.length + 1}`),
+              name: String(step.name),
+              arguments: step.arguments as Record<string, any>,
+            });
+          } else if (step?.type === 'text' && typeof step.text === 'string') {
+            textChunks.push(step.text);
+          } else if (Array.isArray(step?.content)) {
+            for (const c of step.content) {
+              if (c?.type === 'text' && typeof c.text === 'string') {
+                textChunks.push(c.text);
+              }
+            }
+          }
+        }
+
+        const assistantText = textChunks.join('\n').trim();
+        if (toolCalls.length === 0 && !assistantText) {
+          throw new LLMProviderError(
+            'MALFORMED_RESPONSE',
+            'Gemini returned neither assistant text nor function calls.',
+            'gemini',
+            502,
+            false
+          );
+        }
+
+        return {
+          assistantText,
+          toolCalls,
+          completionStatus: toolCalls.length > 0 ? 'requires_tool_action' : 'completed',
+          finishReason: response.finish_reason || response.status,
+          usage: response.usage
+            ? {
+                inputTokens: response.usage.total_input_tokens ?? response.usage.input_tokens,
+                outputTokens: response.usage.total_output_tokens ?? response.usage.output_tokens,
+                totalTokens: response.usage.total_tokens,
+              }
+            : undefined,
+          updatedHistory,
+          model,
+          providerMetadata: { interactionStatus: response.status },
+        } as ProviderResponse;
+      },
+      { attempts: 3 }
+    );
+
+    return {
+      ...interactionResult,
+      providerMetadata: {
+        ...(interactionResult.providerMetadata || {}),
+        attempts: interactionAttempts,
+        retries: interactionAttempts - 1,
+      },
+    };
   }
 }

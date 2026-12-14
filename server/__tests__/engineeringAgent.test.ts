@@ -2,6 +2,7 @@ import { describe, it, before } from 'node:test';
 import assert from 'node:assert';
 import { initDatabase } from '../db/client.ts';
 import { processOfflineChat } from '../services/providers/offlineProvider.js';
+import { createProject } from '../services/projectService.js';
 import { getToolMetadata, toolMetadataRegistry, executeEngineeringTool } from '../tools/engineeringTools.js';
 
 describe('Prompt 05 Engineering AI Agent & Tool Execution Workflows', () => {
@@ -213,9 +214,15 @@ describe('Prompt 05 Engineering AI Agent & Tool Execution Workflows', () => {
   // --------------------------------------------------------------------------
   describe('Scenario E: Engineering report generation', () => {
     it('should execute report generation tool using saved project data and distinguish assumptions from results', () => {
-      const result = processOfflineChat([
-        { role: 'user', content: 'Generate engineering report.' }
-      ]);
+      const proj = createProject({
+        name: 'Scenario E Report Shaft',
+        description: 'Report generation test',
+        parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140' },
+      });
+      const result = processOfflineChat(
+        [{ role: 'user', content: 'Generate engineering report.' }],
+        { id: proj.id, projectId: proj.id, ...proj.parameters }
+      );
 
       assert.strictEqual(result.operationState, 'Completed');
       assert.ok(result.toolsUsed.includes('generate_engineering_report'));

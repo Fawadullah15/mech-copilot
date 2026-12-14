@@ -117,3 +117,71 @@ export const normalizeTorqueToNm = toNewtonMeters;
 export const normalizeStressToPa = toPascals;
 export const normalizeForceToN = toNewtons;
 export const normalizePowerToW = toWatts;
+
+// ─── Speed, mass and density (Phase 3 unit-system completion) ───────
+
+export const SPEED_CONVERSIONS: Record<string, number> = {
+  RPM: 1,
+  rpm: 1,
+  'rad/s': 60 / (2 * Math.PI),
+  Hz: 60,
+};
+
+export const MASS_CONVERSIONS: Record<string, number> = {
+  kg: 1,
+  g: 0.001,
+  t: 1000,
+};
+
+export const DENSITY_CONVERSIONS: Record<string, number> = {
+  'kg/m3': 1,
+  'kg/m³': 1,
+  'g/cm3': 1000,
+  'g/cm³': 1000,
+};
+
+const DIMENSION_TABLES: Record<string, Record<string, number>> = {
+  length: LENGTH_CONVERSIONS,
+  torque: TORQUE_CONVERSIONS,
+  stress: STRESS_CONVERSIONS,
+  force: FORCE_CONVERSIONS,
+  power: POWER_CONVERSIONS,
+  speed: SPEED_CONVERSIONS,
+  mass: MASS_CONVERSIONS,
+  density: DENSITY_CONVERSIONS,
+};
+
+/**
+ * Generic unit conversion within one physical dimension.
+ * Throws on incompatible or unknown units instead of guessing.
+ */
+export function convertUnit(
+  value: number,
+  fromUnit: string,
+  toUnit: string,
+  dimension: keyof typeof DIMENSION_TABLES
+): number {
+  const table = DIMENSION_TABLES[dimension];
+  const alias: Record<string, string> = { Nm: 'N·m', Nmm: 'N·mm' };
+  const from = table[alias[fromUnit] ?? fromUnit];
+  const to = table[alias[toUnit] ?? toUnit];
+  if (from === undefined || to === undefined) {
+    throw new Error(
+      `Incompatible units for ${dimension}: '${fromUnit}' -> '${toUnit}'. Supported: ${Object.keys(table).join(', ')}.`
+    );
+  }
+  if (!Number.isFinite(value)) throw new Error('Value must be finite for unit conversion.');
+  return (value * from) / to;
+}
+
+export function toRpm(value: number, unit: string): number {
+  return convertUnit(value, unit, 'RPM', 'speed');
+}
+
+export function toKilograms(value: number, unit: string): number {
+  return convertUnit(value, unit, 'kg', 'mass');
+}
+
+export function toKgPerCubicMeter(value: number, unit: string): number {
+  return convertUnit(value, unit, 'kg/m3', 'density');
+}

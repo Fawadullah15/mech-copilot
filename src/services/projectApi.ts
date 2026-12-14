@@ -82,18 +82,18 @@ export function sanitizeParametersForApi(parameters: Record<string, any>): Recor
   return clean;
 }
 
-export async function createProjectRecord(project: {
-  id: string;
+export interface CreateProjectPayload {
   name: string;
-  description: string;
-  type: string;
-  status: string;
-  progress: number;
-  lastModified: string;
-  created: string;
-  parameters: any;
-  tags: string[];
-}): Promise<Project> {
+  description?: string;
+  type?: string;
+  engineeringCategory?: string;
+  status?: string;
+  parameters?: Record<string, any>;
+  requirements?: import('../types').ProjectRequirements;
+  tags?: string[];
+}
+
+export async function createProjectRecord(project: CreateProjectPayload): Promise<Project> {
   const res = await authorizedFetch(`${API_BASE_URL}/api/projects`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -129,6 +129,7 @@ export async function updateProjectMetadataApi(
     type: string;
     engineeringCategory: string;
     status: string;
+    requirements: import('../types').ProjectRequirements;
     tags: string[];
     expectedVersion: number;
   }>
@@ -278,7 +279,11 @@ export async function runProjectAnalysisApi(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       ...payload,
-      parameters: payload.parameters ? sanitizeParametersForApi(payload.parameters) : undefined,
+      parameters: payload.parameters
+        ? (payload.analysisType && payload.analysisType !== 'shaft_structural'
+            ? payload.parameters
+            : sanitizeParametersForApi(payload.parameters))
+        : undefined,
     }),
   });
   return parseJsonResponse<AnalysisRunDTO>(res, 'Failed to save engineering analysis');

@@ -107,9 +107,39 @@ export function calculateHoleLimits(
     upperDeviationUm = itValueUm / 2;
     lowerDeviationUm = -itValueUm / 2;
   } else {
-    throw new Error(
-      `Hole letter "${letter}" is not currently in the verified ISO 286 database. Supported hole letters: H, JS.`
-    );
+    // ISO 286-1 mirror rule: hole fundamental deviations derive from the
+    // corresponding shaft letter in the verified deviation table.
+    // Clearance holes (D,E,F,G): EI = -es(shaft), ES = EI + IT.
+    // Transition/interference holes (K,M,N,P,R,S): ES = -ei(shaft) + Δ,
+    // EI = ES - IT, where Δ = ITn - IT(n-1) applies to K/M/N up to IT8
+    // and to P/R/S up to IT7 (ISO 286-1 §5.2.2).
+    const shaftRecord = SHAFT_FUNDAMENTAL_DEVIATIONS_UM[letter.toLowerCase()];
+    if (!shaftRecord) {
+      throw new Error(
+        `Hole letter "${letter}" is not currently in the verified ISO 286 database. Supported hole letters: H, JS, D, E, F, G, K, M, N, P, R, S.`
+      );
+    }
+    const fundDev = shaftRecord.values[step.stepIndex];
+    if (shaftRecord.type === 'upper') {
+      lowerDeviationUm = -fundDev;
+      upperDeviationUm = lowerDeviationUm + itValueUm;
+    } else {
+      const deltaApplies =
+        (['K', 'M', 'N'].includes(letter) && gradeNum <= 8) ||
+        (['P', 'R', 'S'].includes(letter) && gradeNum <= 7);
+      let deltaUm = 0;
+      if (deltaApplies) {
+        const prevRow = IT_TABLE_UM[`IT${gradeNum - 1}` as ToleranceGrade];
+        if (!prevRow) {
+          throw new Error(
+            `ISO 286 Δ correction for hole ${normClass} requires IT${gradeNum - 1}, which is outside the verified table.`
+          );
+        }
+        deltaUm = itValueUm - prevRow[step.stepIndex];
+      }
+      upperDeviationUm = -fundDev + deltaUm;
+      lowerDeviationUm = upperDeviationUm - itValueUm;
+    }
   }
 
   const upperDeviationMm = upperDeviationUm / 1000;

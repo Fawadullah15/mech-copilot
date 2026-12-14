@@ -64,7 +64,7 @@ describe('Backend API Tests', () => {
       method: 'POST',
       headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({
-        messages: [{ role: 'user', content: 'Calculate the required shaft diameter for 500 Nm torque' }]
+        messages: [{ role: 'user', content: 'Calculate the required shaft diameter for 500 Nm torque using AISI 4140 with safety factor 2.0' }]
       })
     });
     
@@ -108,11 +108,41 @@ describe('Backend API Tests', () => {
       env.LLM_PROVIDER = originalProvider;
     });
 
-    it('Prompt 1: "Check this shaft design."', async () => {
+    it('Prompt 1: "Check this shaft design." (returns INPUT_INCOMPLETE without project context, or runs full analysis with projectParams)', async () => {
+      const missingRes = await fetch(`${BASE_URL}/api/chat`, {
+        method: 'POST',
+        headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          messages: [{ role: 'user', content: 'Check this shaft design.' }]
+        })
+      });
+      assert.strictEqual(missingRes.status, 200);
+      const missingData = await missingRes.json();
+      assert.strictEqual(missingData.operationState, 'Waiting for Information');
+
+      const projRes = await fetch(`${BASE_URL}/api/projects`, {
+        method: 'POST',
+        headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          id: 'proj-api-chat-1',
+          name: 'API Chat Test Shaft',
+          description: 'Explicit params for chat suite',
+          type: 'Shaft Design',
+          status: 'Active',
+          progress: 50,
+          lastModified: new Date().toISOString(),
+          created: new Date().toISOString(),
+          parameters: { diameter: 47, length: 320, torque: 500, force: 12000, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140' },
+          tags: [],
+        }),
+      });
+      assert.strictEqual(projRes.status, 201);
+
       const res = await fetch(`${BASE_URL}/api/chat`, {
         method: 'POST',
         headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
+          projectId: 'proj-api-chat-1',
           messages: [{ role: 'user', content: 'Check this shaft design.' }]
         })
       });
@@ -128,6 +158,7 @@ describe('Backend API Tests', () => {
         method: 'POST',
         headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
+          projectId: 'proj-api-chat-1',
           messages: [{ role: 'user', content: 'Reduce the shaft weight.' }]
         })
       });
@@ -142,6 +173,7 @@ describe('Backend API Tests', () => {
         method: 'POST',
         headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
+          projectId: 'proj-api-chat-1',
           messages: [{ role: 'user', content: 'What diameter do I need for FoS 2.5?' }]
         })
       });
@@ -156,6 +188,7 @@ describe('Backend API Tests', () => {
         method: 'POST',
         headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
+          projectId: 'proj-api-chat-1',
           messages: [{ role: 'user', content: "Explain the current shaft's factor of safety." }]
         })
       });
@@ -170,6 +203,7 @@ describe('Backend API Tests', () => {
         method: 'POST',
         headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
+          projectId: 'proj-api-chat-1',
           messages: [{ role: 'user', content: 'Analyze this design with zero torque.' }]
         })
       });
@@ -184,6 +218,7 @@ describe('Backend API Tests', () => {
         method: 'POST',
         headers: authHeaders(authToken, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
+          projectId: 'proj-api-chat-1',
           messages: [{ role: 'user', content: 'Change the diameter to 50 mm and recalculate.' }]
         })
       });

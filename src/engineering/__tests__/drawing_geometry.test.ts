@@ -29,23 +29,47 @@ describe('2D Drawing Geometric Projection Engine Tests', () => {
     assert.strictEqual(geom.mainDia, 45);
     assert.strictEqual(geom.mainRadius, 22.5);
 
-    // Journal diameters: 90% of main diameter
-    assert.strictEqual(geom.journalDia, 40.5);
-    assert.strictEqual(geom.journalRadius, 20.25);
+    // Single-section shaft: no invented journals/gear/keyway proportions.
+    assert.strictEqual(geom.stepped, false);
+    assert.strictEqual(geom.sections.length, 1);
+    assert.strictEqual(geom.sections[0].diameterMm, 45);
+    assert.strictEqual(geom.sections[0].lengthMm, 320);
+    assert.strictEqual(geom.journalDia, 45);
+    assert.strictEqual(geom.journalLength, 0);
+    assert.strictEqual(geom.mainLength, 320);
+    assert.strictEqual(geom.chamferSize, 0);
+    assert.strictEqual(geom.filletRadius, 0);
+    assert.strictEqual(geom.keywayWidth, 0);
+    assert.strictEqual(geom.keywayDepth, 0);
+    assert.strictEqual(geom.gearWidth, 0);
+  });
 
-    // Journal length: min(length * 0.18, 50) = min(57.6, 50) = 50 mm
-    assert.strictEqual(geom.journalLength, 50);
+  it('traces explicit stepped sections without invented proportions', () => {
+    const geom = computeShaftGeometryModel({
+      ...sampleParams,
+      sections: [
+        { diameterMm: 40, lengthMm: 80 },
+        { diameterMm: 50, lengthMm: 240 },
+        { diameterMm: 40, lengthMm: 80 },
+      ],
+    } as DesignParameters);
 
-    // Main span length: total - 2 * journalLength = 320 - 100 = 220 mm
-    assert.strictEqual(geom.mainLength, 220);
-
-    // Chamfer & transition fillet
-    assert.strictEqual(geom.chamferSize, 1.5);
-    assert.strictEqual(geom.filletRadius, 2.3);
-
-    // Keyway dimensions DIN 6885-1 Form A
-    assert.strictEqual(geom.keywayWidth, 11.3);
-    assert.strictEqual(geom.keywayDepth, 4.5);
+    assert.strictEqual(geom.stepped, true);
+    assert.strictEqual(geom.totalLength, 400);
+    assert.strictEqual(geom.mainDia, 50);
+    assert.strictEqual(geom.journalDia, 40);
+    assert.strictEqual(geom.journalLength, 80);
+    assert.strictEqual(geom.rightJournalDia, 40);
+    assert.strictEqual(geom.rightJournalLength, 80);
+    assert.strictEqual(geom.mainLength, 240);
+    assert.deepStrictEqual(
+      geom.sections.map((s) => [s.xStartMm, s.xEndMm]),
+      [
+        [0, 80],
+        [80, 320],
+        [320, 400],
+      ]
+    );
   });
 
   it('calculates optimal ISO drawing scale based on shaft length and sheet bounds', () => {

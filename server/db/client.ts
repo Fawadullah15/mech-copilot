@@ -36,7 +36,11 @@ export function resolveDatabasePath(): string {
   const explicitUrl = process.env.DATABASE_URL?.trim() || env.DATABASE_URL?.trim();
   const legacyRepoDb = path.resolve(process.cwd(), 'data', 'mech-copilot.db');
 
-  if (explicitUrl && explicitUrl !== 'file:./data/mech-copilot.db' && explicitUrl !== './data/mech-copilot.db') {
+  const isPostgresUri = Boolean(
+    explicitUrl && (explicitUrl.startsWith('postgres://') || explicitUrl.startsWith('postgresql://'))
+  );
+
+  if (explicitUrl && !isPostgresUri && explicitUrl !== 'file:./data/mech-copilot.db' && explicitUrl !== './data/mech-copilot.db') {
     const filePath = explicitUrl.startsWith('file:') ? explicitUrl.slice(5) : explicitUrl;
     if (filePath !== ':memory:') {
       const resolved = path.resolve(filePath);
@@ -158,6 +162,10 @@ export function resetDatabase() {
     DROP TRIGGER IF EXISTS trg_audit_logs_no_update;
     DROP TRIGGER IF EXISTS trg_audit_logs_no_delete;
     DROP TRIGGER IF EXISTS trg_bench_ref_evidence_no_update;
+    DROP TABLE IF EXISTS project_material_selections;
+    DROP TABLE IF EXISTS agent_conversation_state;
+    DROP TABLE IF EXISTS shaft_calculation_drafts;
+    DROP TABLE IF EXISTS shaft_requirement_drafts;
     DROP TABLE IF EXISTS benchmark_reports;
     DROP TABLE IF EXISTS benchmark_corrective_actions;
     DROP TABLE IF EXISTS benchmark_engineer_assessments;

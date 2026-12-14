@@ -11,8 +11,21 @@ import {
   Play,
   Repeat,
   RotateCcw,
+  Ruler,
   SkipForward,
 } from 'lucide-react';
+import {
+  formatMeasurement,
+  measurementDelta,
+  type MeasurePoint,
+} from './measureUtils';
+import {
+  axialToSectionIndex,
+  computeAnchors,
+  computeSectionRanges,
+  type DimensionAnchor,
+  type ShaftSectionDims,
+} from './dimensionLabels';
 import type { ViewerMeshPayload, ViewerToolpathPayload } from '../../services/cadFilesApi';
 import {
   advanceSimulationTick,
@@ -50,6 +63,10 @@ interface UploadedCadViewport3DProps {
   componentKinematics?: ComponentKinematicsSpec[];
   kinematicsConfig?: AssemblyKinematicsConfig | null;
   onKinematicsRuntimeUpdate?: (states: Record<string, JointRuntimeState>) => void;
+  /** Parametric shaft sections of the active CAD model (dimension labels + picking). */
+  shaftSections?: ShaftSectionDims[] | null;
+  selectedSectionIndex?: number | null;
+  onSelectSection?: (index: number | null) => void;
 }
 
 type ViewPreset = 'Iso' | 'Front' | 'Back' | 'Top' | 'Bottom' | 'Left' | 'Right';
@@ -67,9 +84,34 @@ export const UploadedCadViewport3D: React.FC<UploadedCadViewport3DProps> = ({
   componentKinematics,
   kinematicsConfig = null,
   onKinematicsRuntimeUpdate,
+  shaftSections = null,
+  selectedSectionIndex = null,
+  onSelectSection,
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
-  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const cameraRef = useRef<THREE.PerspectiveCamera | THREE.OrthographicCamera | null>(null);
+  const perspCameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const orthoCameraRef = useRef<THREE.OrthographicCamera | null>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const gridRef = useRef<THREE.GridHelper | null>(null);
+  const preservedCameraRef = useRef<{ position: THREE.Vector3; target: THREE.Vector3 } | null>(null);
+  const axesRef = useRef<THREE.AxesHelper | null>(null);
+  const highlightGroupRef = useRef<THREE.Group | null>(null);
+  const [orthographic, setOrthographic] = useState(false);
+  const [showGrid, setShowGrid] = useState(true);
+  const [showAxes, setShowAxes] = useState(true);
+  const [showDimensions, setShowDimensions] = useState(true);
+  const [selectMode, setSelectMode] = useState(true);
+  const selectModeRef = useRef(true);
+  selectModeRef.current = selectMode;
+  const shaftSectionsRef = useRef<ShaftSectionDims[] | null>(null);
+  shaftSectionsRef.current = shaftSections;
+  const onSelectSectionRef = useRef(onSelectSection);
+  onSelectSectionRef.current = onSelectSection;
+  const showDimensionsRef = useRef(true);
+  showDimensionsRef.current = showDimensions;
+  const labelElsRef = useRef<Array<HTMLDivElement | null>>([]);
+  const anchorsRef = useRef<DimensionAnchor[]>([]);
   const controlsRef = useRef<OrbitControls | null>(null);
   const modelBoundsRef = useRef<{ center: THREE.Vector3; radius: number }>({
     center: new THREE.Vector3(),
@@ -86,6 +128,23 @@ export const UploadedCadViewport3D: React.FC<UploadedCadViewport3DProps> = ({
 
   const [wireframe, setWireframe] = useState(false);
   const [modelVisible, setModelVisible] = useState(true);
+
+  // Measurement tool: points are stored in payload millimetre coordinates
+  const [measureMode, setMeasureMode] = useState(false);
+  const [measurePoints, setMeasurePoints] = useState<MeasurePoint[]>([]);
+  const measureModeRef = useRef(false);
+  measureModeRef.current = measureMode;
+  const measureGroupRef = useRef<THREE.Group | null>(null);
+  const modelLocalGroupRef = useRef<THREE.Group | null>(null);
+
+  const clearMeasurement = () => setMeasurePoints([]);
+
+  const toggleMeasureMode = () => {
+    setMeasureMode((on) => {
+      if (on) setMeasurePoints([]);
+      return !on;
+    });
+  };
   const [showJointMarkers, setShowJointMarkers] = useState(true);
   const [hiddenComponents, setHiddenComponents] = useState<Record<string, boolean>>({});
   const [viewPreset, setViewPreset] = useState<ViewPreset>('Iso');
@@ -163,6 +222,68 @@ export const UploadedCadViewport3D: React.FC<UploadedCadViewport3DProps> = ({
       ? toolpathMovements[Math.min(simHud.currentStepIndex, toolpathMovements.length - 1)]
       : null;
 
+  const dimensionAnchors = useMemo<DimensionAnchor[]>(() => {
+    if (!shaftSections || shaftSections.length === 0 || payload.kind !== 'mesh') return [];
+    return computeAnchors(shaftSections, payload.boundingBox.min[0]);
+  }, [shaftSections, payload]);
+  anchorsRef.current = dimensionAnchors;
+
+  const fitView = () => {
+    const cam = cameraRef.current;
+    const ctrl = controlsRef.current;
+    if (!cam || !ctrl) return;
+    const { center, radius } = modelBoundsRef.current;
+    const dir = cam.position.clone().sub(ctrl.target);
+    if (dir.lengthSq() < 1e-9) dir.set(1, 0.7, 1);
+    dir.normalize().multiplyScalar(Math.max(radius * 2.4, 20));
+    cam.position.copy(center).add(dir);
+    ctrl.target.copy(center);
+    ctrl.update();
+    preservedCameraRef.current = { position: cam.position.clone(), target: ctrl.target.clone() };
+  };
+
+  const resetView = () => {
+    applyView('Iso');
+  };
+
+  const toggleOrthographic = () => {
+    const renderer = rendererRef.current;
+    const persp = perspCameraRef.current;
+    const ortho = orthoCameraRef.current;
+    const ctrl = controlsRef.current;
+    if (!renderer || !persp || !ortho || !ctrl) return;
+    const target = ctrl.target.clone();
+    const nextOrtho = !orthographic;
+    const from = nextOrtho ? persp : ortho;
+    const to = nextOrtho ? ortho : persp;
+    to.position.copy(from.position);
+    to.quaternion.copy(from.quaternion);
+    to.up.copy(from.up);
+    if (nextOrtho) {
+      const { radius } = modelBoundsRef.current;
+      const container = mountRef.current;
+      const aspect = container && container.clientHeight > 0 ? container.clientWidth / container.clientHeight : 1.6;
+      const halfH = Math.max(radius * 1.15, 10);
+      ortho.left = -halfH * aspect;
+      ortho.right = halfH * aspect;
+      ortho.top = halfH;
+      ortho.bottom = -halfH;
+      ortho.near = -10000;
+      ortho.far = 100000;
+      ortho.zoom = 1;
+      ortho.updateProjectionMatrix();
+    }
+    ctrl.dispose();
+    const next = new OrbitControls(to, renderer.domElement);
+    next.enableDamping = true;
+    next.target.copy(target);
+    next.update();
+    controlsRef.current = next;
+    cameraRef.current = to;
+    preservedCameraRef.current = { position: to.position.clone(), target: next.target.clone() };
+    setOrthographic(nextOrtho);
+  };
+
   const applyView = (preset: ViewPreset) => {
     setViewPreset(preset);
     const cam = cameraRef.current;
@@ -179,6 +300,7 @@ export const UploadedCadViewport3D: React.FC<UploadedCadViewport3DProps> = ({
     if (preset === 'Right') cam.position.set(center.x + dist, center.y, center.z);
     ctrl.target.copy(center);
     ctrl.update();
+    preservedCameraRef.current = { position: cam.position.clone(), target: ctrl.target.clone() };
   };
 
   // Simulation playback actions
@@ -251,12 +373,16 @@ export const UploadedCadViewport3D: React.FC<UploadedCadViewport3DProps> = ({
     const height = container.clientHeight || 360;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#0F172A');
+    scene.background = new THREE.Color('#F8FAFC');
 
     const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 100000);
+    perspCameraRef.current = camera;
+    const orthoCamera = new THREE.OrthographicCamera(-50, 50, 50, -50, -10000, 100000);
+    orthoCameraRef.current = orthoCamera;
     cameraRef.current = camera;
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
+    rendererRef.current = renderer;
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     container.innerHTML = '';
@@ -297,10 +423,29 @@ export const UploadedCadViewport3D: React.FC<UploadedCadViewport3DProps> = ({
     const modelLocalGroup = new THREE.Group();
     modelLocalGroup.position.set(-center.x, -center.y, -center.z);
     pivotGroup.add(modelLocalGroup);
+    modelLocalGroupRef.current = modelLocalGroup;
 
-    const grid = new THREE.GridHelper(Math.max(diag * 2, 50), 16, '#334155', '#1E293B');
+    // Measurement markers live in model-local (payload mm) space so they
+    // track the model through any pivot pose.
+    const measureGroup = new THREE.Group();
+    measureGroup.name = 'measurement-markers';
+    modelLocalGroup.add(measureGroup);
+    measureGroupRef.current = measureGroup;
+
+    const grid = new THREE.GridHelper(Math.max(diag * 2, 50), 16, '#94A3B8', '#CBD5E1');
     grid.position.set(center.x, bbox.min[1], center.z);
+    gridRef.current = grid;
     scene.add(grid);
+
+    const axes = new THREE.AxesHelper(Math.max(radius * 0.9, 10));
+    axes.position.copy(center);
+    axesRef.current = axes;
+    scene.add(axes);
+
+    const highlightGroup = new THREE.Group();
+    highlightGroup.name = 'section-highlight';
+    modelLocalGroup.add(highlightGroup);
+    highlightGroupRef.current = highlightGroup;
 
     const disposableGeometries: THREE.BufferGeometry[] = [];
     const disposableMaterials: THREE.Material[] = [];
@@ -605,9 +750,86 @@ export const UploadedCadViewport3D: React.FC<UploadedCadViewport3DProps> = ({
     }
 
     const dist = Math.max(radius * 2.4, 20);
-    camera.position.set(center.x + dist * 0.7, center.y + dist * 0.6, center.z + dist * 0.7);
-    controls.target.copy(center);
+    const preserved = preservedCameraRef.current;
+    if (preserved) {
+      // Regeneration during editing: keep the user's viewpoint (no camera jump).
+      camera.position.copy(preserved.position);
+      orthoCamera.position.copy(preserved.position);
+      controls.target.copy(preserved.target);
+    } else {
+      camera.position.set(center.x + dist * 0.7, center.y + dist * 0.6, center.z + dist * 0.7);
+      controls.target.copy(center);
+    }
     controls.update();
+
+    // Measurement picking: a pointer press+release with < 5px movement is a
+    // pick; larger movement is an orbit drag and never places a point.
+    const raycaster = new THREE.Raycaster();
+    let pointerDownPos: { x: number; y: number } | null = null;
+
+    const recordCameraState = () => {
+      if (!cameraRef.current) return;
+      preservedCameraRef.current = {
+        position: cameraRef.current.position.clone(),
+        target: controls.target.clone(),
+      };
+    };
+    controls.addEventListener('end', recordCameraState);
+
+    const handlePointerDown = (event: PointerEvent) => {
+      pointerDownPos = { x: event.clientX, y: event.clientY };
+    };
+
+    const handlePointerUp = (event: PointerEvent) => {
+      const down = pointerDownPos;
+      pointerDownPos = null;
+      if (!down || (!measureModeRef.current && !selectModeRef.current)) return;
+      const movedPx = Math.hypot(event.clientX - down.x, event.clientY - down.y);
+      if (movedPx >= 5) return;
+
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return;
+      const ndc = new THREE.Vector2(
+        ((event.clientX - rect.left) / rect.width) * 2 - 1,
+        -((event.clientY - rect.top) / rect.height) * 2 + 1
+      );
+      raycaster.setFromCamera(ndc, cameraRef.current ?? camera);
+
+      const pickTargets: THREE.Object3D[] = [];
+      rootGroup.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          let node: THREE.Object3D | null = obj;
+          let isMarker = false;
+          while (node) {
+            if (node === measureGroup) {
+              isMarker = true;
+              break;
+            }
+            node = node.parent;
+          }
+          if (!isMarker) pickTargets.push(obj);
+        }
+      });
+      const intersections = raycaster.intersectObjects(pickTargets, false);
+      if (intersections.length === 0) return;
+
+      // Convert the world-space hit back to payload millimetre coordinates
+      const local = modelLocalGroup.worldToLocal(intersections[0].point.clone());
+      if (measureModeRef.current) {
+        const point: MeasurePoint = { x: local.x, y: local.y, z: local.z };
+        setMeasurePoints((prev) => (prev.length >= 2 ? [point] : [...prev, point]));
+        return;
+      }
+      // Section selection: map the axial hit coordinate to a section range
+      const sections = shaftSectionsRef.current;
+      if (sections && sections.length > 0 && onSelectSectionRef.current) {
+        const idx = axialToSectionIndex(sections, local.x - bbox.min[0]);
+        onSelectSectionRef.current(idx);
+      }
+    };
+
+    renderer.domElement.addEventListener('pointerdown', handlePointerDown);
+    renderer.domElement.addEventListener('pointerup', handlePointerUp);
 
     let animId = 0;
     let lastTimeMs = performance.now();
@@ -712,8 +934,42 @@ export const UploadedCadViewport3D: React.FC<UploadedCadViewport3DProps> = ({
         }
       }
 
-      controls.update();
-      renderer.render(scene, camera);
+      controlsRef.current?.update();
+      const activeCam = cameraRef.current ?? camera;
+      renderer.render(scene, activeCam);
+
+      // Project dimension label anchors to screen space (imperative DOM
+      // updates; no React re-render per frame).
+      const anchors = anchorsRef.current;
+      if (anchors.length > 0) {
+        const rect = renderer.domElement.getBoundingClientRect();
+        const axisY = (bbox.min[1] + bbox.max[1]) / 2;
+        const axisZ = (bbox.min[2] + bbox.max[2]) / 2;
+        const camForward = new THREE.Vector3();
+        activeCam.getWorldDirection(camForward);
+        anchors.forEach((anchor, i) => {
+          const el = labelElsRef.current[i];
+          if (!el) return;
+          if (!showDimensionsRef.current) {
+            el.style.display = 'none';
+            return;
+          }
+          const world = modelLocalGroup.localToWorld(
+            new THREE.Vector3(anchor.position.x, axisY + anchor.position.y, axisZ + anchor.position.z)
+          );
+          const toPoint = world.clone().sub(activeCam.position);
+          const projected = world.clone().project(activeCam);
+          const behind = toPoint.dot(camForward) <= 0 || projected.z > 1 || projected.z < -1;
+          if (behind) {
+            el.style.display = 'none';
+            return;
+          }
+          const px = (projected.x * 0.5 + 0.5) * rect.width;
+          const py = (-projected.y * 0.5 + 0.5) * rect.height;
+          el.style.display = 'block';
+          el.style.transform = `translate(-50%, -50%) translate(${px.toFixed(1)}px, ${py.toFixed(1)}px)`;
+        });
+      }
     };
 
     animId = requestAnimationFrame(animate);
@@ -724,16 +980,23 @@ export const UploadedCadViewport3D: React.FC<UploadedCadViewport3DProps> = ({
       const h = container.clientHeight || 360;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
+      const aspect = w / h;
+      const halfH = (orthoCamera.top - orthoCamera.bottom) / 2 || 50;
+      orthoCamera.left = -halfH * aspect;
+      orthoCamera.right = halfH * aspect;
+      orthoCamera.updateProjectionMatrix();
       renderer.setSize(w, h);
     };
     window.addEventListener('resize', handleResize);
 
     return () => {
       window.removeEventListener('resize', handleResize);
+      renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
+      renderer.domElement.removeEventListener('pointerup', handlePointerUp);
       cancelAnimationFrame(animId);
       disposableGeometries.forEach((g) => g.dispose());
       disposableMaterials.forEach((m) => m.dispose());
-      controls.dispose();
+      controlsRef.current?.dispose();
       renderer.dispose();
     };
   }, [
@@ -750,6 +1013,95 @@ export const UploadedCadViewport3D: React.FC<UploadedCadViewport3DProps> = ({
     toolpathMovements,
     kinematicsConfig,
   ]);
+
+  // Grid / axes visibility
+  useEffect(() => {
+    if (gridRef.current) gridRef.current.visible = showGrid;
+  }, [showGrid, payload]);
+  useEffect(() => {
+    if (axesRef.current) axesRef.current.visible = showAxes;
+  }, [showAxes, payload]);
+
+  // Selected-section highlight: translucent cylinder over the section span
+  useEffect(() => {
+    const group = highlightGroupRef.current;
+    if (!group) return;
+    while (group.children.length > 0) {
+      const child = group.children[0] as THREE.Mesh;
+      group.remove(child);
+      child.geometry?.dispose();
+      const mat = child.material as THREE.Material | THREE.Material[] | undefined;
+      if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+      else mat?.dispose();
+    }
+    if (selectedSectionIndex === null || !shaftSections || payload.kind !== 'mesh') return;
+    const ranges = computeSectionRanges(shaftSections);
+    const r = ranges[selectedSectionIndex];
+    if (!r || r.lengthMm <= 0 || r.diameterMm <= 0) return;
+    const bbox = payload.boundingBox;
+    const axisY = (bbox.min[1] + bbox.max[1]) / 2;
+    const axisZ = (bbox.min[2] + bbox.max[2]) / 2;
+    const geom = new THREE.CylinderGeometry(r.radiusMm * 1.03, r.radiusMm * 1.03, r.lengthMm, 40, 1, true);
+    geom.rotateZ(Math.PI / 2); // cylinder Y axis -> shaft X axis
+    const mesh = new THREE.Mesh(
+      geom,
+      new THREE.MeshBasicMaterial({
+        color: '#F59E0B',
+        transparent: true,
+        opacity: 0.35,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    );
+    mesh.position.set(bbox.min[0] + r.midMm, axisY, axisZ);
+    mesh.renderOrder = 500;
+    group.add(mesh);
+  }, [selectedSectionIndex, shaftSections, payload]);
+
+  // Draw measurement markers + connecting line whenever picked points change
+  useEffect(() => {
+    const group = measureGroupRef.current;
+    if (!group) return;
+    while (group.children.length > 0) {
+      const child = group.children[0];
+      group.remove(child);
+      const mesh = child as THREE.Mesh;
+      mesh.geometry?.dispose();
+      const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+      if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+      else mat?.dispose();
+    }
+    if (measurePoints.length === 0) return;
+
+    const markerRadius = Math.max(modelBoundsRef.current.radius * 0.02, 0.8);
+    const colors = ['#38BDF8', '#F59E0B'];
+    measurePoints.forEach((p, i) => {
+      const marker = new THREE.Mesh(
+        new THREE.SphereGeometry(markerRadius, 16, 16),
+        new THREE.MeshBasicMaterial({ color: colors[i] || '#F59E0B', depthTest: false })
+      );
+      marker.renderOrder = 999;
+      marker.position.set(p.x, p.y, p.z);
+      group.add(marker);
+    });
+
+    if (measurePoints.length === 2) {
+      const [a, b] = measurePoints;
+      const lineGeom = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(a.x, a.y, a.z),
+        new THREE.Vector3(b.x, b.y, b.z),
+      ]);
+      const line = new THREE.Line(
+        lineGeom,
+        new THREE.LineBasicMaterial({ color: '#F59E0B', depthTest: false })
+      );
+      line.renderOrder = 998;
+      group.add(line);
+    }
+  }, [measurePoints, payload]);
+
+  const measureResult =
+    measurePoints.length === 2 ? measurementDelta(measurePoints[0], measurePoints[1]) : null;
 
   const stateBadgeClass =
     simHud.playbackState === 'playing'
@@ -790,12 +1142,67 @@ export const UploadedCadViewport3D: React.FC<UploadedCadViewport3DProps> = ({
             </button>
           ))}
           <button
-            onClick={() => applyView('Iso')}
+            onClick={fitView}
             className="px-2 py-0.5 rounded text-[10px] bg-[#1E293B] text-[#CBD5E1] hover:bg-[#334155] flex items-center gap-1"
             title="Fit Model to View"
           >
             <Maximize2 size={11} /> Fit
           </button>
+          <button
+            type="button"
+            data-testid="view-reset"
+            onClick={resetView}
+            className="px-2 py-0.5 rounded text-[10px] bg-[#1E293B] text-[#CBD5E1] hover:bg-[#334155] flex items-center gap-1"
+            title="Reset camera to isometric view"
+          >
+            <RotateCcw size={11} /> Reset
+          </button>
+          <button
+            type="button"
+            data-testid="view-ortho-toggle"
+            onClick={toggleOrthographic}
+            className={`px-2 py-0.5 rounded text-[10px] ${orthographic ? 'bg-[#2563EB] text-white' : 'bg-[#1E293B] text-[#CBD5E1] hover:bg-[#334155]'}`}
+            title="Toggle perspective / orthographic camera"
+          >
+            {orthographic ? 'Orthographic' : 'Perspective'}
+          </button>
+          <button
+            type="button"
+            data-testid="view-grid-toggle"
+            onClick={() => setShowGrid((v) => !v)}
+            className={`px-2 py-0.5 rounded text-[10px] ${showGrid ? 'bg-[#2563EB] text-white' : 'bg-[#1E293B] text-[#CBD5E1] hover:bg-[#334155]'}`}
+          >
+            Grid
+          </button>
+          <button
+            type="button"
+            data-testid="view-axes-toggle"
+            onClick={() => setShowAxes((v) => !v)}
+            className={`px-2 py-0.5 rounded text-[10px] ${showAxes ? 'bg-[#2563EB] text-white' : 'bg-[#1E293B] text-[#CBD5E1] hover:bg-[#334155]'}`}
+          >
+            Axes
+          </button>
+          {shaftSections && shaftSections.length > 0 && (
+            <>
+              <button
+                type="button"
+                data-testid="view-dimensions-toggle"
+                onClick={() => setShowDimensions((v) => !v)}
+                className={`px-2 py-0.5 rounded text-[10px] ${showDimensions ? 'bg-[#2563EB] text-white' : 'bg-[#1E293B] text-[#CBD5E1] hover:bg-[#334155]'}`}
+              >
+                Dimensions
+              </button>
+              <button
+                type="button"
+                data-testid="view-select-toggle"
+                onClick={() => setSelectMode((v) => !v)}
+                className={`px-2 py-0.5 rounded text-[10px] ${selectMode ? 'bg-[#F59E0B] text-[#0F172A] font-bold' : 'bg-[#1E293B] text-[#CBD5E1] hover:bg-[#334155]'}`}
+                title="Click a shaft section in the viewport to select it"
+              >
+                Select
+              </button>
+            </>
+          )}
           {payload.kind === 'mesh' && (
             <button
               onClick={() => setWireframe((w) => !w)}
@@ -820,10 +1227,84 @@ export const UploadedCadViewport3D: React.FC<UploadedCadViewport3DProps> = ({
             {modelVisible ? <Eye size={11} /> : <EyeOff size={11} />}
             {modelVisible ? 'Hide' : 'Show'}
           </button>
+          <button
+            type="button"
+            data-testid="measure-toggle"
+            onClick={toggleMeasureMode}
+            className={`px-2 py-0.5 rounded text-[10px] flex items-center gap-1 ${
+              measureMode ? 'bg-[#F59E0B] text-[#0F172A] font-bold' : 'bg-[#1E293B] text-[#CBD5E1] hover:bg-[#334155]'
+            }`}
+            title="Measure distance between two points on the model surface (mm)"
+          >
+            <Ruler size={11} /> Measure
+          </button>
+          {measurePoints.length > 0 && (
+            <button
+              type="button"
+              data-testid="measure-clear"
+              onClick={clearMeasurement}
+              className="px-2 py-0.5 rounded text-[10px] bg-[#1E293B] text-[#CBD5E1] hover:bg-[#334155]"
+            >
+              Clear
+            </button>
+          )}
         </div>
       </div>
 
-      <div ref={mountRef} className="w-full h-[360px]" />
+      <div className="relative w-full h-[360px]">
+        <div ref={mountRef} className={`absolute inset-0 ${measureMode ? 'cursor-crosshair' : ''}`} />
+        {dimensionAnchors.map((anchor, i) => (
+          <div
+            key={anchor.id}
+            ref={(el) => {
+              labelElsRef.current[i] = el;
+            }}
+            data-testid={`dimension-label-${anchor.id}`}
+            className="absolute left-0 top-0 pointer-events-none px-1.5 py-0.5 rounded bg-[#0F172A]/85 border border-[#38BDF8]/50 text-[#E0F2FE] text-[10px] font-mono whitespace-nowrap"
+            style={{ display: 'none' }}
+          >
+            {anchor.text}
+          </div>
+        ))}
+        {selectedSectionIndex !== null && shaftSections?.[selectedSectionIndex] && (
+          <div
+            data-testid="viewport-selected-section"
+            className="absolute left-2 bottom-2 pointer-events-none px-2 py-1 rounded bg-[#F59E0B]/90 text-[#0F172A] text-[10px] font-mono font-bold"
+          >
+            Section {selectedSectionIndex + 1} · Ø{shaftSections[selectedSectionIndex].diameterMm} ×{' '}
+            {shaftSections[selectedSectionIndex].lengthMm} mm
+          </div>
+        )}
+      </div>
+
+      {measureMode && (
+        <div
+          data-testid="measure-readout"
+          className="px-3 py-2 bg-[#162236] border-t border-[#1E2D45] text-[11px] font-mono text-[#CBD5E1] flex flex-wrap items-center gap-x-4 gap-y-1"
+        >
+          <span className="flex items-center gap-1 font-bold text-[#FBBF24]">
+            <Ruler size={12} /> Measurement
+          </span>
+          {measurePoints.length === 0 && <span>Click a point on the model surface to set point A.</span>}
+          {measurePoints.length === 1 && (
+            <span>
+              Point A set ({formatMeasurement(measurePoints[0].x)}, {formatMeasurement(measurePoints[0].y)},{' '}
+              {formatMeasurement(measurePoints[0].z)}). Click a second point to set point B.
+            </span>
+          )}
+          {measureResult && (
+            <>
+              <span>
+                Distance: <span className="font-bold text-white">{formatMeasurement(measureResult.distance)}</span>
+              </span>
+              <span>ΔX: {formatMeasurement(measureResult.dx)}</span>
+              <span>ΔY: {formatMeasurement(measureResult.dy)}</span>
+              <span>ΔZ: {formatMeasurement(measureResult.dz)}</span>
+              <span className="text-[#64748B]">Click again to start a new measurement.</span>
+            </>
+          )}
+        </div>
+      )}
 
       {/* Unified Interactive 3D Simulation & Playback Toolbar */}
       <div className="px-3 py-2.5 bg-[#162236] border-t border-[#1E2D45] space-y-2 text-[10px] font-mono text-[#CBD5E1]">

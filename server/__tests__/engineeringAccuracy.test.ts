@@ -2,6 +2,7 @@ import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { resetDatabase } from '../db/client.js';
 import { createProject } from '../services/projectService.js';
+import { analysisService } from '../services/analysisService.js';
 import { reportService } from '../services/reportService.ts';
 import { executeEngineeringTool } from '../tools/engineeringTools.ts';
 import { EngineeringAgent } from '../services/engineeringAgent.ts';
@@ -39,15 +40,19 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
       diameterMm: 45,
       lengthMm: 320,
       rpm: 1450,
-      yieldStrengthMPa: mat.yieldStrength,
-      tensileStrengthMPa: mat.tensileStrength,
-      elasticModulusGPa: mat.elasticModulus, // 205 GPa
+      yieldStrengthMPa: mat.yieldStrength!,
+      tensileStrengthMPa: mat.tensileStrength!,
+      elasticModulusGPa: mat.elasticModulus!, // 205 GPa
       targetSafetyFactor: 2.0,
       operatingTempC: 60,
       criterion: 'Von Mises',
     });
 
-    const report = reportService.compileProjectReport(project.id);
+    const savedRun = analysisService.executeAndSaveAnalysis({
+      projectId: project.id,
+      parameters: project.parameters,
+    });
+    const report = reportService.compileProjectReport(project.id, { analysisRunId: savedRun.id });
     assert.strictEqual(report.material.elasticModulusGPa, 205);
     assert.ok(
       Math.abs(report.calculations.maxDeflectionMm - expected.deflection.result.maxDeflectionMm) < 1e-6,
@@ -111,7 +116,8 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     assert.ok(offline.message.content.includes('276 MPa'), 'Offline verification must report 276 MPa yield strength');
     assert.ok(!offline.message.content.includes('655 MPa'), 'Offline verification must not substitute 655 MPa');
     assert.strictEqual(offline.engineeringResult?.inputs?.yieldStrengthMPa, 276);
-    assert.strictEqual(offline.engineeringResult?.inputs?.elasticModulusGPa, 68.9);
+    // Kaiser Aluminum rod & bar datasheet typical modulus for 6061-T6.
+    assert.strictEqual(offline.engineeringResult?.inputs?.elasticModulusGPa, 68.3);
 
     const fosExplanation = processOfflineChat(
       [{ role: 'user', content: 'Evaluate safety factor for this design.' }],
@@ -153,7 +159,7 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     const steelFatigue = getMaterialFatigueData('aisi-4140')!;
     const expectedMarin = calculateMarinFactors({
       unmodifiedEnduranceLimitMpa: steelFatigue.unmodifiedEnduranceLimitMpa,
-      sutMpa: steelMat.tensileStrength,
+      sutMpa: steelMat.tensileStrength!,
       diameterMm: steelParams.diameter,
       surfaceFinish: 'machined',
       loadingMode: 'combined',

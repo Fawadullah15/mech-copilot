@@ -164,4 +164,30 @@ export const productionApi = {
     });
     return parseJson<any>(res, 'Failed to generate production document');
   },
+  listHandoffPackets: async (projectId: string) => {
+    const res = await authorizedFetch(`${API_BASE_URL}/api/production/handoff-packets?projectId=${encodeURIComponent(projectId)}`);
+    return parseJson<{ success: boolean; packets: any[] }>(res, 'Failed to load manufacturing handoff packets');
+  },
+  createHandoffPacket: async (payload: { projectId: string; cadFileId?: string; processPlanId?: string; jobId?: string; materialId?: string; machineId?: string; countryCode?: string; title?: string }) => {
+    const res = await authorizedFetch(`${API_BASE_URL}/api/production/handoff-packets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return parseJson<{ success: boolean; packet: any }>(res, 'Failed to create manufacturing handoff packet');
+  },
+  approveHandoffPacket: async (packetId: string, notes?: string) => {
+    const res = await authorizedFetch(`${API_BASE_URL}/api/production/handoff-packets/${encodeURIComponent(packetId)}/approve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ notes }),
+    });
+    return parseJson<{ success: boolean; packet: any }>(res, 'Failed to approve manufacturing handoff packet');
+  },
+  generateHandoffPacketReport: async (packetId: string) => {
+    const res = await authorizedFetch(`${API_BASE_URL}/api/production/handoff-packets/${encodeURIComponent(packetId)}/report`, {
+      method: 'POST',
+    });
+    return parseJson<{ success: boolean; packet: any }>(res, 'Failed to generate handoff packet report');
+  },
 };

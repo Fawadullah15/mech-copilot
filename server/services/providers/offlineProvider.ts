@@ -1,4 +1,5 @@
 import { getToolMetadata } from '../../tools/engineeringTools.ts';
+import { validateEngineeringInputsForMethod } from '../../../src/engineering/index.ts';
 import { ChatMessage } from '../../types/api.ts';
 import {
   LLMProviderResult,
@@ -66,21 +67,63 @@ export function processOfflineChat(
       workspaceIds: execCtx?.workspaceIds,
       parameters: projectParams,
     });
-  const params = {
-    torque: 500,
-    force: 12000,
-    diameter: 47,
-    length: 320,
-    rpm: 1450,
-    safetyFactor: 2.0,
-    temperature: 60,
-    criterion: 'Von Mises',
-    materialId: 'aisi-4140',
-    ...(projectParams || {})
+  const params: Record<string, any> = {
+    ...(projectParams || {}),
   };
 
-  const activeMat = resolveEngineeringMaterial(params.materialId);
-  if (!activeMat) {
+  // Extract explicitly stated user parameters from conversation text (never invent defaults)
+  const combinedUserText = messages
+    .filter((m) => m.role === 'user')
+    .map((m) => m.content)
+    .join(' ')
+    .toLowerCase();
+  if (!params.materialId && combinedUserText.includes('aisi 4140')) params.materialId = 'aisi-4140';
+  if (!params.materialId && combinedUserText.includes('aisi 1045')) params.materialId = 'aisi-1045';
+  if (!params.materialId && combinedUserText.includes('6061')) params.materialId = 'al-6061-t6';
+  if (params.torque === undefined) {
+    const mT = combinedUserText.match(/(\d+(?:\.\d+)?)\s*(?:n[\s·*]?m|nm)/i);
+    if (mT) params.torque = Number(mT[1]);
+  }
+  if (params.rpm === undefined) {
+    const mR = combinedUserText.match(/(\d+(?:\.\d+)?)\s*rpm/i);
+    if (mR) params.rpm = Number(mR[1]);
+  }
+  if (params.length === undefined) {
+    const mL = combinedUserText.match(/(?:span|length)\s*(?:of\s*)?(\d+(?:\.\d+)?)\s*mm/i);
+    if (mL) params.length = Number(mL[1]);
+  }
+  if (params.force === undefined) {
+    const mF = combinedUserText.match(/(?:radial\s*)?force\s*(?:of\s*)?(\d+(?:\.\d+)?)\s*n\b/i);
+    if (mF) params.force = Number(mF[1]);
+  }
+  if (params.safetyFactor === undefined) {
+    const mS = combinedUserText.match(/(?:safety\s*factor|fos)\s*(?:of\s*)?(\d+(?:\.\d+)?)/i);
+    if (mS) params.safetyFactor = Number(mS[1]);
+  }
+
+  const buildIncompleteResponse = (missingList: Array<{ parameter: string; expectedUnit: string; reason: string }>): LLMProviderResult => ({
+    message: {
+      role: 'assistant',
+      content:
+        `### ⚠️ INPUT_INCOMPLETE — Missing Required Engineering Parameters\n\n` +
+        `Cannot execute deterministic calculation without explicit values for:\n` +
+        missingList.map((m) => `- **${m.parameter}** (${m.expectedUnit}): ${m.reason}`).join('\n'),
+    },
+    toolsUsed: [],
+    toolExecutionLogs: [],
+    operationState: 'Waiting for Information',
+    requirements: {
+      identified: params,
+      missing: missingList.map((m) => `${m.parameter} (${m.expectedUnit})`),
+      assumptions: [],
+    },
+    provider: 'offline',
+    providerStatus: 'INPUT_INCOMPLETE',
+    model: 'Deterministic Physics Kernel v2.4',
+  });
+
+  const activeMat = params.materialId ? resolveEngineeringMaterial(params.materialId) : null;
+  if (params.materialId && !activeMat) {
     return {
       message: {
         role: 'assistant',
@@ -95,10 +138,10 @@ export function processOfflineChat(
     };
   }
 
-  const yieldStrength = activeMat.yieldStrength;
-  const tensileStrength = activeMat.tensileStrength;
-  const elasticModulus = activeMat.elasticModulus;
-  const materialDisplayName = activeMat.name;
+  const yieldStrength = activeMat?.yieldStrength;
+  const tensileStrength = activeMat?.tensileStrength;
+  const elasticModulus = activeMat?.elasticModulus;
+  const materialDisplayName = activeMat?.name || 'Unspecified Material';
 
   // 1. Check for explicit unsupported calculation queries
   if (
@@ -389,7 +432,7 @@ export function processOfflineChat(
       tensileStrengthMPa: tensileStrength,
       elasticModulusGPa: elasticModulus,
       targetSafetyFactor: requestedFoS,
-      operatingTempC: params.temperature,
+      operatingTempC: params.temperature ?? 20,
       criterion: params.criterion || 'Von Mises',
     })).rawResult;
     const parsedAnalysis = JSON.parse(rawAnalysis);
@@ -894,6 +937,14 @@ export function processOfflineChat(
     !isDiaChange;
 
   if (isRequiredDiameterQuery) {
+    const reqFoS = requestedFoS ?? params.safetyFactor;
+    if (params.torque === undefined || yieldStrength === undefined || reqFoS === undefined) {
+      return buildIncompleteResponse([
+        ...(params.torque === undefined ? [{ parameter: 'torque', expectedUnit: 'N·m', reason: 'Applied torque is required for diameter sizing.' }] : []),
+        ...(yieldStrength === undefined ? [{ parameter: 'materialId', expectedUnit: 'catalog_id', reason: 'Certified material yield strength is required for diameter sizing.' }] : []),
+        ...(reqFoS === undefined ? [{ parameter: 'safetyFactor', expectedUnit: 'x', reason: 'Target factor of safety is required for diameter sizing.' }] : []),
+      ]);
+    }
     const rawResult = runOfflineTool(
       'calculate_required_shaft_diameter',
       JSON.stringify({
@@ -902,7 +953,7 @@ export function processOfflineChat(
         lengthMm: params.length,
         yieldStrengthMPa: yieldStrength,
         elasticModulusGPa: elasticModulus,
-        safetyFactor: requestedFoS,
+        safetyFactor: reqFoS,
         criterion: params.criterion || 'Von Mises'
       })
     ).rawResult;
@@ -949,6 +1000,14 @@ export function processOfflineChat(
 
   // 5. Routing: Factor of safety explanation
   if (query.includes('factor of safety') || query.includes('safety factor') || query.includes('fos')) {
+    const check = validateEngineeringInputsForMethod('shaft_structural', params);
+    if (!check.valid || !activeMat || yieldStrength === undefined) {
+      return buildIncompleteResponse(
+        !check.valid
+          ? check.missingParameters
+          : [{ parameter: 'materialId', expectedUnit: 'catalog_id', reason: 'Certified material yield strength is required to evaluate factor of safety.' }]
+      );
+    }
     const d_m = params.diameter / 1000;
     const L_m = params.length / 1000;
     const M_Nm = (params.force * L_m) / 4;
@@ -1020,6 +1079,15 @@ export function processOfflineChat(
       }
     }
 
+    const check = validateEngineeringInputsForMethod('shaft_structural', params);
+    if (!check.valid || !activeMat || yieldStrength === undefined || tensileStrength === undefined || elasticModulus === undefined) {
+      return buildIncompleteResponse(
+        !check.valid
+          ? check.missingParameters
+          : [{ parameter: 'materialId', expectedUnit: 'catalog_id', reason: 'Certified material properties are required.' }]
+      );
+    }
+
     const rawResult = runOfflineTool(
       'run_full_shaft_analysis',
       JSON.stringify({
@@ -1032,8 +1100,8 @@ export function processOfflineChat(
         tensileStrengthMPa: tensileStrength,
         elasticModulusGPa: elasticModulus,
         targetSafetyFactor: params.safetyFactor,
-        operatingTempC: params.temperature,
-        criterion: 'Von Mises'
+        operatingTempC: params.temperature ?? 20,
+        criterion: params.criterion || 'Von Mises'
       })
     ).rawResult;
     const parsed = JSON.parse(rawResult);
@@ -1047,7 +1115,7 @@ export function processOfflineChat(
       `#### Analytical Results:\n` +
       `- **Von Mises Equivalent Stress:** **${parsed.equivalentStressMPa !== undefined ? parsed.equivalentStressMPa.toFixed(1) : 'N/A'} MPa**\n` +
       `- **Yield Strength ($S_y$):** ${yieldStrength} MPa\n` +
-      `- **Factor of Safety ($n$):** **${parsed.safetyFactor !== undefined ? parsed.safetyFactor.toFixed(2) : 'N/A'}x** (Target: ${params.safetyFactor.toFixed(1)}x)\n` +
+      `- **Factor of Safety ($n$):** **${parsed.safetyFactor !== undefined ? parsed.safetyFactor.toFixed(2) : 'N/A'}x** (Target: ${Number(params.safetyFactor).toFixed(1)}x)\n` +
       `- **Max Centerline Deflection:** **${parsed.maxDeflectionMm !== undefined ? parsed.maxDeflectionMm.toFixed(3) : 'N/A'} mm**\n` +
       `- **Overall Status:** **${parsed.overallStatus ? parsed.overallStatus.toUpperCase() : 'UNAVAILABLE'}**\n\n` +
       (pendingParamProposal
@@ -1133,10 +1201,10 @@ export function processOfflineChat(
   // 8. Fallback
   const content = `I have received your inquiry: **"${lastUserMsg}"**.\n\n` +
     `**Current Active Engineering Parameters:**\n` +
-    `- **Shaft Dimensions:** ⌀${params.diameter} mm × ${params.length} mm\n` +
-    `- **Operating Load:** ${params.torque} N·m torque, ${params.force} N radial force @ ${params.rpm} RPM\n` +
-    `- **Material:** ${materialDisplayName} ($S_y = ${yieldStrength}\\text{ MPa}$)\n` +
-    `- **Target Safety Factor:** ${params.safetyFactor.toFixed(1)}x\n\n` +
+    `- **Shaft Dimensions:** ⌀${params.diameter ?? 'Not specified'} mm × ${params.length ?? 'Not specified'} mm\n` +
+    `- **Operating Load:** ${params.torque ?? 'Not specified'} N·m torque, ${params.force ?? 'Not specified'} N radial force @ ${params.rpm ?? 'Not specified'} RPM\n` +
+    `- **Material:** ${materialDisplayName} ($S_y = ${yieldStrength ?? 'Not specified'}\\text{ MPa}$)\n` +
+    `- **Target Safety Factor:** ${params.safetyFactor !== undefined ? `${Number(params.safetyFactor).toFixed(1)}x` : 'Not specified'}\n\n` +
     `Ask me to **check the shaft design**, **calculate required diameter**, **evaluate fatigue margins**, or **suggest material upgrades**.`;
 
   return {

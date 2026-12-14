@@ -26,24 +26,20 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
   // PHASE 3 - TEST 1: Create and Analyze a Shaft
   // ==========================================================================
   describe('TEST 1: Create and Analyze a Shaft', () => {
-    it('understands requirements, identifies missing conditions, executes 10 tools, sizes geometry, validates and saves', async () => {
+    it('creates the project with only identified inputs and requests the missing span and radial load instead of inventing them', async () => {
+      // The prompt omits bearing span and radial load. Phase 5 honesty rules:
+      // the agent must not substitute a 320 mm span or 2500 N load, so the
+      // workflow stops at INPUT_INCOMPLETE after creating the Draft project.
       const userPrompt = 'Create a new shaft design project. The shaft must transmit 500 Nm torque at 1450 RPM. Use AISI 4140 steel and a factor of safety of 2. Generate the 3D model and complete the supported engineering analysis.';
       const agent = new EngineeringAgent();
       const result = agent.executeWorkflow(userPrompt);
 
-      assert.equal(result.operationState, 'Completed');
-      assert.ok(result.toolsUsed.length >= 8, `Expected at least 8 tools, got ${result.toolsUsed.length}`);
+      assert.equal(result.operationState, 'Waiting for Information');
       assert.ok(result.toolsUsed.includes('create_project'));
-      assert.ok(result.toolsUsed.includes('set_torque'));
-      assert.ok(result.toolsUsed.includes('set_operating_speed'));
-      assert.ok(result.toolsUsed.includes('select_material'));
-      assert.ok(result.toolsUsed.includes('calculate_required_diameter'));
-      assert.ok(result.toolsUsed.includes('create_shaft_geometry'));
-      assert.ok(result.toolsUsed.includes('run_complete_shaft_analysis'));
-      assert.ok(result.toolsUsed.includes('validate_design_results'));
-      assert.ok(result.toolsUsed.includes('save_project'));
+      assert.ok(!result.toolsUsed.includes('create_shaft_geometry'), 'no geometry from invented dimensions');
+      assert.ok(!result.toolsUsed.includes('run_complete_shaft_analysis'), 'no analysis from invented loads');
 
-      // Verify active project created in SQLite
+      // Verify the project was created in SQLite with only the stated inputs
       const projects = getAllProjects();
       assert.ok(projects.length > 0);
       const latest = projects[0];
@@ -51,14 +47,17 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
       assert.equal(latest.parameters.rpm, 1450);
       assert.equal(latest.parameters.materialId, 'aisi-4140');
       assert.equal(latest.parameters.safetyFactor, 2.0);
+      assert.equal(latest.parameters.length, undefined, 'span must not be invented');
+      assert.equal(latest.parameters.force, undefined, 'radial load must not be invented');
+      assert.equal(latest.parameters.diameter, undefined, 'diameter must not be invented');
 
-      // Verify engineering summary contains numerical values
+      // The response names the missing inputs and makes no PASS claim
       const content = result.message.content;
-      assert.ok(content.includes('500 N·m') || content.includes('500 N*m'));
-      assert.ok(content.includes('1450 RPM'));
-      assert.ok(content.includes('AISI 4140'));
-      assert.ok(content.includes('Von Mises'));
-      assert.ok(content.includes('PASS'));
+      assert.ok(content.includes('Missing Required Engineering Inputs'));
+      assert.ok(content.includes('length / bearing span'));
+      assert.ok(content.includes('radial force'));
+      assert.ok(!content.includes('PASS'), 'no pass verdict without complete inputs');
+      assert.ok(result.requirements?.missing.some((m: string) => m.includes('span')));
     });
   });
 
@@ -504,6 +503,8 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
       const L = 320;
       const Sy = 655;
 
+      // Full explicit inputs: tensile strength, elastic modulus and target
+      // safety factor are required inputs, not defaults.
       const rawResult = executeEngineeringTool('run_complete_shaft_analysis', JSON.stringify({
         diameterMm: d,
         lengthMm: L,
@@ -511,6 +512,9 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
         radialForceN: F,
         rpm: 1450,
         yieldStrengthMPa: Sy,
+        tensileStrengthMPa: 1020,
+        elasticModulusGPa: 205,
+        targetSafetyFactor: 2.0,
       }));
 
       const parsed = JSON.parse(rawResult);
@@ -547,19 +551,39 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
   // ==========================================================================
   describe('Offline Chat Provider Routing to Engineering Agent', () => {
     it('seamlessly routes natural language engineering prompt through processOfflineChat', () => {
+      // Same prompt as Test 1: span and radial load are missing, so the
+      // honest outcome is a Draft project plus a request for those inputs.
       const result = processOfflineChat([
         { role: 'user', content: 'Create a new shaft design project. The shaft must transmit 500 Nm torque at 1450 RPM. Use AISI 4140 steel and a factor of safety of 2. Generate the 3D model and complete the supported engineering analysis.' },
       ]);
 
-      assert.equal(result.operationState, 'Completed');
-      assert.ok(result.toolsUsed.length >= 8);
-      assert.ok(result.message.content.includes('Autonomous Shaft Design Workflow Completed'));
+      assert.equal(result.operationState, 'Waiting for Information');
+      assert.ok(result.toolsUsed.includes('create_project'));
+      assert.ok(result.message.content.includes('length / bearing span'));
+      assert.ok(result.message.content.includes('radial force'));
     });
 
     it('seamlessly routes material comparison prompt through processOfflineChat', () => {
-      const result = processOfflineChat([
-        { role: 'user', content: 'Compare AISI 1045 and AISI 4140 for this shaft and use the more suitable material.' },
-      ]);
+      // Seed a complete project and bind it to the conversation: comparison
+      // recalculates against real project inputs, never a substituted case.
+      const proj = createProject({
+        name: 'Prompt09 Offline Material Comparison Project',
+        parameters: {
+          materialId: 'aisi-4140',
+          diameter: 45,
+          length: 320,
+          torque: 500,
+          force: 2500,
+          rpm: 1450,
+          safetyFactor: 2.0,
+        },
+      } as any);
+      const result = processOfflineChat(
+        [
+          { role: 'user', content: 'Compare AISI 1045 and AISI 4140 for this shaft and use the more suitable material.' },
+        ],
+        { id: proj.id, projectId: proj.id, ...proj.parameters }
+      );
 
       assert.equal(result.operationState, 'Completed');
       assert.ok(result.message.content.includes('Comparative Material Analysis'));

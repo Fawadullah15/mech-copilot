@@ -557,7 +557,7 @@ export const EngineeringViewport3D: React.FC<EngineeringViewport3DProps> = ({
       const isSelected = selectedComponent?.id === partId;
       const isHovered = hoveredPart === partId;
 
-      if (effectiveShadingMode === 'stress') {
+      if (effectiveShadingMode === 'stress' && selectedMaterial.yieldStrength) {
         const stressRatio = Math.min(equivalentStress / selectedMaterial.yieldStrength, 1.2);
         const stressColor = stressRatio > 1.0 ? 0xDC2626 : stressRatio > 0.75 ? 0xD97706 : 0x2563EB;
         return new THREE.MeshStandardMaterial({
@@ -952,10 +952,9 @@ export const EngineeringViewport3D: React.FC<EngineeringViewport3DProps> = ({
   };
 
   const viewPresets: ViewPreset[] = ['Iso', 'Front', 'Side', 'Top', 'Back', 'Bottom'];
-  const stressRatioPct = Math.min(
-    Math.round((equivalentStress / Math.max(selectedMaterial.yieldStrength, 1)) * 100),
-    100
-  );
+  const stressRatioPct = selectedMaterial.yieldStrength
+    ? Math.min(Math.round((equivalentStress / Math.max(selectedMaterial.yieldStrength, 1)) * 100), 100)
+    : 0;
 
   return (
     <div className="flex-1 w-full h-full flex flex-col bg-[#F8FAFC] dark:bg-[#0F1929] overflow-hidden select-none min-h-0 min-w-0">
@@ -1462,8 +1461,8 @@ export const EngineeringViewport3D: React.FC<EngineeringViewport3DProps> = ({
               <div className="w-44 h-2 rounded-full bg-gradient-to-r from-[#2563EB] via-[#D97706] to-[#DC2626] mb-1" />
               <div className="flex justify-between text-[#64748B] text-[9px] tabular-nums">
                 <span>0 MPa</span>
-                <span>{(selectedMaterial.yieldStrength * 0.75).toFixed(0)} MPa</span>
-                <span>{selectedMaterial.yieldStrength} MPa</span>
+                <span>{selectedMaterial.yieldStrength ? `${(selectedMaterial.yieldStrength * 0.75).toFixed(0)} MPa` : 'Sy n/a'}</span>
+                <span>{selectedMaterial.yieldStrength ? `${selectedMaterial.yieldStrength} MPa` : 'not sourced'}</span>
               </div>
             </div>
           )}

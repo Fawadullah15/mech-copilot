@@ -88,7 +88,18 @@ export interface OcpAnalysisResponse {
   error?: string;
   reason?: string;
   sourceUnits?: string;
+  sourceLengthUnit?: string;
   unitScaleToMm?: number;
+  limits?: {
+    maxSolidsAnalyzed: number;
+    maxTriangles: number;
+  };
+  truncation?: {
+    solidsTruncated: boolean;
+    trianglesTruncated: boolean;
+    solidsTotal: number;
+    solidsAnalyzed: number;
+  };
   isValidBrep?: boolean;
   validityIssues?: string[];
   solidCount?: number;
@@ -129,6 +140,40 @@ export interface OcpAnalysisResponse {
   faceTriangleRanges?: OcpFaceRange[];
 }
 
+function parseFirstJsonObject<T>(stdout: string): T {
+  const trimmed = stdout.trim();
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    // OCCT can emit transfer statistics around the JSON payload on some
+    // platforms. Parse the first complete JSON object and ignore kernel
+    // chatter outside it; malformed payloads still fail below.
+    const start = stdout.indexOf('{');
+    if (start === -1) throw new Error('Worker stdout did not contain a JSON object');
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = start; i < stdout.length; i++) {
+      const ch = stdout[i];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') inString = true;
+      else if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          return JSON.parse(stdout.slice(start, i + 1)) as T;
+        }
+      }
+    }
+    throw new Error('Worker stdout contained an incomplete JSON object');
+  }
+}
+
 export function resolveCadWorkerPython(): string {
   const explicit = process.env.CAD_WORKER_PYTHON?.trim();
   if (explicit && fs.existsSync(explicit)) return explicit;
@@ -139,7 +184,12 @@ export function resolveCadWorkerPython(): string {
   const unixVenv = path.resolve(process.cwd(), 'server', 'workers', '.venv', 'bin', 'python');
   if (fs.existsSync(unixVenv)) return unixVenv;
 
-  return process.platform === 'win32' ? 'python' : 'python3';
+  if (process.platform === 'win32') return 'python';
+  if (process.env.VIRTUAL_ENV) {
+    const venvPy = path.join(process.env.VIRTUAL_ENV, 'bin', 'python');
+    if (fs.existsSync(venvPy)) return venvPy;
+  }
+  return 'python3';
 }
 
 export function runOcpWorkerSync(
@@ -150,7 +200,7 @@ export function runOcpWorkerSync(
   try {
     const workerScript = path.resolve(process.cwd(), 'server', 'workers', 'cad_geometry_worker.py');
     const pythonCmd = resolveCadWorkerPython();
-    const res = spawnSync(pythonCmd, ['-I', workerScript], {
+    const res = spawnSync(pythonCmd, ['-E', workerScript], {
       input: JSON.stringify({
         filePath,
         format,
@@ -163,7 +213,7 @@ export function runOcpWorkerSync(
       windowsHide: true,
     });
     if (res.error || !res.stdout) return null;
-    return JSON.parse(res.stdout.trim()) as OcpAnalysisResponse;
+    return parseFirstJsonObject<OcpAnalysisResponse>(res.stdout);
   } catch {
     return null;
   }
@@ -190,9 +240,14 @@ async function runOcpWorkerViaHttp(
 
   try {
     const endpoint = new URL('/analyze', workersBaseUrl);
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const workerSecret = process.env.CAD_WORKER_SECRET?.trim();
+    if (workerSecret) {
+      headers['x-cad-worker-secret'] = workerSecret;
+    }
     const res = await fetch(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         fileContentBase64: fileBuffer.toString('base64'),
         format,
@@ -236,7 +291,7 @@ export function runOcpWorkerAsync(
     const pythonCmd = resolveCadWorkerPython();
     const timeoutMs = options?.timeoutMs ?? 30000;
 
-    const child = spawn(pythonCmd, ['-I', workerScript], {
+    const child = spawn(pythonCmd, ['-E', workerScript], {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
@@ -308,7 +363,7 @@ export function runOcpWorkerAsync(
         return;
       }
       try {
-        resolve(JSON.parse(stdout.trim()) as OcpAnalysisResponse);
+        resolve(parseFirstJsonObject<OcpAnalysisResponse>(stdout));
       } catch {
         reject(new Error(`Invalid JSON from geometry worker: ${stdout.slice(0, 200)}`));
       }
@@ -320,6 +375,235 @@ export function runOcpWorkerAsync(
         format,
         maxTriangles: options?.maxTriangles ?? 120000,
         deepInspect: options?.deepInspect ?? true,
+      })
+    );
+    child.stdin.end();
+  });
+}
+
+export interface ShaftSectionSpec {
+  sectionId?: string;
+  diameterMm: number;
+  lengthMm: number;
+  provenance?: 'USER_PROVIDED' | 'IMPORTED' | 'CONFIRMED_ASSUMPTION' | 'ENGINEERING_SELECTED';
+}
+
+export interface OcpShaftGenerationRequest {
+  geometryType: 'solid_shaft';
+  unit: 'mm';
+  sections: ShaftSectionSpec[];
+  features?: any[];
+  maxTriangles?: number;
+}
+
+export interface OcpShaftGenerationResponse {
+  available: boolean;
+  ok?: boolean;
+  reason?: string;
+  error?: string;
+  kernelVersion?: string;
+  geometryType?: 'solid_shaft';
+  unit?: 'mm';
+  validationStatus?: 'VALIDATED' | 'FAILED';
+  isValidBrep?: boolean;
+  validityIssues?: string[];
+  solidCount?: number;
+  shellCount?: number;
+  faceCount?: number;
+  edgeCount?: number;
+  vertexCount?: number;
+  volumeMm3?: number;
+  analyticalVolumeMm3?: number;
+  volumeRelativeError?: number;
+  surfaceAreaMm2?: number;
+  centerOfMass?: [number, number, number];
+  boundingBox?: {
+    min: [number, number, number];
+    max: [number, number, number];
+    dimensions: [number, number, number];
+    center: [number, number, number];
+  };
+  totalLengthMm?: number;
+  maxDiameterMm?: number;
+  minDiameterMm?: number;
+  sectionCount?: number;
+  featureResults?: Array<{
+    featureId: string;
+    type: string;
+    operation: string;
+    success: boolean;
+    measuredDimensions: Record<string, any>;
+  }>;
+  stepExport?: {
+    format: 'STEP';
+    unit: 'MM';
+    byteLength: number;
+    reimportVerified: boolean;
+    reimportedValidBrep: boolean;
+    reimportedSolidCount: number;
+    reimportedVolumeMm3: number;
+  };
+  stepBase64?: string;
+  stlExport?: {
+    format: 'STL';
+    unit: 'MM';
+    encoding: 'binary';
+    byteLength: number;
+    triangleCount: number;
+    linearDeflectionMm: number;
+    angularDeflectionRad: number;
+    roundTripVerified: boolean;
+    roundTripVolumeMm3: number;
+    volumeRelativeError: number;
+    boundingBoxDimensions: [number, number, number];
+  };
+  stlBase64?: string;
+  tessellation?: {
+    linearDeflectionMm: number;
+    angularDeflectionRad: number;
+    triangleCount: number;
+    positions: number[];
+    faceTriangleRanges: Array<{
+      faceIndex: number;
+      surfaceType: string;
+      triangleStart: number;
+      triangleCount: number;
+    }>;
+  };
+}
+
+export function generateShaftViaOcpWorkerSync(
+  req: OcpShaftGenerationRequest,
+  options?: { timeoutMs?: number }
+): OcpShaftGenerationResponse {
+  const workerScript = path.resolve(process.cwd(), 'server', 'workers', 'cad_geometry_worker.py');
+  const pythonCmd = resolveCadWorkerPython();
+  const res = spawnSync(pythonCmd, ['-E', workerScript], {
+    input: JSON.stringify({
+      action: 'generate_shaft',
+      geometryType: req.geometryType,
+      unit: req.unit,
+      sections: req.sections.map((s) => ({
+        ...(s.sectionId ? { sectionId: s.sectionId } : {}),
+        diameterMm: s.diameterMm,
+        lengthMm: s.lengthMm,
+      })),
+      features: req.features || [],
+      maxTriangles: req.maxTriangles ?? 120000,
+    }),
+    encoding: 'utf8',
+    timeout: options?.timeoutMs ?? 30000,
+    maxBuffer: 50 * 1024 * 1024,
+    windowsHide: true,
+  });
+  if (res.error) {
+    throw res.error;
+  }
+  if (!res.stdout || !res.stdout.trim()) {
+    throw new Error(res.stderr?.trim() || `CAD generation worker exited with status ${res.status}`);
+  }
+  return parseFirstJsonObject<OcpShaftGenerationResponse>(res.stdout);
+}
+
+export function generateShaftViaOcpWorker(
+  req: OcpShaftGenerationRequest,
+  options?: { timeoutMs?: number; signal?: AbortSignal }
+): Promise<OcpShaftGenerationResponse> {
+  return new Promise((resolve, reject) => {
+    const workerScript = path.resolve(process.cwd(), 'server', 'workers', 'cad_geometry_worker.py');
+    const pythonCmd = resolveCadWorkerPython();
+    const timeoutMs = options?.timeoutMs ?? 30000;
+
+    const child = spawn(pythonCmd, ['-E', workerScript], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (options?.signal) {
+        options.signal.removeEventListener('abort', onAbort);
+      }
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      child.kill('SIGTERM');
+      reject(new Error('PROCESSING_CANCELLED: CAD generation worker aborted'));
+    };
+
+    if (options?.signal) {
+      if (options.signal.aborted) {
+        onAbort();
+        return;
+      }
+      options.signal.addEventListener('abort', onAbort);
+    }
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      child.kill('SIGTERM');
+      reject(new Error(`PROCESSING_TIMEOUT: CAD generation kernel exceeded ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString('utf8');
+      if (stdout.length > 50 * 1024 * 1024) {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          child.kill('SIGTERM');
+          reject(new Error('CAD generation worker output exceeded 50 MB buffer limit'));
+        }
+      }
+    });
+
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString('utf8');
+    });
+
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    });
+
+    child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (!stdout.trim()) {
+        reject(new Error(stderr.trim() || `CAD generation worker exited with code ${code}`));
+        return;
+      }
+      try {
+        resolve(parseFirstJsonObject<OcpShaftGenerationResponse>(stdout));
+      } catch {
+        reject(new Error(`Invalid JSON from CAD generation worker: ${stdout.slice(0, 200)}`));
+      }
+    });
+
+    child.stdin.write(
+      JSON.stringify({
+        action: 'generate_shaft',
+        geometryType: req.geometryType,
+        unit: req.unit,
+        sections: req.sections.map((s) => ({
+          ...(s.sectionId ? { sectionId: s.sectionId } : {}),
+          diameterMm: s.diameterMm,
+          lengthMm: s.lengthMm,
+        })),
+        features: req.features || [],
+        maxTriangles: req.maxTriangles ?? 120000,
       })
     );
     child.stdin.end();

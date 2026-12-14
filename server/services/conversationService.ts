@@ -86,9 +86,10 @@ export function addMessage(conversationId: string, message: any) {
   const stmt = db.prepare(`
     INSERT INTO messages (
       id, conversationId, role, content, timestamp, type, structuredData, actions,
-      reasoningChain, saved, engineeringResult, operation_state, tool_execution_logs, requirements, proposed_change
+      reasoningChain, saved, engineeringResult, operation_state, tool_execution_logs, requirements, proposed_change,
+      prose_verification
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   stmt.run(
     message.id,
@@ -105,7 +106,8 @@ export function addMessage(conversationId: string, message: any) {
     message.operationState || null,
     message.toolExecutionLogs ? JSON.stringify(message.toolExecutionLogs) : null,
     message.requirements ? JSON.stringify(message.requirements) : null,
-    message.proposedChange ? JSON.stringify(message.proposedChange) : null
+    message.proposedChange ? JSON.stringify(message.proposedChange) : null,
+    message.proseVerification ? JSON.stringify(message.proseVerification) : null
   );
   db.prepare('UPDATE conversations SET updated_at = ? WHERE id = ?;').run(new Date().toISOString(), conversationId);
   return message;
@@ -127,5 +129,6 @@ function mapMessageFromDb(row: any) {
     ...(row.tool_execution_logs ? { toolExecutionLogs: JSON.parse(row.tool_execution_logs) } : {}),
     ...(row.requirements ? { requirements: JSON.parse(row.requirements) } : {}),
     ...(row.proposed_change ? { proposedChange: JSON.parse(row.proposed_change) } : {}),
+    ...(row.prose_verification ? { proseVerification: JSON.parse(row.prose_verification) } : {}),
   };
 }

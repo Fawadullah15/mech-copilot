@@ -1,6 +1,8 @@
 node_modules/
 dist/
 server/workers/.venv/
+__pycache__/
+*.py[cod]
 .env
 .env.*
 !.env.example
@@ -22,3 +24,5 @@ capture_*.cjs
 !screenshots/*.png
 
 api/_bundle.mjs
+
+api/index.mjs

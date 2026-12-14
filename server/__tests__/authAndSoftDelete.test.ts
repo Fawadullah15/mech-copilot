@@ -7,7 +7,7 @@ import { db, resetDatabase } from '../db/client.js';
 import { fileStorageService } from '../services/fileStorageService.js';
 import { createConversation, addMessage, getConversationsByProjectId } from '../services/conversationService.js';
 import { resourceService } from '../services/resourceService.js';
-import { authHeaders } from './testAuthHelper.ts';
+import { authHeaders, sessionTokenFromResponse } from './testAuthHelper.ts';
 
 describe('Task 6 & Task 7: Auth Enforcement, RBAC, Ownership & Recoverable Soft Delete', () => {
   let server: Server;
@@ -80,6 +80,8 @@ describe('Task 6 & Task 7: Auth Enforcement, RBAC, Ownership & Recoverable Soft 
     });
     assert.strictEqual(setupRes.status, 201);
     const ownerSession = await setupRes.json();
+    assert.strictEqual(ownerSession.token, undefined, 'session token must not be returned in JSON');
+    ownerSession.token = sessionTokenFromResponse(setupRes);
     assert.ok(ownerSession.token);
     assert.strictEqual(ownerSession.user.role, 'owner');
     assert.strictEqual(ownerSession.setupRequired, false);
@@ -153,6 +155,7 @@ describe('Task 6 & Task 7: Auth Enforcement, RBAC, Ownership & Recoverable Soft 
     });
     assert.strictEqual(regBRes.status, 201);
     const userBSession = await regBRes.json();
+    userBSession.token = sessionTokenFromResponse(regBRes);
     assert.strictEqual(userBSession.user.role, 'engineer');
     assert.ok(!userBSession.user.workspaceIds.includes('ws-default'));
 
@@ -195,13 +198,13 @@ describe('Task 6 & Task 7: Auth Enforcement, RBAC, Ownership & Recoverable Soft 
     });
     assert.strictEqual(inviteViewerRes.status, 201);
 
-    const viewerLogin = await (
-      await fetch(`${BASE_URL}/api/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: 'zara@daudsons.com', password: 'ViewerPassword!123' }),
-      })
-    ).json();
+    const viewerLoginRes = await fetch(`${BASE_URL}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'zara@daudsons.com', password: 'ViewerPassword!123' }),
+    });
+    const viewerLogin = await viewerLoginRes.json();
+    viewerLogin.token = sessionTokenFromResponse(viewerLoginRes);
 
     assert.strictEqual(
       (await fetch(`${BASE_URL}/api/projects/proj-owner-a`, { headers: authHeaders(viewerLogin.token) })).status,
@@ -270,6 +273,7 @@ describe('Task 6 & Task 7: Auth Enforcement, RBAC, Ownership & Recoverable Soft 
       }),
     });
     const owner = await setupRes.json();
+    owner.token = sessionTokenFromResponse(setupRes);
 
     // Invite a non-admin engineer into ws-default
     await fetch(`${BASE_URL}/api/auth/register`, {

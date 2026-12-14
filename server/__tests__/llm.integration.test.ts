@@ -34,7 +34,7 @@ describe('LLM Integration (Mocked API)', () => {
                 type: 'function',
                 function: {
                   name: 'calculate_required_shaft_diameter',
-                  arguments: JSON.stringify({ torqueNm: 1000, safetyFactor: 2 })
+                  arguments: JSON.stringify({ torqueNm: 1000, yieldStrengthMPa: 655, safetyFactor: 2 })
                 }
               }]
             }
@@ -45,7 +45,7 @@ describe('LLM Integration (Mocked API)', () => {
         choices: [{
           message: {
             role: 'assistant',
-            content: 'The required shaft diameter is 46.7 mm.'
+            content: 'The required shaft diameter is 31.5 mm.'
           }
         }]
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -54,12 +54,13 @@ describe('LLM Integration (Mocked API)', () => {
     const response = await processChatRequest([{ role: 'user', content: 'Calculate required shaft diameter for 1000 Nm torque.' }]);
     assert.ok(response);
 
-    assert.strictEqual(response.message.content, 'The required shaft diameter is 46.7 mm.');
+    assert.strictEqual(response.message.content, 'The required shaft diameter is 31.5 mm.');
+    assert.strictEqual(response.verificationSummary?.status, 'VERIFIED');
     assert.ok(response.toolsUsed?.includes('calculate_required_shaft_diameter'));
     assert.ok(response.engineeringResult, 'engineeringResult should exist');
     assert.strictEqual(response.engineeringResult.tool, 'calculate_required_shaft_diameter');
     assert.strictEqual(response.engineeringResult.inputs.torqueNm, 1000);
-    assert.ok(response.engineeringResult.outputs.requiredDiameterMm > 0);
+    assert.ok(Math.abs(response.engineeringResult.outputs.requiredDiameterMm - 31.47) < 0.05);
   });
 
   it('Test 2 — Full shaft analysis: should process and return engineeringResult', async () => {

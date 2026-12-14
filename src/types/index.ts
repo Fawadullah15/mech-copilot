@@ -2,6 +2,9 @@
 export type PageId =
   | 'dashboard'
   | 'projects'
+  | 'copilot'
+  | 'engineering'
+  | 'cad-workspace'
   | 'workspace'
   | 'files'
   | 'analysis'
@@ -71,6 +74,71 @@ export interface ResourceSourceSummaryDTO {
   retrievalDate: string | null;
   conditions: string | null;
   verificationStatus: string;
+  // Phase 6 provenance detail
+  organization?: string | null;
+  title?: string | null;
+  standardDesignation?: string | null;
+  tableSection?: string | null;
+  grade?: string | null;
+  conditionLabel?: string | null;
+  productForm?: string | null;
+  accessDate?: string | null;
+  applicabilityNotes?: string | null;
+}
+
+export interface MaterialPropertyDTO {
+  id: string;
+  materialId: string;
+  propertyKey: string;
+  label: string;
+  value: number | null;
+  valueMin: number | null;
+  valueMax: number | null;
+  designValue: number | null;
+  unit: string;
+  basis: 'minimum_specified' | 'typical' | 'range' | 'maximum_specified' | 'user_provided' | 'estimated' | 'not_applicable';
+  provenanceTier: 'verified' | 'manufacturer' | 'user' | 'estimated';
+  sourceId: string | null;
+  source: ResourceSourceSummaryDTO | null;
+  conditionLabel: string | null;
+  productForm: string | null;
+  sizeRange: string | null;
+  temperatureC: number | null;
+  isDesignBasis: boolean;
+  revision: number;
+  notes: string | null;
+}
+
+export interface MaterialPriceDTO {
+  id: string;
+  materialId: string;
+  amount: number;
+  currency: string;
+  priceUnit: 'per_kg' | 'per_m' | 'per_piece' | 'per_tonne';
+  supplier: string | null;
+  location: string | null;
+  sourceId: string | null;
+  quotationDate: string | null;
+  productForm: string | null;
+  availabilityStatus: 'available' | 'unavailable' | 'unknown';
+  notes: string | null;
+}
+
+export interface MaterialCompletenessDTO {
+  /** Property keys with a current sourced value. */
+  availableProperties: string[];
+  /** Canonical property keys with no current value (explicitly missing). */
+  missingProperties: string[];
+  /** Property keys explicitly not applicable (e.g. gray-iron yield). */
+  notApplicableProperties: string[];
+  /** Whether the design-basis yield can support a verified PASS. */
+  yieldPassEligible: boolean;
+  yieldBasis: string | null;
+  yieldProvenanceTier: string | null;
+  yieldSizeRange?: string | null;
+  yieldSource?: string | null;
+  /** Shaft-required properties that are missing (blocks yield-based PASS). */
+  shaftBlockers: string[];
 }
 
 export interface Material {
@@ -78,10 +146,11 @@ export interface Material {
   workspaceId?: string | null;
   name: string;
   category: string;
-  yieldStrength: number;      // MPa
-  tensileStrength: number;    // MPa
-  density: number;            // kg/m³
-  elasticModulus: number;     // GPa
+  /** Null when the property is missing/not applicable — never an invented placeholder. */
+  yieldStrength: number | null;      // MPa
+  tensileStrength: number | null;    // MPa
+  density: number | null;            // kg/m³
+  elasticModulus: number | null;     // GPa
   poissonsRatio: number | null;
   thermalExpansion?: number | null;   // µm/(m·°C)
   costCategory: 'Low' | 'Medium' | 'High' | 'Very High';
@@ -113,12 +182,41 @@ export interface Material {
   source?: ResourceSourceSummaryDTO | null;
   sourceCitation?: string;
   machiningProfiles?: MaterialMachiningProfileDTO[];
+  // Phase 6 Materials Intelligence
+  family?: string | null;
+  productForm?: string | null;
+  temper?: string | null;
+  propertyVersion?: number;
+  properties?: MaterialPropertyDTO[];
+  prices?: MaterialPriceDTO[];
+  completeness?: MaterialCompletenessDTO;
   assumptions?: string[];
   limitations?: string[];
   resourceOrigin?: 'system' | 'user';
   isArchived?: boolean;
   archivedAt?: string | null;
   revisionCount?: number;
+}
+
+/** A material whose core engineering values are all present (non-null). */
+export type CompleteMaterial = Material & {
+  yieldStrength: number;
+  tensileStrength: number;
+  density: number;
+  elasticModulus: number;
+};
+
+export function missingMaterialFields(m: Material): string[] {
+  const missing: string[] = [];
+  if (m.yieldStrength === null || m.yieldStrength === undefined) missing.push('yieldStrength');
+  if (m.tensileStrength === null || m.tensileStrength === undefined) missing.push('tensileStrength');
+  if (m.density === null || m.density === undefined) missing.push('density');
+  if (m.elasticModulus === null || m.elasticModulus === undefined) missing.push('elasticModulus');
+  return missing;
+}
+
+export function isCompleteMaterial(m: Material): m is CompleteMaterial {
+  return missingMaterialFields(m).length === 0;
 }
 
 // ─── Design Parameters ─────────────────────────────────────────────
@@ -139,7 +237,8 @@ export interface DesignParameters {
 export interface AnalysisResult {
   vonMisesStress: number;     // MPa
   yieldStrength: number;      // MPa
-  factorOfSafety: number;
+  /** Null when no load is applied: FoS is undefined, never a sentinel. */
+  factorOfSafety: number | null;
   maxDeflection: number;      // mm
   torqueCapacity: number;     // Nm
   fatigueLife: number;        // cycles
@@ -409,6 +508,8 @@ export interface AnalysisRunDTO {
   resultsSnapshot: Record<string, any>;
   status: 'running' | 'pass' | 'warning' | 'fail' | 'error';
   isOutdated: boolean;
+  isStale?: boolean;
+  staleReasons?: string[];
   overallSummary: string | null;
   startedAt: string;
   completedAt: string | null;
@@ -417,6 +518,18 @@ export interface AnalysisRunDTO {
 }
 
 // ─── Project (with Memory) ──────────────────────────────────────────
+export interface ProjectRequirementSpecification {
+  name: string;
+  value: string;
+  unit?: string;
+}
+
+export interface ProjectRequirements {
+  summary: string;
+  specifications: ProjectRequirementSpecification[];
+  constraints: string[];
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -428,6 +541,7 @@ export interface Project {
   lastModified: string;
   created: string;
   parameters: DesignParameters;
+  requirements?: ProjectRequirements;
   tags: string[];
   currentVersion?: string;
   optimisticVersion?: number;

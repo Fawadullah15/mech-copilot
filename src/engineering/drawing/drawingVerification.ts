@@ -40,14 +40,14 @@ export function runDesignVerification(
   });
 
   // 2. DIMENSIONS: Dimensional Consistency Check
-  const reconstructedLen = geom.mainLength + 2 * geom.journalLength;
+  const reconstructedLen = geom.sections.reduce((sum, s) => sum + s.lengthMm, 0);
   const isLenConsistent = Math.abs(reconstructedLen - geom.totalLength) < 0.05;
-  const isKeywayFits = geom.keywayLength < geom.mainLength;
+  const isKeywayFits = geom.keywayWidth <= 0 || geom.keywayLength <= geom.totalLength;
   let dimStatus: 'Passed' | 'Warning' | 'Failed' = 'Passed';
-  let dimMsg = 'Dimensional chain is fully balanced: Σ(Segment lengths) = Overall length; Keyway fits within main span.';
+  let dimMsg = 'Dimensional chain is fully balanced: Σ(section lengths) = Overall length.';
   if (!isLenConsistent) {
     dimStatus = 'Failed';
-    dimMsg = `Dimensional closure error: Sum of journals (${geom.journalLength * 2}mm) + main (${geom.mainLength}mm) != total (${geom.totalLength}mm).`;
+    dimMsg = `Dimensional closure error: Sum of section lengths (${reconstructedLen}mm) != total (${geom.totalLength}mm).`;
   } else if (!isKeywayFits) {
     dimStatus = 'Failed';
     dimMsg = `Keyway interference: Keyway length (${geom.keywayLength}mm) exceeds available main span (${geom.mainLength}mm).`;
@@ -200,7 +200,10 @@ export function runDesignVerification(
 
   // 8. TOLERANCES: Fits, Tolerancing & Surface Finish
   let tolStatus: 'Passed' | 'Warning' | 'Failed' = 'Passed';
-  let tolMsg = 'Standard ISO k5 fits assigned to bearing journals; DIN 6885-1 P9 keyway fit; Ra 0.8 µm grind specified.';
+  let tolMsg = geom.stepped
+    ? 'Standard ISO k5 fits assigned to bearing journals; Ra 0.8 µm grind specified.'
+    : 'Single-section shaft: no stepped bearing journals; fits apply at the shaft diameter where specified.';
+  if (geom.keywayWidth > 0) tolMsg += ' DIN 6885-1 P9 keyway fit.';
   if (geom.journalDia < 10) {
     tolStatus = 'Warning';
     tolMsg = 'Small journal diameter (< 10 mm) requires micro-bearing tolerance class.';
@@ -211,7 +214,7 @@ export function runDesignVerification(
     category: 'TOLERANCES',
     title: 'ISO Fits & Surface Finish Specification',
     status: tolStatus,
-    evaluatedValue: 'Bearing: k5 (Ra 0.8), Keyway: P9, Body: Ra 3.2',
+    evaluatedValue: geom.stepped ? 'Bearing: k5 (Ra 0.8), Body: Ra 3.2' : 'Body: Ra 3.2 (no stepped journals)',
     requiredValue: 'ISO 286-2 fits, DIN 6885-1, ISO 1302 finish',
     message: tolMsg,
     standardReference: 'ISO 286-2 / ISO 1302',

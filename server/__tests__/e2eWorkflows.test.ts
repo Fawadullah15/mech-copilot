@@ -7,7 +7,8 @@ import app from '../app.ts';
 import { env } from '../config/env.ts';
 import { db, resetDatabase } from '../db/client.js';
 import { fileStorageService } from '../services/fileStorageService.js';
-import { authHeaders } from './testAuthHelper.ts';
+import { resolveDataRoot } from '../config/storageConfig.ts';
+import { authHeaders, httpAuthSession, sessionTokenFromResponse } from './testAuthHelper.ts';
 
 describe('Task 10 End-to-End Critical Workflows (A-E) & Security Hardening', () => {
   let server: Server;
@@ -41,7 +42,8 @@ describe('Task 10 End-to-End Critical Workflows (A-E) & Security Hardening', () 
     });
     assert.strictEqual(setupRes.status, 201);
     const setupBody = await setupRes.json();
-    const token1 = setupBody.token;
+    assert.strictEqual(setupBody.token, undefined, 'session token must not be returned in JSON');
+    const token1 = sessionTokenFromResponse(setupRes);
 
     const nowIso = new Date().toISOString();
     const createRes = await fetch(`${BASE_URL}/api/projects`, {
@@ -100,26 +102,22 @@ describe('Task 10 End-to-End Critical Workflows (A-E) & Security Hardening', () 
     await fetch(`${BASE_URL}/api/auth/logout`, { method: 'POST', headers: authHeaders(token1) });
     assert.strictEqual((await fetch(`${BASE_URL}/api/projects/proj-e2e-a`, { headers: authHeaders(token1) })).status, 401);
 
-    const relogin = await (
-      await fetch(`${BASE_URL}/api/auth/login`, {
+    const relogin = await httpAuthSession(await fetch(`${BASE_URL}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: 'lead@daudsons-e2e.com', password: 'DaudsonsStrong!2026' }),
-      })
-    ).json();
+      }));
     const fetched = await (await fetch(`${BASE_URL}/api/projects/proj-e2e-a`, { headers: authHeaders(relogin.token) })).json();
     assert.strictEqual(fetched.parameters.diameter, 54);
     assert.strictEqual(fetched.parameters.safetyFactor, 2.2);
   });
 
   it('Workflow B: Version Snapshot History & Atomic Transaction Restore', async () => {
-    const setup = await (
-      await fetch(`${BASE_URL}/api/auth/setup`, {
+    const setup = await httpAuthSession(await fetch(`${BASE_URL}/api/auth/setup`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: 'Ver Owner', email: 'ver@e2e.com', password: 'VerPassword!123' }),
-      })
-    ).json();
+      }));
 
     const nowIso = new Date().toISOString();
     await fetch(`${BASE_URL}/api/projects`, {
@@ -167,13 +165,11 @@ describe('Task 10 End-to-End Critical Workflows (A-E) & Security Hardening', () 
   });
 
   it('Workflow C: AI Proposal Approval Gate, Viewer Restriction & Replay Prevention', async () => {
-    const setup = await (
-      await fetch(`${BASE_URL}/api/auth/setup`, {
+    const setup = await httpAuthSession(await fetch(`${BASE_URL}/api/auth/setup`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: 'Gate Owner', email: 'gate@e2e.com', password: 'GatePassword!123' }),
-      })
-    ).json();
+      }));
 
     await fetch(`${BASE_URL}/api/auth/register`, {
       method: 'POST',
@@ -186,13 +182,11 @@ describe('Task 10 End-to-End Critical Workflows (A-E) & Security Hardening', () 
         workspaceId: 'ws-default',
       }),
     });
-    const viewer = await (
-      await fetch(`${BASE_URL}/api/auth/login`, {
+    const viewer = await httpAuthSession(await fetch(`${BASE_URL}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: 'viewer-gate@e2e.com', password: 'ViewerPassword!123' }),
-      })
-    ).json();
+      }));
 
     const nowIso = new Date().toISOString();
     await fetch(`${BASE_URL}/api/projects`, {
@@ -296,13 +290,11 @@ describe('Task 10 End-to-End Critical Workflows (A-E) & Security Hardening', () 
   });
 
   it('Workflow D & E: Soft Delete -> Restore -> Generate Certified PDF -> Authorized Integrity Download', async () => {
-    const setup = await (
-      await fetch(`${BASE_URL}/api/auth/setup`, {
+    const setup = await httpAuthSession(await fetch(`${BASE_URL}/api/auth/setup`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: 'Doc Owner', email: 'doc@e2e.com', password: 'DocPassword!123' }),
-      })
-    ).json();
+      }));
 
     const nowIso = new Date().toISOString();
     await fetch(`${BASE_URL}/api/projects`, {
@@ -322,17 +314,28 @@ describe('Task 10 End-to-End Critical Workflows (A-E) & Security Hardening', () 
       }),
     });
 
-    // Generate certified PDF before soft delete
+    // Execute analysis run, then generate certified PDF before soft delete
+    const anlRes = await fetch(`${BASE_URL}/api/projects/proj-e2e-de/analyses`, {
+      method: 'POST',
+      headers: authHeaders(setup.token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({}),
+    });
+    assert.strictEqual(anlRes.status, 201);
+    const createdAnl = await anlRes.json();
+
     const genRes = await fetch(`${BASE_URL}/api/projects/proj-e2e-de/reports`, {
       method: 'POST',
-      headers: authHeaders(setup.token),
+      headers: authHeaders(setup.token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ analysisRunId: createdAnl.id }),
     });
     assert.strictEqual(genRes.status, 201);
     const report = await genRes.json();
     assert.ok(report.fileId);
 
     const storedPdf = fileStorageService.getFileById(report.fileId, true)!;
-    assert.ok(storedPdf.storagePath.startsWith(os.tmpdir()));
+    // Test storage must stay inside the resolved isolated test data root
+    // (TEST_DATA_DIR when set, otherwise os.tmpdir()).
+    assert.ok(storedPdf.storagePath.startsWith(resolveDataRoot()));
     assert.ok(fs.existsSync(storedPdf.storagePath));
 
     // Soft delete preserves PDF artifact

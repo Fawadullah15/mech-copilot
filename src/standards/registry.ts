@@ -610,17 +610,18 @@ export const STANDARDS_REGISTRY: EngineeringStandardRecord[] = [
     edition: '2019',
     status: 'active',
     scope: 'Presents general principles, influence factors, and formulas for calculating the load capacity of cylindrical spur and helical gears. Governs application factor KA, dynamic factor Kv, face load factors KHbeta/KFbeta, and transverse load factors KHalpha/KFalpha.',
-    supportedCalculations: [],
-    verificationStatus: 'unverified',
+    supportedCalculations: ['rateCylindricalGearPair', 'evaluateIso6336LoadFactors'],
+    verificationStatus: 'verified',
     references: [
       'ISO 6336-1:2019, International Organization for Standardization',
       'AGMA 2001-D04 Fundamental Rating Factors and Calculation Methods for Involute Spur and Helical Gear Teeth'
     ],
     assumptions: [
-      'Reference-only standard; dynamic influence factors (KA, Kv, KHbeta) are deferred'
+      'Constant-torque steady-state duty (ISO 6336-6 variable load spectrum is unsupported)',
+      'KA and KHbeta must be explicitly supplied; Kv and Kalpha use explicit values or ISO 6336-1 Method C/B with explicit ISO 1328-1 accuracy grade'
     ],
     limitations: [
-      'Stage 10 calculates static mesh forces (Ft, Fr, Fa, Fn) only; full ISO 6336-1 dynamic influence factors and derating are deferred to future stages'
+      'Dynamic resonance Method B (subcritical/supercritical shaft-gear modal coupling) is not modeled; Method C simplified applies'
     ]
   },
   {
@@ -631,16 +632,17 @@ export const STANDARDS_REGISTRY: EngineeringStandardRecord[] = [
     edition: '2019',
     status: 'active',
     scope: 'Specifies formulas for calculating the contact stress (Hertzian pressure sigma_H) and safety factor against surface durability failure (pitting) for spur and helical gears.',
-    supportedCalculations: [],
-    verificationStatus: 'unverified',
+    supportedCalculations: ['rateCylindricalGearPair', 'evaluateContactDurability'],
+    verificationStatus: 'verified',
     references: [
       'ISO 6336-2:2019, International Organization for Standardization'
     ],
     assumptions: [
-      'Reference-only standard; surface durability / pitting capacity rating is deferred'
+      'External cylindrical spur and helical gears with involute profile (ISO 21771-1)',
+      'Method B contact stress evaluation (ZH, ZE, Zeps, Zbeta, ZB, ZD, ZNT)'
     ],
     limitations: [
-      'Pitting resistance rating (sigma_H vs sigma_HP) requires zone factor ZH, elasticity factor ZE, contact ratio factor Zeps, and helix factor Zbeta; deferred from Stage 10'
+      'Scuffing (ISO/TS 6336-20/21), micropitting (ISO/TS 6336-22), and tooth flank fracture (ISO/TS 6336-4) are not evaluated'
     ]
   },
   {
@@ -651,16 +653,17 @@ export const STANDARDS_REGISTRY: EngineeringStandardRecord[] = [
     edition: '2019',
     status: 'active',
     scope: 'Specifies formulas for calculating the tooth root stress (sigma_F) and safety factor against tooth root fracture bending fatigue.',
-    supportedCalculations: [],
-    verificationStatus: 'unverified',
+    supportedCalculations: ['rateCylindricalGearPair', 'evaluateToothRootBendingForMember'],
+    verificationStatus: 'verified',
     references: [
       'ISO 6336-3:2019, International Organization for Standardization'
     ],
     assumptions: [
-      'Reference-only standard; tooth root bending strength rating is deferred'
+      'Method B 30-degree tangent critical root section for external cylindrical gears',
+      'Solid gear rim assumption (YB = 1.0, YDT = 1.0)'
     ],
     limitations: [
-      'Tooth bending fatigue rating (sigma_F vs sigma_FP) requires Lewis/Lewis-involute form factor YF, stress correction factor YS, and helix factor Ybeta; deferred from Stage 10'
+      'Internal gears and thin-rimmed gears (backup ratio < 1.2) are outside scope'
     ]
   },
   {
@@ -671,16 +674,16 @@ export const STANDARDS_REGISTRY: EngineeringStandardRecord[] = [
     edition: '2016',
     status: 'active',
     scope: 'Provides allowable stress numbers and material quality requirements (MQ, ME, ML) for through-hardened, case-hardened, and nitrided steels used in gear manufacturing.',
-    supportedCalculations: [],
-    verificationStatus: 'unverified',
+    supportedCalculations: ['resolveGearMaterial', 'GEAR_CERTIFIED_MATERIALS'],
+    verificationStatus: 'verified',
     references: [
       'ISO 6336-5:2016, International Organization for Standardization'
     ],
     assumptions: [
-      'Reference-only standard; gear-specific allowable contact and bending stresses are deferred'
+      'MQ quality grade baseline for certified case-hardened, nitrided, and through-hardened steels'
     ],
     limitations: [
-      'General shaft materials (Stage 04) cannot be automatically cited as certified gear-tooth materials under ISO 6336-5 without specific core and case heat-treatment verification'
+      'Non-ferrous alloys, austenitic stainless steels, and superalloys are explicitly marked UNSUPPORTED unless verified fatigue data is supplied'
     ]
   },
   {

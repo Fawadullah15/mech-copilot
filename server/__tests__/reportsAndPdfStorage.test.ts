@@ -6,10 +6,13 @@ import os from 'node:os';
 import path from 'node:path';
 import app from '../app.ts';
 import { db, resetDatabase } from '../db/client.js';
+import { createProject } from '../services/projectService.js';
+import { analysisService } from '../services/analysisService.js';
 import { reportService } from '../services/reportService.ts';
 import { pdfService } from '../services/pdfService.ts';
 import { fileStorageService } from '../services/fileStorageService.js';
-import { authHeaders, ensureTestOwnerSession } from './testAuthHelper.ts';
+import { resolveDataRoot } from '../config/storageConfig.ts';
+import { authHeaders, ensureTestOwnerSession, httpAuthSession, sessionTokenFromResponse } from './testAuthHelper.ts';
 
 describe('Task 8: PDF WinAnsi Encoding, Report DB Persistence & Authorized Storage Downloads', () => {
   let server: Server;
@@ -32,7 +35,19 @@ describe('Task 8: PDF WinAnsi Encoding, Report DB Persistence & Authorized Stora
 
   it('sanitizes Unicode engineering symbols cleanly for WinAnsi PDF encoding and isolates test artifacts to temp dir', () => {
     const owner = ensureTestOwnerSession();
-    const projRes = reportService.compileProjectReport('nonexistent-triggers-baseline');
+    const baselineProj = createProject({
+      name: 'Baseline PDF Sanitization Project',
+      description: 'PDF WinAnsi test',
+      parameters: { diameter: 45, length: 320, torque: 500, force: 2500, rpm: 1450, safetyFactor: 2.0, materialId: 'aisi-4140' },
+      workspaceId: 'ws-default',
+      ownerUserId: owner.user.id,
+    });
+    const run = analysisService.executeAndSaveAnalysis({
+      projectId: baselineProj.id,
+      parameters: baselineProj.parameters,
+      requestedBy: owner.user.id,
+    });
+    const projRes = reportService.compileProjectReport(baselineProj.id, { analysisRunId: run.id });
     projRes.projectName = 'Main Shaft ⌀45×320 — σ_vM ≤ 250 MPa · 60°';
     projRes.material.name = 'AISI 4140 — μ-alloy ≥ 655 MPa';
 
@@ -47,7 +62,7 @@ describe('Task 8: PDF WinAnsi Encoding, Report DB Persistence & Authorized Stora
     // Direct savePdf must write under os.tmpdir() in test mode, NEVER ./artifacts/reports
     const savedDisk = pdfService.generateAndSavePdf(projRes);
     assert.ok(fs.existsSync(savedDisk.filePath));
-    assert.ok(savedDisk.filePath.startsWith(os.tmpdir()));
+    assert.ok(savedDisk.filePath.startsWith(resolveDataRoot()));
     assert.ok(!savedDisk.filePath.includes(`${path.sep}artifacts${path.sep}reports`));
     assert.ok(owner.user.id);
   });
@@ -74,8 +89,7 @@ describe('Task 8: PDF WinAnsi Encoding, Report DB Persistence & Authorized Stora
     });
 
     // Register outsider user B
-    const regB = await (
-      await fetch(`${BASE_URL}/api/auth/register`, {
+    const regB = await httpAuthSession(await fetch(`${BASE_URL}/api/auth/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -83,13 +97,21 @@ describe('Task 8: PDF WinAnsi Encoding, Report DB Persistence & Authorized Stora
           email: 'outsider-rpt@example.com',
           password: 'OutsiderPassword!1',
         }),
-      })
-    ).json();
+      }));
 
-    // Generate persisted report via POST /api/projects/:id/reports
+    // Execute analysis run first, then generate persisted report via POST /api/projects/:id/reports
+    const anlRes = await fetch(`${BASE_URL}/api/projects/proj-rpt-1/analyses`, {
+      method: 'POST',
+      headers: authHeaders(owner.token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({}),
+    });
+    assert.strictEqual(anlRes.status, 201);
+    const createdAnalysis = await anlRes.json();
+
     const genRes = await fetch(`${BASE_URL}/api/projects/proj-rpt-1/reports`, {
       method: 'POST',
-      headers: authHeaders(owner.token),
+      headers: authHeaders(owner.token, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ analysisRunId: createdAnalysis.id }),
     });
     assert.strictEqual(genRes.status, 201);
     const createdReport = await genRes.json();
@@ -106,7 +128,7 @@ describe('Task 8: PDF WinAnsi Encoding, Report DB Persistence & Authorized Stora
 
     const pdfFileRec = fileStorageService.getFileById(createdReport.fileId, true)!;
     assert.strictEqual(pdfFileRec.integrityStatus, 'ok');
-    assert.ok(pdfFileRec.storagePath.startsWith(os.tmpdir()));
+    assert.ok(pdfFileRec.storagePath.startsWith(resolveDataRoot()));
 
     // Verify repo ./artifacts/reports was NOT touched by test run
     const repoArtifactsReports = path.resolve(process.cwd(), 'artifacts', 'reports');

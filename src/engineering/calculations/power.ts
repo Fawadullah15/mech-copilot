@@ -23,11 +23,45 @@ export function calculatePowerTransmission(
 
   const warnings: string[] = [];
 
-  if (N_rpm < 0) {
-    warnings.push('Negative rotational speed specified. Using absolute magnitude for power transmission.');
+  // Negative or non-finite torque/speed are invalid inputs, never silently
+  // absolutised into a passing result.
+  if (!Number.isFinite(T_Nm) || T_Nm < 0 || !Number.isFinite(N_rpm) || N_rpm < 0) {
+    if (!Number.isFinite(T_Nm) || T_Nm < 0) warnings.push('INPUT_INVALID: torque must be a finite, non-negative value.');
+    if (!Number.isFinite(N_rpm) || N_rpm < 0) warnings.push('INPUT_INVALID: rotational speed (rpm) must be a finite, non-negative value.');
+    return {
+      calculationType: 'powerTransmission',
+      name: 'Power Transmission & Angular Velocity',
+      model: 'Rotational Mechanical Work Rate',
+      formula: 'P = T·ω = T·(2πN / 60)',
+      inputs: {
+        torque: inputs.torque,
+        rpm: inputs.rpm,
+      },
+      normalizedInputsSI: {
+        torqueNm: Number.isFinite(T_Nm) ? T_Nm : 0,
+        rpm: Number.isFinite(N_rpm) ? N_rpm : 0,
+        angularVelocityRadS: 0,
+      },
+      result: {
+        angularVelocityRadS: 0,
+        powerWatts: 0,
+        powerKW: 0,
+        powerHp: 0,
+      },
+      displayValue: 'Invalid Input',
+      displayUnit: 'kW',
+      assumptions: [
+        'Steady-state continuous rotational speed',
+        'No mechanical transmission efficiency losses (η = 1.0 ideal)',
+        'Constant torque output across angular revolution',
+      ],
+      warnings,
+      disclaimer: 'Engineering calculation — Simplified model — Engineer review required.',
+      status: 'fail',
+    };
   }
 
-  const absRpm = Math.abs(N_rpm);
+  const absRpm = N_rpm;
   const omega_rad_s = (2 * Math.PI * absRpm) / 60;
   const power_W = T_Nm * omega_rad_s;
   const power_kW = power_W / 1000;

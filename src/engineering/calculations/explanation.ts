@@ -1,4 +1,5 @@
 import type { DesignParameters, Material, CopilotMessage } from '../../types';
+import { isCompleteMaterial, missingMaterialFields } from '../../types';
 import { nextId, now } from '../../data/aiResponses';
 
 /**
@@ -23,6 +24,18 @@ export function generateCalculationExplanation(
   params: DesignParameters,
   material: Material
 ): CopilotMessage {
+  if (!isCompleteMaterial(material)) {
+    return {
+      id: nextId(),
+      role: 'assistant',
+      content:
+        `**Calculation unavailable — material data incomplete.**\n\n` +
+        `${material.name} is missing: ${missingMaterialFields(material).join(', ')}. ` +
+        `A yield-based derivation cannot be produced without sourced values, and no default was substituted. ` +
+        `Add sourced property revisions in the Materials Library, then run the analysis again.`,
+      timestamp: now(),
+    } as CopilotMessage;
+  }
   const T = params.torque; // N·m
   const d = params.diameter; // mm
   const L = params.length; // mm

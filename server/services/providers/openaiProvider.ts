@@ -8,13 +8,66 @@ import {
   type ToolExecutionContext,
 } from '../toolExecutionService.js';
 import { projectContextService } from '../projectContextService.js';
+import { verifyCopilotProse, buildRequirementsSummary } from '../copilotProseVerifier.js';
 import { ChatMessage } from '../../types/api.ts';
 import {
+  LLMProviderError,
   LLMProviderResult,
   ProposedEngineeringChange,
   ProviderStatusInfo,
   ToolExecutionLogEntry,
 } from './types.ts';
+import { withTransientRetry } from './retry.ts';
+
+/**
+ * Classify an OpenAI SDK/transport error into the shared provider error
+ * taxonomy. Transient: 429, 5xx, timeouts, network failures. Never
+ * transient: 400/401/403/404 and quota exhaustion.
+ */
+export function classifyOpenAIError(err: any): LLMProviderError {
+  if (err instanceof LLMProviderError) return err;
+  const status = Number(err?.status ?? err?.statusCode ?? err?.response?.status);
+  const code = String(err?.code || err?.cause?.code || '');
+  const message = String(err?.message || err || '');
+  const lower = message.toLowerCase();
+
+  if (status === 401 || status === 403 || lower.includes('invalid api key') || lower.includes('incorrect api key')) {
+    return new LLMProviderError('AUTH_ERROR', 'OpenAI API authentication failed. Verify server credentials.', 'openai', 401, false);
+  }
+  if (lower.includes('insufficient_quota') || lower.includes('quota')) {
+    return new LLMProviderError('AI_QUOTA_EXCEEDED', 'OpenAI API quota exceeded.', 'openai', 429, false);
+  }
+  if (status === 429 || lower.includes('rate limit') || lower.includes('too many requests')) {
+    return new LLMProviderError('RATE_LIMIT', 'OpenAI API rate limit reached. Retry shortly.', 'openai', 429, true);
+  }
+  if (status === 404 || (lower.includes('model') && (lower.includes('not found') || lower.includes('does not exist')))) {
+    return new LLMProviderError('INVALID_MODEL', `Configured OpenAI model '${env.OPENAI_MODEL}' is unavailable or invalid.`, 'openai', 400, false);
+  }
+  if (
+    code === 'ETIMEDOUT' ||
+    err?.name === 'APIConnectionTimeoutError' ||
+    lower.includes('timeout') ||
+    lower.includes('timed out') ||
+    lower.includes('aborted')
+  ) {
+    return new LLMProviderError('TIMEOUT', 'OpenAI API request timed out.', 'openai', 504, true);
+  }
+  if (
+    ['ECONNRESET', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(code) ||
+    err?.name === 'APIConnectionError' ||
+    lower.includes('fetch failed') ||
+    lower.includes('network')
+  ) {
+    return new LLMProviderError('NETWORK_ERROR', 'Network error contacting OpenAI API.', 'openai', 503, true);
+  }
+  if (status >= 500 && status <= 599) {
+    return new LLMProviderError('NETWORK_ERROR', 'OpenAI service returned a transient server error.', 'openai', status, true);
+  }
+  if (status === 400) {
+    return new LLMProviderError('MALFORMED_RESPONSE', 'OpenAI rejected the request as invalid.', 'openai', 400, false);
+  }
+  return new LLMProviderError('UNKNOWN_ERROR', 'OpenAI provider invocation failed.', 'openai', 502, false);
+}
 
 const SYSTEM_PROMPT = `You are a Mechanical Engineering Design Copilot.
 
@@ -97,7 +150,9 @@ export async function processOpenAIChat(
     throw new Error('OPENAI_API_KEY is not configured in server environment.');
   }
 
-  const openai = new OpenAI({ apiKey: env.OPENAI_API_KEY });
+  // SDK-internal retries disabled: withTransientRetry owns the bounded
+  // retry policy so attempt counts stay observable and total latency bounded.
+  const openai = new OpenAI({ apiKey: env.OPENAI_API_KEY, maxRetries: 0 });
   const model = env.OPENAI_MODEL;
   const projectId = execCtx?.projectId || projectParams?.projectId || projectParams?.id;
   const agentExecutionId = startAgentExecution({
@@ -122,6 +177,8 @@ export async function processOpenAIChat(
 
   const toolsUsed: string[] = [];
   const toolExecutionLogs: ToolExecutionLogEntry[] = [];
+  const executedToolOutputs: any[] = [];
+  const executedToolInputs: any[] = [];
   const actions: any[] = [];
   let latestAction: any = undefined;
   let engineeringResult: any = undefined;
@@ -130,14 +187,34 @@ export async function processOpenAIChat(
   let finalText = '';
 
   const MAX_TURNS = 8;
+  let providerAttempts = 0;
+  let providerCalls = 0;
   try {
     for (let turn = 0; turn < MAX_TURNS; turn++) {
-      const response = await openai.chat.completions.create({
-        model,
-        messages: conversation,
-        tools: engineeringTools,
-        tool_choice: 'auto',
-      });
+      providerCalls += 1;
+      const { value: response } = await withTransientRetry(
+        async () => {
+          providerAttempts += 1;
+          try {
+            return await openai.chat.completions.create({
+              model,
+              messages: conversation,
+              tools: engineeringTools,
+              tool_choice: 'auto',
+            });
+          } catch (err: any) {
+            throw classifyOpenAIError(err);
+          }
+        },
+        {
+          attempts: 3,
+          onRetry: ({ attempt, delayMs, error }) => {
+            console.warn(
+              `[OpenAI Provider] Transient failure (${(error as LLMProviderError)?.code || 'unknown'}), retry ${attempt}/3 in ${delayMs}ms...`
+            );
+          },
+        }
+      );
 
       const responseMessage = response.choices[0].message;
 
@@ -196,6 +273,13 @@ export async function processOpenAIChat(
           latestAction = outcome.parsedResult.action;
         }
 
+        if (outcome.parsedResult) {
+          executedToolOutputs.push(outcome.parsedResult);
+          try {
+            executedToolInputs.push(JSON.parse(toolCall.function.arguments || '{}'));
+          } catch {}
+        }
+
         if (outcome.executed && !outcome.parsedResult?.error) {
           try {
             const parsedArgs = JSON.parse(toolCall.function.arguments || '{}');
@@ -247,6 +331,7 @@ export async function processOpenAIChat(
         provider: 'openai',
         providerStatus: 'Waiting for Approval',
         model,
+        providerMetadata: { servedBy: 'openai', attempts: providerAttempts, retries: Math.max(0, providerAttempts - providerCalls) },
       };
     }
 
@@ -264,8 +349,27 @@ export async function processOpenAIChat(
         provider: 'openai',
         providerStatus: 'Permission Denied',
         model,
+        providerMetadata: { servedBy: 'openai', attempts: providerAttempts, retries: Math.max(0, providerAttempts - providerCalls) },
       };
     }
+
+    const proseVerification = verifyCopilotProse({
+      text: finalText || '',
+      toolOutputs: executedToolOutputs,
+      toolInputs: executedToolInputs,
+      userMessage: [...messages].reverse().find((m: any) => m.role === 'user')?.content,
+      projectParameters: projectParams,
+    });
+    if (proseVerification.replacementText) {
+      finalText = proseVerification.replacementText;
+    } else if (proseVerification.appendedNote) {
+      finalText = `${finalText || ''}${proseVerification.appendedNote}`;
+    }
+    const requirements = buildRequirementsSummary({
+      projectParameters: projectParams,
+      toolInputs: executedToolInputs,
+      toolOutputs: executedToolOutputs,
+    });
 
     finishAgentExecution(agentExecutionId, 'completed', `OpenAI completed with ${toolsUsed.length} tool call(s)`);
     return {
@@ -279,9 +383,17 @@ export async function processOpenAIChat(
       engineeringResult,
       action: latestAction,
       actions: actions.length > 0 ? actions : undefined,
+      requirements,
+      verificationSummary: proseVerification,
       provider: 'openai',
-      providerStatus: toolsUsed.length > 0 ? 'Engineering Calculation Completed' : 'OpenAI Connected',
+      providerStatus:
+        proseVerification.status === 'RESULT_UNVERIFIED'
+          ? 'Result Unverified — deterministic summary shown'
+          : toolsUsed.length > 0
+            ? 'Engineering Calculation Completed'
+            : 'OpenAI Connected',
       model,
+      providerMetadata: { servedBy: 'openai', attempts: providerAttempts, retries: Math.max(0, providerAttempts - providerCalls) },
     };
   } catch (err: any) {
     finishAgentExecution(agentExecutionId, 'failed', err?.message || String(err));

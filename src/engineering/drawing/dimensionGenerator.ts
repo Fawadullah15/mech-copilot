@@ -1,6 +1,38 @@
 import type { DesignParameters } from '../../types';
 import type { DrawingDimension } from './types';
 import type { DrawingLayout } from './drawingGeometry';
+import { calculateHoleLimits, calculateShaftLimits } from '../tolerances/iso286Engine';
+
+const ISO_LOOKUP_UNAVAILABLE_NOTE = 'ISO 286 lookup unavailable for this size';
+
+/**
+ * Resolves ISO 286 limit deviations (mm) from the verified lookup engine.
+ * Returns null when the size/class is outside the verified range — callers
+ * must then omit deviations rather than substitute constants.
+ */
+function shaftDeviationsMm(
+  nominalMm: number,
+  shaftClass: string
+): { upperDevMm: number; lowerDevMm: number } | null {
+  try {
+    const limits = calculateShaftLimits(nominalMm, shaftClass);
+    return { upperDevMm: limits.upperDeviationMm, lowerDevMm: limits.lowerDeviationMm };
+  } catch {
+    return null;
+  }
+}
+
+function holeDeviationsMm(
+  nominalMm: number,
+  holeClass: string
+): { upperDevMm: number; lowerDevMm: number } | null {
+  try {
+    const limits = calculateHoleLimits(nominalMm, holeClass);
+    return { upperDevMm: limits.upperDeviationMm, lowerDevMm: limits.lowerDeviationMm };
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Generates ISO 129-1 compliant technical dimensions linked dynamically to model geometry.
@@ -70,19 +102,25 @@ export function generateDrawingDimensions(
     witnessStart2: { x: mainDiaX - 5, y: mainDiaBotY },
   });
 
-  // 3. Left Bearing Seat Journal Diameter (k5 fit ISO 286-2)
+  // 3. Left Bearing Seat Journal Diameter (k5 fit ISO 286-2) — stepped shafts only:
+  // a single-section shaft has no journal distinct from the shaft body.
+  const rightJournalRadiusPx = model.rightJournalRadius * s;
+  const rightJournalLenPx = model.rightJournalLength * s;
+  if (model.stepped) {
+  const journalK5 = shaftDeviationsMm(model.journalDia, 'k5');
+  const journalK5Note = journalK5 ? '' : ` — ${ISO_LOOKUP_UNAVAILABLE_NOTE}`;
   const leftJournalX = leftEdgeX + journalLenPx * 0.45;
   const leftJournalTopY = centerY - journalRadiusPx;
   const leftJournalBotY = centerY + journalRadiusPx;
   dims.push({
     id: 'dim-left-journal-dia',
-    label: 'Left Journal Diameter (Locating Support)',
+    label: `Left Journal Diameter (Locating Support)${journalK5Note}`,
     nominalValue: model.journalDia,
     unit: 'mm',
     dimensionType: 'diameter',
     fitTolerance: 'k5',
-    upperDevMm: 0.011,
-    lowerDevMm: 0.002,
+    upperDevMm: journalK5?.upperDevMm,
+    lowerDevMm: journalK5?.lowerDevMm,
     editable: false,
     view: 'front',
     x1: leftJournalX,
@@ -95,18 +133,20 @@ export function generateDrawingDimensions(
   });
 
   // 4. Right Bearing Seat Journal Diameter (k5 fit ISO 286-2)
-  const rightJournalX = rightEdgeX - journalLenPx * 0.45;
-  const rightJournalTopY = centerY - journalRadiusPx;
-  const rightJournalBotY = centerY + journalRadiusPx;
+  const rightJournalK5 = shaftDeviationsMm(model.rightJournalDia, 'k5');
+  const rightJournalK5Note = rightJournalK5 ? '' : ` — ${ISO_LOOKUP_UNAVAILABLE_NOTE}`;
+  const rightJournalX = rightEdgeX - rightJournalLenPx * 0.45;
+  const rightJournalTopY = centerY - rightJournalRadiusPx;
+  const rightJournalBotY = centerY + rightJournalRadiusPx;
   dims.push({
     id: 'dim-right-journal-dia',
-    label: 'Right Journal Diameter (Floating Support)',
-    nominalValue: model.journalDia,
+    label: `Right Journal Diameter (Floating Support)${rightJournalK5Note}`,
+    nominalValue: model.rightJournalDia,
     unit: 'mm',
     dimensionType: 'diameter',
     fitTolerance: 'k5',
-    upperDevMm: 0.011,
-    lowerDevMm: 0.002,
+    upperDevMm: rightJournalK5?.upperDevMm,
+    lowerDevMm: rightJournalK5?.lowerDevMm,
     editable: false,
     view: 'front',
     x1: rightJournalX,
@@ -143,23 +183,25 @@ export function generateDrawingDimensions(
   dims.push({
     id: 'dim-right-journal-len',
     label: 'Right Journal Length',
-    nominalValue: model.journalLength,
+    nominalValue: model.rightJournalLength,
     unit: 'mm',
     dimensionType: 'linear-length',
     editable: false,
     view: 'front',
-    x1: rightEdgeX - journalLenPx,
+    x1: rightEdgeX - rightJournalLenPx,
     y1: leftJournalDimY,
     x2: rightEdgeX,
     y2: leftJournalDimY,
-    textX: rightEdgeX - journalLenPx / 2,
+    textX: rightEdgeX - rightJournalLenPx / 2,
     textY: leftJournalDimY + 16,
     orientation: 'horizontal',
-    witnessStart1: { x: rightEdgeX - journalLenPx, y: centerY + mainRadiusPx },
-    witnessStart2: { x: rightEdgeX, y: centerY + journalRadiusPx },
+    witnessStart1: { x: rightEdgeX - rightJournalLenPx, y: centerY + mainRadiusPx },
+    witnessStart2: { x: rightEdgeX, y: centerY + rightJournalRadiusPx },
   });
+  } // end stepped journal dimensions
 
-  // 7. Gear Hub Face Width
+  // 7. Gear Hub Face Width — only when a gear is actually specified
+  if (model.gearWidth > 0) {
   const gearLeftX = frontView.cx - gearWidthPx / 2;
   const gearRightX = frontView.cx + gearWidthPx / 2;
   const gearDimY = centerY - gearRadiusPx - 20;
@@ -199,19 +241,22 @@ export function generateDrawingDimensions(
     textY: sideView.cy - gearRadiusPx - 28,
     orientation: 'horizontal',
   });
+  } // end gear dimensions
 
-  // 9. Keyway Width & Depth (Side View / Section A-A)
+  // 9. Keyway Width & Depth (Side View / Section A-A) — only when specified
+  if (model.keywayWidth > 0) {
   const kwWidthPx = model.keywayWidth * s;
   const kwDepthPx = model.keywayDepth * s;
   const kwTopY = sideView.cy - mainRadiusPx;
+  const keywayP9 = holeDeviationsMm(model.keywayWidth, 'P9');
   dims.push({
     id: 'dim-keyway-width',
-    label: 'Keyway Width (DIN 6885-1 P9)',
+    label: `Keyway Width (DIN 6885-1 P9)${keywayP9 ? '' : ` — ${ISO_LOOKUP_UNAVAILABLE_NOTE}`}`,
     nominalValue: model.keywayWidth,
     unit: 'mm',
     fitTolerance: 'P9',
-    upperDevMm: -0.012,
-    lowerDevMm: -0.042,
+    upperDevMm: keywayP9?.upperDevMm,
+    lowerDevMm: keywayP9?.lowerDevMm,
     dimensionType: 'linear-length',
     editable: false,
     view: 'side',
@@ -224,7 +269,10 @@ export function generateDrawingDimensions(
     orientation: 'horizontal',
   });
 
-  // 10. Fillet Radius
+  } // end keyway dimensions
+
+  // 10. Fillet Radius — only when a fillet is specified
+  if (model.filletRadius > 0) {
   dims.push({
     id: 'dim-fillet-radius',
     label: 'Shoulder Transition Fillet Radius',
@@ -241,8 +289,10 @@ export function generateDrawingDimensions(
     textY: centerY - mainRadiusPx - 14,
     orientation: 'radial',
   });
+  }
 
-  // 11. Chamfers
+  // 11. Chamfers — only when a chamfer is specified
+  if (model.chamferSize > 0) {
   dims.push({
     id: 'dim-chamfer',
     label: 'Shaft End Chamfer',
@@ -259,6 +309,7 @@ export function generateDrawingDimensions(
     textY: centerY - journalRadiusPx - 20,
     orientation: 'radial',
   });
+  }
 
   return dims;
 }

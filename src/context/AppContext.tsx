@@ -1,4 +1,6 @@
 import React, { createContext, useContext, useState, useCallback, useMemo, useEffect, useRef } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { DEFAULT_AUTHENTICATED_PATH, getRouteByPath, resolvePathForPageId } from '../app/routeConfig';
 import type {
   PageId, Project, DesignParameters, Material, AnalysisResult, CopilotMessage,
   ConversationThread, ComponentSelection, EngineeringWarning, DesignVersion,
@@ -6,8 +8,7 @@ import type {
 } from '../types';
 import { materials, getMaterialById } from '../data/materials';
 import { fetchMaterialsApi } from '../services/resourceApi';
-import { explanationResponse, nextId, now } from '../data/aiResponses';
-import { computeAnalysis } from '../data/analysisResults';
+import { nextId, now } from '../data/aiResponses';
 import { generateCalculationExplanation } from '../engineering';
 import { evaluateEngineeringWarnings } from '../data/engineeringRules';
 import { sendChatMessage } from '../services/chatApi';
@@ -21,6 +22,7 @@ import {
   getStoredAuthToken,
   type AuthUserProfile,
 } from '../services/authApi';
+import { resolveActiveProjectPointer } from '../services/activeProject';
 import {
   fetchProjects,
   fetchProjectById,
@@ -60,15 +62,18 @@ interface ProjectMemory {
 
 export type ProjectSaveStatus = 'saved' | 'saving' | 'unsaved' | 'error';
 
+// Empty engineering state. Numeric fields use 0 and materialId '' to mean
+// "not provided yet"; only method choices (criterion, deflection ratio,
+// reference temperature) carry defaults. Nothing here is a design value.
 const DEFAULT_DESIGN_PARAMS: DesignParameters = {
-  materialId: 'aisi-4140',
-  diameter: 45,
-  length: 320,
-  torque: 500,
-  force: 12000,
-  rpm: 1450,
-  safetyFactor: 2.0,
-  temperature: 60,
+  materialId: '',
+  diameter: 0,
+  length: 0,
+  torque: 0,
+  force: 0,
+  rpm: 0,
+  safetyFactor: 0,
+  temperature: 20,
   criterion: 'Von Mises',
   deflectionLimitRatio: 1000,
 };
@@ -103,8 +108,10 @@ interface AppContextType {
   softDeleteProjectRecord: (projectId: string) => Promise<void>;
   restoreDeletedProjectRecord: (projectId: string) => Promise<void>;
   permanentlyDeleteProjectRecord: (projectId: string) => Promise<void>;
-  createNewProject: (payload: { name: string; description?: string; type?: string; parameters?: Partial<DesignParameters>; tags?: string[] }) => Promise<Project>;
-  updateProjectMeta: (projectId: string, patch: { name?: string; description?: string; type?: string; status?: string; tags?: string[] }) => Promise<Project>;
+  createNewProject: (payload: { name: string; description?: string; type?: string; engineeringCategory?: string; status?: string; requirements?: import('../types').ProjectRequirements; parameters?: Partial<DesignParameters>; tags?: string[] }) => Promise<Project>;
+  isLoadingProjects: boolean;
+  projectsError: string | null;
+  updateProjectMeta: (projectId: string, patch: { name?: string; description?: string; type?: string; engineeringCategory?: string; status?: string; requirements?: import('../types').ProjectRequirements; tags?: string[] }) => Promise<Project>;
   duplicateProjectRecord: (projectId: string, newName?: string) => Promise<Project>;
   archiveProjectRecord: (projectId: string) => Promise<Project>;
   unarchiveProjectRecord: (projectId: string) => Promise<Project>;
@@ -116,6 +123,7 @@ interface AppContextType {
   persistedAnalyses: AnalysisRunDTO[];
   refreshProjectDetails: (projectId?: string) => Promise<void>;
   reloadActiveProjectFromServer: () => Promise<void>;
+  adoptCreatedProject: (project: Project) => Promise<void>;
   syncCopilotAction: (action: any) => Promise<void>;
   activePage: PageId; setActivePage: (page: PageId) => void;
   activeProject: Project | null; setActiveProject: (project: Project | null) => void;
@@ -167,30 +175,61 @@ interface AppContextType {
   setCanvasMode: (mode: '3d' | '2d' | 'split') => void;
 }
 
-const GUEST_WORKSTATION_USER: AuthUserProfile = {
-  id: 'user-guest-engineer',
-  name: 'Engineer',
-  email: 'engineer@local.workstation',
-  role: 'engineer',
-  workspaceIds: ['ws-default'],
-  jobTitle: 'Mechanical Engineer',
-  status: 'active',
-  avatarInitials: 'EN',
-};
+const ACTIVE_PROJECT_STORAGE_KEY = 'mech_active_project_id';
+
+function readActiveProjectPointer(): string | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage.getItem(ACTIVE_PROJECT_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeActiveProjectPointer(projectId: string | null): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      if (projectId) {
+        window.localStorage.setItem(ACTIVE_PROJECT_STORAGE_KEY, projectId);
+      } else {
+        window.localStorage.removeItem(ACTIVE_PROJECT_STORAGE_KEY);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 const AppContext = createContext<AppContextType | null>(null);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const [authUser, setAuthUser] = useState<AuthUserProfile | null>(GUEST_WORKSTATION_USER);
-  const [authLoading, setAuthLoading] = useState(false);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [authUser, setAuthUser] = useState<AuthUserProfile | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
   const [setupRequired, setSetupRequired] = useState(false);
   const [deletedProjects, setDeletedProjects] = useState<DeletedProjectRecord[]>([]);
-  const [activePage, setActivePage] = useState<PageId>('dashboard');
+  const activePage: PageId = useMemo(
+    () => getRouteByPath(location.pathname)?.id ?? 'dashboard',
+    [location.pathname]
+  );
+  const setActivePage = useCallback(
+    (page: PageId) => {
+      const targetPath = resolvePathForPageId(page);
+      if (location.pathname !== targetPath) {
+        navigate(targetPath);
+      }
+    },
+    [location.pathname, navigate]
+  );
   const [canvasMode, setCanvasMode] = useState<'3d' | '2d' | 'split'>('3d');
   const [allProjects, setAllProjects] = useState<Project[]>([]);
   const [catalogMaterials, setCatalogMaterials] = useState<Material[]>(materials);
   const [activeProject, setActiveProjectState] = useState<Project | null>(null);
   const [isLoadingProjects, setIsLoadingProjects] = useState(false);
+  const [projectsError, setProjectsError] = useState<string | null>(null);
   const [projectMemory, setProjectMemory] = useState<Record<string, ProjectMemory>>({});
   const [saveStatus, setSaveStatus] = useState<ProjectSaveStatus>('saved');
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
@@ -200,18 +239,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [persistedAnalyses, setPersistedAnalyses] = useState<AnalysisRunDTO[]>([]);
   const [selectedFit, setSelectedFit] = useState<string>('H7/h6');
   const [lastAnalysisRunAt, setLastAnalysisRunAt] = useState<number | null>(null);
-  const [draftParams, setDraftParams] = useState<DesignParameters>({
-    materialId: 'aisi-4140',
-    diameter: 45,
-    length: 320,
-    torque: 500,
-    force: 12000,
-    rpm: 1450,
-    safetyFactor: 2.0,
-    temperature: 60,
-    criterion: 'Von Mises',
-    deflectionLimitRatio: 1000,
-  });
+  const [draftParams, setDraftParams] = useState<DesignParameters>({ ...DEFAULT_DESIGN_PARAMS });
   const debounceRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -225,15 +253,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (getStoredAuthToken() || !status.setupRequired) {
           try {
             const current = await fetchCurrentUser();
-            if (!cancelled && current) {
-              setAuthUser(current);
+            if (!cancelled) {
+              setAuthUser(current || null);
             }
           } catch {
-            if (!cancelled) setAuthUser(GUEST_WORKSTATION_USER);
+            if (!cancelled) setAuthUser(null);
           }
+        } else if (!cancelled) {
+          setAuthUser(null);
         }
       } catch {
-        if (!cancelled) setAuthUser(GUEST_WORKSTATION_USER);
+        if (!cancelled) setAuthUser(null);
       } finally {
         if (!cancelled) setAuthLoading(false);
       }
@@ -241,9 +271,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     bootstrapAuth();
 
     const handleExpired = () => {
-      setAuthUser(GUEST_WORKSTATION_USER);
+      setAuthUser(null);
       setAllProjects([]);
       setActiveProjectState(null);
+      writeActiveProjectPointer(null);
       setProjectMemory({});
       setDeletedProjects([]);
     };
@@ -264,6 +295,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         console.warn("Backend unavailable or failed to fetch projects", fetchErr);
       }
 
+      setProjectsError(null);
       setAllProjects(projects);
       const map: Record<string, ProjectMemory> = {};
       for (const p of projects) {
@@ -292,12 +324,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       setProjectMemory(map);
       if (projects.length > 0) {
-        setActiveProjectState((prev) => (prev && projects.find((x) => x.id === prev.id) ? prev : projects[0]));
+        const pointerId = readActiveProjectPointer();
+        setActiveProjectState((prev) => {
+          // Restore only a verified pointer (or the still-valid current
+          // project). Never auto-select a different project: with no valid
+          // pointer the app stays in the explicit no-project state.
+          const resolved = resolveActiveProjectPointer(projects, pointerId, prev?.id ?? null);
+          writeActiveProjectPointer(resolved?.id ?? null);
+          return resolved;
+        });
       } else {
+        writeActiveProjectPointer(null);
         setActiveProjectState(null);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to load projects", err);
+      setProjectsError(err?.message || 'Failed to load projects from the server.');
     } finally {
       setIsLoadingProjects(false);
     }
@@ -361,10 +403,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setAuthUser(null);
     setAllProjects([]);
     setActiveProjectState(null);
+    writeActiveProjectPointer(null);
     setProjectMemory({});
     setDeletedProjects([]);
-    setActivePage('dashboard');
-  }, []);
+    navigate(DEFAULT_AUTHENTICATED_PATH);
+  }, [navigate]);
 
   const loadDeletedProjects = useCallback(async () => {
     if (!authUser) return;
@@ -391,8 +434,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const setActiveProject = useCallback((project: Project | null) => {
     setActiveProjectState(project);
+    writeActiveProjectPointer(project?.id ?? null);
     setSaveStatus('saved');
     setSaveError(null);
+  }, []);
+
+  const adoptCreatedProject = useCallback(async (project: Project) => {
+    setAllProjects((prev) => [project, ...prev.filter((p) => p.id !== project.id)]);
+    setActiveProjectState(project);
+    writeActiveProjectPointer(project.id);
+    setSaveStatus('saved');
+    setSaveError(null);
+    try {
+      const freshList = await fetchProjects();
+      setAllProjects(freshList);
+      const matched = freshList.find((p) => p.id === project.id);
+      if (matched) {
+        setActiveProjectState(matched);
+        writeActiveProjectPointer(matched.id);
+      }
+    } catch {
+      // Keep the server-returned project object if list refresh fails
+    }
   }, []);
 
   const buildFallbackMemory = useCallback((project: Project): ProjectMemory => {
@@ -590,7 +653,73 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     getMaterialById(activeMaterialId) ||
     catalogMaterials[0] ||
     materials[0];
-  const analysisResults = useMemo(() => computeAnalysis(designParams), [designParams]);
+  const analysisResults = useMemo<AnalysisResult | null>(() => {
+    if (!activeProject || persistedAnalyses.length === 0) return null;
+    const latest = persistedAnalyses[0];
+    const snap = latest?.resultsSnapshot;
+    if (!snap || typeof snap !== 'object') return null;
+
+    // Map authoritative server snapshot fields without running browser-side solver fallbacks
+    if (latest.analysisType === 'shaft_static_design') {
+      const stresses = snap.stresses || {};
+      const sf = snap.safetyFactor || {};
+      const actualFos =
+        typeof sf.actualSafetyFactor === 'number'
+          ? sf.actualSafetyFactor
+          : Number(designParams.safetyFactor || 0);
+      const status: 'pass' | 'warning' | 'fail' =
+        snap.status === 'PASSED'
+          ? 'pass'
+          : snap.status === 'FAILED'
+            ? 'fail'
+            : 'warning';
+      return {
+        maxShearStress: Number(stresses.torsionalShearStressMPa ?? 0),
+        shearStress: Number(stresses.torsionalShearStressMPa ?? 0),
+        bendingStress: Number(stresses.bendingStressMPa ?? 0),
+        vonMisesStress: Number(stresses.vonMisesStressMPa ?? 0),
+        trescaStress: Number(stresses.trescaStressMPa ?? 0),
+        maxDeflection: Number(snap.maxDeflectionMm ?? 0),
+        factorOfSafety: actualFos,
+        yieldStrength: Number(
+          latest.materialSnapshot?.yieldStrengthMPa ??
+            latest.materialSnapshot?.yieldStrength ??
+            selectedMaterial.yieldStrength
+        ),
+        powerTransmitted: Number(snap.powerConsistency?.powerKw ?? 0),
+        torqueCapacity: Number(snap.torqueCapacityNm ?? 0),
+        criticalSpeedRpm: Number(snap.criticalSpeedRpm ?? 0),
+        fatigueLife: Number(snap.fatigueLife ?? 0),
+        recommendedMinDiameter: Number(snap.theoreticalMinDiameterMm ?? designParams.diameter),
+        status,
+        statusMessage: latest.overallSummary || `Server status: ${snap.status || latest.status}`,
+        warnings: Array.isArray(snap.warnings) ? snap.warnings : [],
+      };
+    }
+
+    if (typeof snap.vonMisesStress === 'number' || typeof snap.factorOfSafety === 'number') {
+      return {
+        maxShearStress: Number(snap.maxShearStress ?? 0),
+        shearStress: Number(snap.shearStress ?? snap.maxShearStress ?? 0),
+        bendingStress: Number(snap.bendingStress ?? 0),
+        vonMisesStress: Number(snap.vonMisesStress ?? 0),
+        trescaStress: Number(snap.trescaStress ?? 0),
+        maxDeflection: Number(snap.maxDeflection ?? 0),
+        factorOfSafety: Number(snap.factorOfSafety ?? 0),
+        yieldStrength: Number(snap.yieldStrength ?? selectedMaterial.yieldStrength),
+        powerTransmitted: Number(snap.powerTransmitted ?? 0),
+        torqueCapacity: Number(snap.torqueCapacity ?? 0),
+        criticalSpeedRpm: Number(snap.criticalSpeedRpm ?? 0),
+        fatigueLife: Number(snap.fatigueLife ?? 0),
+        recommendedMinDiameter: Number(snap.recommendedMinDiameter ?? designParams.diameter),
+        status: latest.status === 'fail' ? 'fail' : latest.status === 'warning' ? 'warning' : 'pass',
+        statusMessage: latest.overallSummary || `Server status: ${latest.status}`,
+        warnings: Array.isArray(snap.warnings) ? snap.warnings : [],
+      };
+    }
+
+    return null;
+  }, [activeProject, persistedAnalyses, designParams.diameter, designParams.safetyFactor, selectedMaterial.yieldStrength]);
   const conversationThreads = currentMem ? currentMem.threads : [welcomeThread];
   const activeThreadId = currentMem ? currentMem.activeThreadId : welcomeThread.id;
   const currentThread = conversationThreads.find((t) => t.id === activeThreadId) || conversationThreads[0];
@@ -701,30 +830,39 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [activeProject?.id, buildFallbackMemory, refreshProjectDetails]);
 
   const createNewProject = useCallback(
-    async (payload: { name: string; description?: string; type?: string; parameters?: Partial<DesignParameters>; tags?: string[] }) => {
+    async (payload: {
+      name: string;
+      description?: string;
+      type?: string;
+      engineeringCategory?: string;
+      status?: string;
+      requirements?: import('../types').ProjectRequirements;
+      parameters?: Partial<DesignParameters>;
+      tags?: string[];
+    }) => {
       const nowIso = new Date().toISOString();
-      const baseParams: DesignParameters = {
-        ...draftParams,
-        ...(payload.parameters || {}),
-      };
+      // Only explicitly provided engineering parameters are saved. A basic
+      // project starts with no parameters at all.
+      const explicitParams: Record<string, any> = {};
+      for (const [k, v] of Object.entries(payload.parameters || {})) {
+        if (v !== undefined && v !== null && v !== '' && v !== 0) explicitParams[k] = v;
+      }
       const created = await createProjectRecord({
-        id: `proj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         name: payload.name.trim(),
-        description: payload.description?.trim() || 'Mechanical engineering project',
+        description: payload.description?.trim() || '',
         type: payload.type || 'Shaft Design',
-        status: 'Active',
-        progress: 10,
-        lastModified: nowIso,
-        created: nowIso,
-        parameters: baseParams,
-        tags: payload.tags || ['engineering'],
+        engineeringCategory: payload.engineeringCategory || payload.type || 'Shaft Design',
+        status: payload.status || 'Draft',
+        requirements: payload.requirements,
+        parameters: explicitParams,
+        tags: payload.tags || [],
       });
       const defaultThreadId = `thread-${created.id}-default`;
       setProjectMemory((prev) => ({
         ...prev,
         [created.id]: {
           parameters: { ...created.parameters },
-          materialId: created.parameters.materialId || 'aisi-4140',
+          materialId: created.parameters.materialId || '',
           analysisResults: null,
           threads: [{ id: defaultThreadId, title: 'Shaft Sizing & Verification', createdAt: nowIso, messages: [] }],
           activeThreadId: defaultThreadId,
@@ -732,15 +870,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }));
       setAllProjects((prev) => [created, ...prev]);
       setActiveProjectState(created);
+      writeActiveProjectPointer(created.id);
       setSaveStatus('saved');
       setSaveError(null);
       return created;
     },
-    [draftParams]
+    []
   );
 
   const updateProjectMeta = useCallback(
-    async (projectId: string, patch: { name?: string; description?: string; type?: string; status?: string; tags?: string[] }) => {
+    async (projectId: string, patch: { name?: string; description?: string; type?: string; engineeringCategory?: string; status?: string; requirements?: import('../types').ProjectRequirements; tags?: string[] }) => {
       const target = allProjects.find((p) => p.id === projectId);
       const updated = await updateProjectMetadataApi(projectId, {
         ...patch,
@@ -768,6 +907,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }));
     setAllProjects((prev) => [cloned, ...prev]);
     setActiveProjectState(cloned);
+    writeActiveProjectPointer(cloned.id);
     return cloned;
   }, []);
 
@@ -815,36 +955,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [activeProject, designParams, persistProjectParameters]);
 
   const runAnalysis = useCallback(async (options?: { navigateToAnalysis?: boolean }) => {
-    setIsAnalysisRunning(true);
-    const results = computeAnalysis(designParams);
-    if (activeProject) {
-      setProjectMemory((prev) => {
-        const mem = prev[activeProject.id];
-        if (!mem) return prev;
-        return {
-          ...prev,
-          [activeProject.id]: {
-            ...mem,
-            analysisResults: results,
-          },
-        };
-      });
-      try {
-        const savedRun = await runProjectAnalysisApi(activeProject.id, {
-          componentId: activeProjectComponent?.id || null,
-          componentRevision: activeProjectComponent?.activeRevision || null,
-          analysisType: 'shaft_structural',
-          parameters: designParams,
-        });
-        setPersistedAnalyses((prev) => [savedRun, ...prev]);
-      } catch (err) {
-        console.warn('Failed to persist analysis run to SQLite:', err);
-      }
+    if (!activeProject) {
+      return;
     }
-    setLastAnalysisRunAt(Date.now());
-    setIsAnalysisRunning(false);
-    if (options?.navigateToAnalysis) {
-      setActivePage('analysis');
+    setIsAnalysisRunning(true);
+    try {
+      const savedRun = await runProjectAnalysisApi(activeProject.id, {
+        componentId: activeProjectComponent?.id || null,
+        componentRevision: activeProjectComponent?.activeRevision || null,
+        analysisType: 'shaft_structural',
+        parameters: designParams,
+      });
+      setPersistedAnalyses((prev) => [savedRun, ...prev]);
+      setLastAnalysisRunAt(Date.now());
+      if (options?.navigateToAnalysis) {
+        setActivePage('engineering');
+      }
+    } catch (err) {
+      console.error('Server analysis execution failed:', err);
+      throw err;
+    } finally {
+      setIsAnalysisRunning(false);
     }
   }, [activeProject, activeProjectComponent, designParams, setActivePage]);
 
@@ -1202,12 +1333,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (matchedMat) updates.materialId = matchedMat.id;
     } else if (payload?.yieldStrengthMPa !== undefined) {
       const sy = Number(payload.yieldStrengthMPa);
-      const matchedBySy = catalogMaterials.find((m) => Math.abs(m.yieldStrength - sy) < 1e-3);
+      const matchedBySy = catalogMaterials.find((m) => m.yieldStrength !== null && m.yieldStrength !== undefined && Math.abs(m.yieldStrength - sy) < 1e-3);
       if (matchedBySy) updates.materialId = matchedBySy.id;
     }
 
     if (Object.keys(updates).length === 0) {
-      updates.diameter = 45;
+      // Nothing concrete to apply; never substitute a default design value.
+      return;
     }
 
     const summaryText = Object.entries(updates)
@@ -1224,60 +1356,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
 
     if (!activeProject) {
+      // No active project: keep the values as an unsaved local draft only.
+      // No project is auto-created and no analysis runs against a draft.
       const nextDraftParams: DesignParameters = { ...draftParams, ...updates };
       setDraftParams(nextDraftParams);
+      const draftMsg: CopilotMessage = {
+        ...confirmMsg,
+        content: `Draft values updated locally: **${summaryText}**. No project is active, so nothing was saved and no analysis was run. Create or open a project to persist this design.`,
+        actions: [{ label: 'Open Projects', type: 'open_projects' } as any],
+      };
       setWelcomeThread((prev) => ({
         ...prev,
-        messages: [...prev.messages, confirmMsg],
+        messages: [...prev.messages, draftMsg],
       }));
-      setLastAnalysisRunAt(Date.now());
-
-      // Auto-provision a persistent backend project so subsequent work & Apply survive reloads
-      const nowIso = new Date().toISOString();
-      const newProjId = `proj-${Date.now()}`;
-      setSaveStatus('saving');
-      createProjectRecord({
-        id: newProjId,
-        name: 'Precision Shaft Design Project',
-        description: 'Parametric shaft workspace synchronized from Copilot recommendation.',
-        type: 'Shaft Design',
-        status: 'Active',
-        progress: 35,
-        lastModified: nowIso,
-        created: nowIso,
-        parameters: nextDraftParams,
-        tags: ['shaft', 'copilot'],
-      })
-        .then((createdProj) => {
-          const defaultThreadId = `thread-${createdProj.id}-default`;
-          setProjectMemory((prev) => ({
-            ...prev,
-            [createdProj.id]: {
-              parameters: { ...nextDraftParams },
-              materialId: nextDraftParams.materialId,
-              analysisResults: computeAnalysis(nextDraftParams),
-              threads: [
-                {
-                  id: defaultThreadId,
-                  title: 'Shaft Sizing & Verification',
-                  createdAt: nowIso,
-                  messages: [...welcomeThread.messages, confirmMsg],
-                },
-              ],
-              activeThreadId: defaultThreadId,
-            },
-          }));
-          setAllProjects((prev) => [createdProj, ...prev]);
-          setActiveProjectState(createdProj);
-          setSaveStatus('saved');
-          setLastSavedAt(Date.now());
-        })
-        .catch(() => {
-          // Offline fallback: draft state already applied synchronously
-          setSaveStatus('unsaved');
-        });
+      setSaveStatus('unsaved');
       return;
     }
+
 
     setSaveStatus('saving');
     if (debounceRef.current) {
@@ -1297,7 +1392,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           ...mem,
           parameters: syncedParams,
           materialId: syncedParams.materialId || mem.materialId,
-          analysisResults: computeAnalysis(syncedParams),
+          analysisResults: null,
           threads: mem.threads.map((t) =>
             t.id === mem.activeThreadId ? { ...t, messages: [...t.messages, confirmMsg] } : t
           ),
@@ -1356,8 +1451,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         parameters: { ...designParams },
         materialId: selectedMaterial.id,
         materialName: selectedMaterial.name,
-        factorOfSafety: analysisResults ? analysisResults.factorOfSafety : 2.0,
-        status: analysisResults ? analysisResults.status : 'pass',
+        // Never fabricate a FoS for a version snapshot: omit it when no
+        // analysis exists or FoS is undefined (no applied load).
+        factorOfSafety: analysisResults?.factorOfSafety ?? undefined,
+        status: analysisResults ? analysisResults.status : 'warning',
         calculationSummary: analysisResults ? analysisResults.statusMessage : undefined,
       });
       setDesignVersions((prev) => [created, ...prev]);
@@ -1415,7 +1512,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <AppContext.Provider value={{ authUser, isAuthenticated: Boolean(authUser), authLoading, setupRequired, completeFirstRunSetup, loginUser, registerAccountAction, refreshAuthUser, logoutUser, deletedProjects, loadDeletedProjects, softDeleteProjectRecord, restoreDeletedProjectRecord, permanentlyDeleteProjectRecord, createNewProject, updateProjectMeta, duplicateProjectRecord, archiveProjectRecord, unarchiveProjectRecord, projectComponents, activeProjectComponent, setActiveProjectComponent, addProjectComponentRecord, createComponentRevisionRecord, persistedAnalyses, refreshProjectDetails, reloadActiveProjectFromServer, syncCopilotAction, activePage, setActivePage, activeProject, setActiveProject, allProjects, designParams, updateDesignParam, setDesignParams, resetParamsToStandard, saveStatus, lastSavedAt, saveError, saveProjectNow, selectedFit, setSelectedFit, selectedMaterial, selectMaterial, allMaterials: catalogMaterials, refreshMaterials, analysisResults, isAnalysisRunning, runAnalysis, lastAnalysisRunAt, selectedComponent, setSelectedComponent, copilotMessages, sendCopilotMessage, applyRecommendation, explainCalculation, isStreaming, conversationThreads, activeThreadId, createNewConversation, switchConversation, savedMessageIds, toggleSaveMessage, engineeringWarnings, applyWarningFix, isProblemModalOpen, setIsProblemModalOpen, isOptimizationModalOpen, setIsOptimizationModalOpen, isFileUploadModalOpen, setIsFileUploadModalOpen, isWarningsDrawerOpen, setIsWarningsDrawerOpen, isCommandPaletteOpen, setIsCommandPaletteOpen, isVersionHistoryOpen, setIsVersionHistoryOpen, isCompareModalOpen, setIsCompareModalOpen, isOnboardingModalOpen, setIsOnboardingModalOpen, designVersions, isLoadingVersions, versionError, saveDesignVersion, restoreDesignVersion, deleteDesignVersion, copilotOpen, setCopilotOpen, isMobileMenuOpen, setIsMobileMenuOpen, calculationsTab, setCalculationsTab, navigateToStandards, canvasMode, setCanvasMode }}>
+    <AppContext.Provider value={{ authUser, isAuthenticated: Boolean(authUser), authLoading, setupRequired, completeFirstRunSetup, loginUser, registerAccountAction, refreshAuthUser, logoutUser, deletedProjects, loadDeletedProjects, softDeleteProjectRecord, restoreDeletedProjectRecord, permanentlyDeleteProjectRecord, createNewProject, isLoadingProjects, projectsError, updateProjectMeta, duplicateProjectRecord, archiveProjectRecord, unarchiveProjectRecord, projectComponents, activeProjectComponent, setActiveProjectComponent, addProjectComponentRecord, createComponentRevisionRecord, persistedAnalyses, refreshProjectDetails, reloadActiveProjectFromServer, adoptCreatedProject, syncCopilotAction, activePage, setActivePage, activeProject, setActiveProject, allProjects, designParams, updateDesignParam, setDesignParams, resetParamsToStandard, saveStatus, lastSavedAt, saveError, saveProjectNow, selectedFit, setSelectedFit, selectedMaterial, selectMaterial, allMaterials: catalogMaterials, refreshMaterials, analysisResults, isAnalysisRunning, runAnalysis, lastAnalysisRunAt, selectedComponent, setSelectedComponent, copilotMessages, sendCopilotMessage, applyRecommendation, explainCalculation, isStreaming, conversationThreads, activeThreadId, createNewConversation, switchConversation, savedMessageIds, toggleSaveMessage, engineeringWarnings, applyWarningFix, isProblemModalOpen, setIsProblemModalOpen, isOptimizationModalOpen, setIsOptimizationModalOpen, isFileUploadModalOpen, setIsFileUploadModalOpen, isWarningsDrawerOpen, setIsWarningsDrawerOpen, isCommandPaletteOpen, setIsCommandPaletteOpen, isVersionHistoryOpen, setIsVersionHistoryOpen, isCompareModalOpen, setIsCompareModalOpen, isOnboardingModalOpen, setIsOnboardingModalOpen, designVersions, isLoadingVersions, versionError, saveDesignVersion, restoreDesignVersion, deleteDesignVersion, copilotOpen, setCopilotOpen, isMobileMenuOpen, setIsMobileMenuOpen, calculationsTab, setCalculationsTab, navigateToStandards, canvasMode, setCanvasMode }}>
       {children}
     </AppContext.Provider>
   );

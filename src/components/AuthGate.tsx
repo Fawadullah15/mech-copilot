@@ -44,8 +44,8 @@ export default function AuthGate() {
   };
 
   return (
-    <div className="min-h-screen w-full flex items-center justify-center bg-[#F5F7FB] dark:bg-[#0A1120] p-4 font-sans text-[#0F172A] dark:text-[#F0F4FA]">
-      <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#111A2E] border border-[#D9DFED] dark:border-[#25334F] shadow-xl p-6 sm:p-8">
+    <div className="min-h-screen w-full flex items-center justify-center overflow-y-auto bg-[#F5F7FB] dark:bg-[#0A1120] p-4 py-6 font-sans text-[#0F172A] dark:text-[#F0F4FA]">
+      <div className="w-full max-w-md my-auto rounded-2xl bg-white dark:bg-[#111A2E] border border-[#D9DFED] dark:border-[#25334F] shadow-xl p-6 sm:p-8">
         <div className="flex items-center gap-3 mb-6">
           <div className="w-11 h-11 rounded-xl bg-[#2563EB] flex items-center justify-center text-white shadow-sm">
             {setupRequired ? <ShieldCheck size={22} /> : <Cpu size={22} />}
@@ -110,7 +110,7 @@ export default function AuthGate() {
                 minLength={2}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g., Ayesha Khan"
+                placeholder="Enter your full name"
                 className="w-full px-3 py-2 rounded-lg text-sm bg-[#F8FAFC] dark:bg-[#0D1526] border border-[#CBD5E1] dark:border-[#2C3B59] focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
               />
             </div>

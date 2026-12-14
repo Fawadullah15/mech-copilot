@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { generateOcpFixtures, ocpDescribeOptions } from './ocpTestHelper.ts';
 import type { Server } from 'node:http';
 import app from '../app.ts';
 import { db, resetDatabase } from '../db/client.js';
@@ -17,7 +17,7 @@ import { agenticWorkflowOrchestrator } from '../services/agenticWorkflowOrchestr
 import { createCncPocketGcodeFixture } from './fixtures/cadFixtures.ts';
 import { authHeaders, ensureTestOwnerSession } from './testAuthHelper.ts';
 
-describe('Prompt 14: Complete Agentic Engineering Operating System', () => {
+describe('Prompt 14: Complete Agentic Engineering Operating System', ocpDescribeOptions, () => {
   let server: Server;
   const PORT = 3031;
   const BASE_URL = `http://localhost:${PORT}`;
@@ -29,10 +29,7 @@ describe('Prompt 14: Complete Agentic Engineering Operating System', () => {
 
   before(async () => {
     fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mech-p14-ocp-'));
-    const venvPy = path.resolve(process.cwd(), 'server/workers/.venv/Scripts/python.exe');
-    const pyBin = fs.existsSync(venvPy) ? venvPy : 'python';
-    const scriptPath = path.resolve(process.cwd(), 'server/__tests__/fixtures/generateOcpFixtures.py');
-    execFileSync(pyBin, [scriptPath, fixtureDir], { windowsHide: true, stdio: 'pipe' });
+    generateOcpFixtures(fixtureDir);
 
     await new Promise<void>((resolve) => {
       server = app.listen(PORT, () => resolve());
@@ -90,6 +87,27 @@ describe('Prompt 14: Complete Agentic Engineering Operating System', () => {
     const projectId = wfAData.action.project.id as string;
     const convId = `thread-${projectId}-default`;
 
+    // The vague Workflow A prompt creates an honest Draft with no invented
+    // engineering parameters (Phase 5). Supply the design requirements
+    // explicitly, as the user would after the clarification request, so
+    // Workflow B's domain calculations run on real inputs.
+    const paramsRes = await fetch(`${BASE_URL}/api/projects/${projectId}`, {
+      method: 'PATCH',
+      headers: authHeaders(ownerToken, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        parameters: {
+          materialId: 'aisi-4140',
+          diameter: 45,
+          length: 320,
+          torque: 500,
+          force: 2500,
+          rpm: 1450,
+          safetyFactor: 2.0,
+        },
+      }),
+    });
+    assert.strictEqual(paramsRes.status, 200);
+
     // Verify requirement persisted in SQLite project memory
     const memRes = await fetch(`${BASE_URL}/api/projects/${projectId}/memory`, {
       headers: authHeaders(ownerToken),
@@ -118,7 +136,9 @@ describe('Prompt 14: Complete Agentic Engineering Operating System', () => {
         'Content-Type': 'application/octet-stream',
         'x-file-name': 'p14_shaft_op10.nc',
       }),
-      body: ncFixture.buffer as unknown as BodyInit,
+      // Buffer directly: Buffer.buffer is the pooled ArrayBuffer (may include
+      // unrelated bytes / a nonzero offset), which corrupts the upload body.
+      body: ncFixture as unknown as BodyInit,
     });
     assert.strictEqual(ncUploadRes.status, 201);
 

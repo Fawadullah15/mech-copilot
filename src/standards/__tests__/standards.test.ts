@@ -147,7 +147,7 @@ describe('Standards Registry Integrity & Traceability Tests', () => {
     }
   });
 
-  test('ISO 21771-1 and ISO 53 are verified for gear geometry while ISO 6336 is explicitly unverified/deferred', () => {
+  test('ISO 21771-1, ISO 53, and ISO 6336-1/2/3/5 are verified for cylindrical gear geometry and strength rating', () => {
     const iso21771 = getStandardById('iso-21771-1');
     const iso53 = getStandardById('iso-53');
     const iso6336_1 = getStandardById('iso-6336-1');
@@ -163,15 +163,15 @@ describe('Standards Registry Integrity & Traceability Tests', () => {
     assert.ok(iso21771.supportedCalculations.includes('contactRatio'));
     assert.ok(iso53.supportedCalculations.includes('rackToothProfile'));
 
-    // ISO 6336 parts must have 0 supported calculations in this stage
-    assert.ok(iso6336_1 && iso6336_1.verificationStatus === 'unverified');
-    assert.ok(iso6336_2 && iso6336_2.verificationStatus === 'unverified');
-    assert.ok(iso6336_3 && iso6336_3.verificationStatus === 'unverified');
-    assert.ok(iso6336_5 && iso6336_5.verificationStatus === 'unverified');
-    assert.strictEqual(iso6336_1?.supportedCalculations.length, 0);
-    assert.strictEqual(iso6336_2?.supportedCalculations.length, 0);
-    assert.strictEqual(iso6336_3?.supportedCalculations.length, 0);
-    assert.strictEqual(iso6336_5?.supportedCalculations.length, 0);
+    // ISO 6336-1/2/3/5 are verified for constant-load cylindrical gear strength rating (Prompt 05)
+    assert.ok(iso6336_1 && iso6336_1.verificationStatus === 'verified');
+    assert.ok(iso6336_2 && iso6336_2.verificationStatus === 'verified');
+    assert.ok(iso6336_3 && iso6336_3.verificationStatus === 'verified');
+    assert.ok(iso6336_5 && iso6336_5.verificationStatus === 'verified');
+    assert.ok(iso6336_1.supportedCalculations.includes('rateCylindricalGearPair'));
+    assert.ok(iso6336_2.supportedCalculations.includes('rateCylindricalGearPair'));
+    assert.ok(iso6336_3.supportedCalculations.includes('rateCylindricalGearPair'));
+    assert.ok(iso6336_5.supportedCalculations.includes('resolveGearMaterial'));
   });
 
   test('ISO 21940-11 is verified for rigid rotor balancing while ISO 20816 and ISO 21940-12 are unverified boundaries', () => {

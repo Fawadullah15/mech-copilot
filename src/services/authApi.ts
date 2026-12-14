@@ -20,11 +20,13 @@ export interface AuthUserProfile {
 
 export interface SetupStatusResponse {
   setupRequired: boolean;
-  authMode: 'enforced' | 'local_workstation';
+  authMode: 'enforced';
 }
 
 export interface AuthSessionResponse {
-  token: string;
+  // Session token is delivered only via the httpOnly mech_session cookie;
+  // the API no longer returns it in JSON.
+  token?: string;
   expiresAt: string;
   user: AuthUserProfile;
   workspaceId?: string;
@@ -32,14 +34,8 @@ export interface AuthSessionResponse {
 }
 
 export function getStoredAuthToken(): string | null {
-  if (typeof sessionStorage !== 'undefined') {
-    try {
-      const fromStore = sessionStorage.getItem(TOKEN_STORAGE_KEY);
-      if (fromStore) return fromStore;
-    } catch {
-      // ignore storage errors in restricted environments
-    }
-  }
+  // Cookie-only sessions: the browser sends the httpOnly cookie via
+  // credentials:'include'. The token is never persisted in web storage.
   return inMemoryToken;
 }
 
@@ -47,11 +43,8 @@ export function setStoredAuthToken(token: string | null): void {
   inMemoryToken = token;
   if (typeof sessionStorage !== 'undefined') {
     try {
-      if (token) {
-        sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
-      } else {
-        sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-      }
+      // Remove any legacy token persisted by older builds.
+      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
     } catch {
       // ignore storage errors
     }

@@ -16,6 +16,7 @@ export interface UserPreferencesDTO {
 export interface SavedReportDTO {
   id: string;
   projectId: string;
+  analysisRunId?: string | null;
   reportName: string;
   reportType: string;
   reportNumber: string;
@@ -90,20 +91,24 @@ export async function fetchProjectReportsApi(projectId: string): Promise<SavedRe
   return data.reports || [];
 }
 
-export async function generateProjectReportApi(projectId: string): Promise<SavedReportDTO> {
+export async function generateProjectReportApi(
+  projectId: string,
+  analysisRunId?: string
+): Promise<SavedReportDTO> {
   const res = await authorizedFetch(`${API_BASE_URL}/api/projects/${encodeURIComponent(projectId)}/reports`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(analysisRunId ? { analysisRunId } : {}),
   });
   return parseJsonOrThrow<SavedReportDTO>(res, 'Failed to generate certified PDF report');
 }
 
-export async function downloadSavedReportPdf(downloadUrl: string, filename: string): Promise<void> {
+export async function downloadSavedReportFile(downloadUrl: string, filename: string): Promise<void> {
   const fullUrl = downloadUrl.startsWith('http') ? downloadUrl : `${API_BASE_URL}${downloadUrl}`;
   const res = await authorizedFetch(fullUrl);
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}));
-    throw new Error(errData.error || `PDF download failed (HTTP ${res.status})`);
+    throw new Error(errData.error || `Report download failed (HTTP ${res.status})`);
   }
   const blob = await res.blob();
   const objectUrl = URL.createObjectURL(blob);
@@ -115,6 +120,8 @@ export async function downloadSavedReportPdf(downloadUrl: string, filename: stri
   document.body.removeChild(a);
   URL.revokeObjectURL(objectUrl);
 }
+
+export const downloadSavedReportPdf = downloadSavedReportFile;
 
 export async function fetchAuditLogsApi(options: { projectId?: string; limit?: number } = {}): Promise<AuditLogItemDTO[]> {
   const params = new URLSearchParams();

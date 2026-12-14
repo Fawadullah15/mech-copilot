@@ -308,6 +308,8 @@ describe('Task 5: Centralized Tool Permission Gate, Approval Endpoints & Real To
           radialForceN: 2500,
           diameterMm: 45,
           lengthMm: 320,
+          rpm: 1450,
+          targetSafetyFactor: 2.0,
         },
         designB: {
           name: '60mm Shaft',
@@ -316,6 +318,8 @@ describe('Task 5: Centralized Tool Permission Gate, Approval Endpoints & Real To
           radialForceN: 2500,
           diameterMm: 60,
           lengthMm: 320,
+          rpm: 1450,
+          targetSafetyFactor: 2.0,
         },
       },
       { provider: 'offline', userRole: 'engineer' }

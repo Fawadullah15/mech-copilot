@@ -30,9 +30,17 @@ import { calculateFactorOfSafety } from './safetyFactor';
 export function solveMinimumShaftDiameterCombined(
   inputs: SolveMinimumDiameterInputs
 ): CombinedDiameterSolution {
-  const n = inputs.targetSafetyFactor && inputs.targetSafetyFactor > 0 ? inputs.targetSafetyFactor : 2.0;
+  // Yield strength and target safety factor are mandatory design inputs.
+  // They are never replaced with invented defaults (previously Sy→250 MPa, n→2.0).
+  if (!Number.isFinite(inputs.yieldStrengthMPa) || inputs.yieldStrengthMPa <= 0) {
+    throw new Error('INPUT_INCOMPLETE: yieldStrengthMPa is required for shaft sizing; no default material strength was substituted.');
+  }
+  if (!Number.isFinite(inputs.targetSafetyFactor) || (inputs.targetSafetyFactor as number) <= 0) {
+    throw new Error('INPUT_INCOMPLETE: targetSafetyFactor is required for shaft sizing; no default safety factor was substituted.');
+  }
+  const n = inputs.targetSafetyFactor as number;
   const criterion: YieldCriterion = inputs.criterion || 'Von Mises';
-  const Sy_MPa = inputs.yieldStrengthMPa > 0 ? inputs.yieldStrengthMPa : 250;
+  const Sy_MPa = inputs.yieldStrengthMPa;
   const Sy_Pa = Sy_MPa * 1e6;
   const sigmaAllow_Pa = Sy_Pa / n;
   const allowableStressMPa = Sy_MPa / n;
@@ -125,17 +133,18 @@ export function solveMinimumShaftDiameterCombined(
     }
   }
 
-  // 4. Determine governing constraint
-  let requiredDiameterMm = d_combined_mm;
-  let governingConstraint: 'torsion_stress' | 'combined_stress' | 'deflection_stiffness' = 'combined_stress';
+  // 4. Determine governing constraint. The required diameter must satisfy
+  // every reported minimum, so it is the maximum of the combined-stress,
+  // torsion-only (Tresca), and deflection-governed diameters. Previously pure
+  // torsion reported the smaller von Mises diameter as "required" next to a
+  // larger Tresca torsion-only minimum.
+  let requiredDiameterMm = Math.max(d_combined_mm, d_torsion_mm);
+  let governingConstraint: 'torsion_stress' | 'combined_stress' | 'deflection_stiffness' =
+    d_torsion_mm >= d_combined_mm && T_Nm > 0 ? 'torsion_stress' : 'combined_stress';
 
   if (d_defl_mm !== undefined && d_defl_mm > requiredDiameterMm) {
     requiredDiameterMm = d_defl_mm;
     governingConstraint = 'deflection_stiffness';
-  } else if (M_Nm === 0 && T_Nm > 0) {
-    governingConstraint = 'torsion_stress';
-  } else {
-    governingConstraint = 'combined_stress';
   }
 
   const formulaStr = criterion === 'Tresca'
@@ -173,20 +182,24 @@ export function calculateFullShaftAnalysis(
 ): CompositeShaftAnalysisResult {
   const criterion: YieldCriterion = inputs.criterion || 'Von Mises';
 
-  // 1. Torsion
+  // 1. Torsion (angle of twist included when a shear modulus is provided)
   const torsion = calculateShaftTorsion({
     torque: { value: inputs.torqueNm, unit: 'N·m' },
     diameter: { value: inputs.diameterMm, unit: 'mm' },
     yieldStrength: { value: inputs.yieldStrengthMPa, unit: 'MPa' },
-    targetSafetyFactor: inputs.targetSafetyFactor
+    targetSafetyFactor: inputs.targetSafetyFactor,
+    lengthMm: inputs.lengthMm,
+    shearModulusGPa: inputs.shearModulusGPa,
+    shearModulusSource: inputs.shearModulusSource
   });
 
-  // 2. Bending
+  // 2. Bending (allowable = Sy / n via explicit yield strength + target FoS)
   const bending = calculateShaftBending({
     force: { value: inputs.radialForceN, unit: 'N' },
     length: { value: inputs.lengthMm, unit: 'mm' },
     diameter: { value: inputs.diameterMm, unit: 'mm' },
-    allowableYieldStrength: { value: inputs.yieldStrengthMPa, unit: 'MPa' }
+    yieldStrength: { value: inputs.yieldStrengthMPa, unit: 'MPa' },
+    targetSafetyFactor: inputs.targetSafetyFactor
   });
 
   // 3. Combined Multiaxial Stress
@@ -249,20 +262,28 @@ export function calculateFullShaftAnalysis(
     overallStatus = 'warning';
   }
 
-  // Generate engineering summary
+  // Generate engineering summary. Composite static results are preliminary
+  // until every validation requirement (fatigue, stress concentration, fits,
+  // critical speed) has passed; the summary says so explicitly.
   const eqStress = combinedStress.result.equivalentStressMPa.toFixed(1);
-  const fos = combinedStress.result.factorOfSafety.toFixed(2);
+  const fosValue = combinedStress.result.factorOfSafety;
+  const fos = fosValue === null ? 'undefined (no applied load)' : fosValue.toFixed(2);
   const defl = deflection.result.maxDeflectionMm.toFixed(3);
   const reqD = sizingSolution.requiredDiameterMm.toFixed(1);
   const constraintLabel = sizingSolution.governingConstraint.replace('_', ' ');
+  const twistDeg = torsion.result.angleOfTwistDeg;
+  const twistText =
+    twistDeg !== undefined
+      ? ` Angle of twist: ${twistDeg.toFixed(3)}° over ${inputs.lengthMm} mm (G = ${inputs.shearModulusGPa} GPa${inputs.shearModulusSource ? `, source: ${inputs.shearModulusSource}` : ''}).`
+      : ' Angle of twist: not computed (shear modulus not provided).';
 
   let summary = '';
   if (overallStatus === 'pass') {
-    summary = `Shaft design satisfies structural criteria under ${criterion} formulation. Equivalent stress: ${eqStress} MPa, FoS: ${fos} (target ${inputs.targetSafetyFactor}), midspan deflection: ${defl} mm. Minimum required diameter: ${reqD} mm (${constraintLabel} governed).`;
+    summary = `PRELIMINARY: shaft design satisfies static structural criteria under ${criterion} formulation. Equivalent stress: ${eqStress} MPa, FoS: ${fos} (target ${inputs.targetSafetyFactor}), midspan deflection: ${defl} mm. Minimum required diameter: ${reqD} mm (${constraintLabel} governed).${twistText} Preliminary static check only — fatigue, stress concentration, and critical-speed validation still required before approval.`;
   } else if (overallStatus === 'warning') {
-    summary = `Shaft design exhibits marginal performance under ${criterion} formulation. FoS is ${fos} (target ${inputs.targetSafetyFactor}) or deflection (${defl} mm) is approaching limits. Minimum required diameter: ${reqD} mm.`;
+    summary = `PRELIMINARY: shaft design exhibits marginal performance under ${criterion} formulation. FoS is ${fos} (target ${inputs.targetSafetyFactor}) or deflection (${defl} mm) is approaching limits. Minimum required diameter: ${reqD} mm.${twistText}`;
   } else {
-    summary = `Shaft design FAILS structural criteria under ${criterion} formulation! Equivalent stress (${eqStress} MPa) results in FoS ${fos} which violates safety threshold of ${inputs.targetSafetyFactor}. Minimum required diameter: ${reqD} mm.`;
+    summary = `PRELIMINARY: shaft design FAILS static structural criteria under ${criterion} formulation! Equivalent stress (${eqStress} MPa) results in FoS ${fos} which violates safety threshold of ${inputs.targetSafetyFactor}. Minimum required diameter: ${reqD} mm.${twistText}`;
   }
 
   return {
@@ -279,6 +300,8 @@ export function calculateFullShaftAnalysis(
     combinedStressDiameterMm: sizingSolution.combinedStressDiameterMm,
     deflectionGovernedDiameterMm: sizingSolution.deflectionGovernedDiameterMm,
     governingConstraint: sizingSolution.governingConstraint,
-    bisectionIterations: sizingSolution.bisectionIterations
+    bisectionIterations: sizingSolution.bisectionIterations,
+    angleOfTwistDeg: twistDeg ?? null,
+    validationStatus: 'PRELIMINARY'
   };
 }

@@ -22,7 +22,6 @@ import {
   getProjectById,
   updateProject,
   createProject,
-  getAllProjects,
 } from './projectService.js';
 import { getVersionsByProjectId, computeParameterDelta } from './versionService.js';
 import { materials } from '../../src/data/materials.ts';
@@ -123,21 +122,89 @@ export class EngineeringAgent {
    * Resolves the active project record from database or context.
    */
   public getActiveProject() {
-    let targetId = this.context.projectId;
-    if (!targetId) {
-      const all = getAllProjects({
-        workspaceIds: this.context.workspaceIds,
-        userId: this.context.userId,
-      });
-      if (all.length > 0) targetId = all[0].id;
-    }
+    // Only the project bound to this conversation is active. The most
+    // recent project is never substituted: no active project means
+    // project-specific work must ask for one instead of guessing.
+    const targetId = this.context.projectId;
     if (!targetId) return null;
     return getProjectById(targetId);
   }
 
+  /** First finite number > 0 among the candidates, else null. */
+  private posParam(...values: unknown[]): number | null {
+    for (const v of values) {
+      const n = Number(v);
+      if (v !== undefined && v !== null && v !== '' && Number.isFinite(n) && n > 0) return n;
+    }
+    return null;
+  }
+
+  /** First finite number >= 0 among the candidates, else null. */
+  private nonNegParam(...values: unknown[]): number | null {
+    for (const v of values) {
+      const n = Number(v);
+      if (v !== undefined && v !== null && v !== '' && Number.isFinite(n) && n >= 0) return n;
+    }
+    return null;
+  }
+
+  /**
+   * Structured INPUT_INCOMPLETE response: names every missing input and
+   * performs no calculation, geometry generation, or state mutation.
+   */
+  private incompleteResult(
+    missing: string[],
+    toolsUsed: string[],
+    toolLogs: ToolExecutionLogEntry[],
+    detail?: string
+  ): LLMProviderResult {
+    return {
+      message: {
+        role: 'assistant',
+        content:
+          `### ⚠️ Missing Required Engineering Inputs\n\n` +
+          `${detail ? `${detail}\n\n` : ''}` +
+          `The following inputs are required before this operation can run, and none were substituted with defaults:\n` +
+          missing.map((m) => `- **${m}**`).join('\n') +
+          `\n\n*Clarification Request:* Please provide the missing values (or assign them to the active project) and I will run the deterministic calculation immediately.`,
+      },
+      toolsUsed,
+      toolExecutionLogs: toolLogs,
+      operationState: 'Waiting for Information',
+      requirements: { identified: {}, missing },
+      engineeringResult: { tool: 'input_validation', status: 'INPUT_INCOMPLETE', missingInputs: missing },
+      provider: 'offline',
+      providerStatus: 'Awaiting Required Parameters',
+      model: 'Deterministic Physics Kernel v2.4',
+    };
+  }
+
+  /** Material resolution that reports INPUT_INCOMPLETE instead of throwing. */
+  private tryResolveMaterial(
+    projectParams: Record<string, any>,
+    toolsUsed: string[],
+    toolLogs: ToolExecutionLogEntry[]
+  ): { material: any } | { incomplete: LLMProviderResult } {
+    try {
+      return { material: this.resolveMaterialForProject(projectParams) };
+    } catch (err: any) {
+      return {
+        incomplete: this.incompleteResult(
+          ['materialId (assigned project material)'],
+          toolsUsed,
+          toolLogs,
+          err?.message || 'No certified material is assigned to this project or request.'
+        ),
+      };
+    }
+  }
+
   private resolveMaterialForProject(projectParams: Record<string, any> = {}, explicitMaterialId?: string): any {
     const activeP = this.getActiveProject();
-    const matId = explicitMaterialId || activeP?.parameters?.materialId || projectParams.materialId || 'aisi-4140';
+    const matId = explicitMaterialId || activeP?.parameters?.materialId || projectParams.materialId;
+    if (!matId) {
+      throw new Error('INPUT_INCOMPLETE: No certified materialId is assigned to this project or request.');
+    }
     const mat = resolveEngineeringMaterial(matId);
     if (!mat) {
       throw new Error(`Material '${matId}' was not found in the certified materials catalog.`);
@@ -151,16 +218,7 @@ export class EngineeringAgent {
   public executeWorkflow(userPrompt: string): LLMProviderResult {
     const query = userPrompt.toLowerCase();
     const activeProj = this.getActiveProject();
-    const currentParams = {
-      materialId: 'aisi-4140',
-      diameter: 45,
-      length: 320,
-      torque: 500,
-      force: 12000,
-      rpm: 1450,
-      safetyFactor: 2.0,
-      temperature: 60,
-      criterion: 'Von Mises',
+    const currentParams: Record<string, any> = {
       ...(activeProj?.parameters || {}),
       ...(this.context.parameters || {}),
     };
@@ -297,7 +355,7 @@ export class EngineeringAgent {
       query.includes('forced failure') ||
       (query.includes('force') && query.includes('failure'))
     ) {
-      const activeProjId = this.getActiveProject()?.id || 'proj-recovery-test';
+      const activeProjId = this.getActiveProject()?.id || 'no active project';
       const failedStage = query.includes('drawing') ? 'Orthographic Drawing Generation' : 'PDF Report Compilation';
       const simulatedError = `E_PIPELINE_FAULT: Upstream rendering pipeline halted at stage [${failedStage}]. Target canvas context refused non-standard projection parameters.`;
 
@@ -906,18 +964,42 @@ export class EngineeringAgent {
       const projRes = callTool('get_project', { projectId: targetProj.id });
       const histRes = callTool('retrieve_project_history', { projectId: targetProj.id });
       const filesRes = callTool('list_project_files', { projectId: targetProj.id });
-      const mat = this.resolveMaterialForProject(targetProj.parameters || {});
+      const tp = targetProj.parameters || {};
+      const d = this.posParam(tp.diameter);
+      const L = this.posParam(tp.length);
+      const T = this.nonNegParam(tp.torque);
+      const F = this.nonNegParam(tp.force);
+      const rpm = this.nonNegParam(tp.rpm);
+      const targetFoS = this.posParam(tp.safetyFactor);
+      const missingInspect: string[] = [];
+      if (d === null) missingInspect.push('diameter (mm)');
+      if (L === null) missingInspect.push('length / bearing span (mm)');
+      if (T === null) missingInspect.push('torque (N·m)');
+      if (F === null) missingInspect.push('radial force (N)');
+      if (rpm === null) missingInspect.push('rotational speed (RPM)');
+      if (targetFoS === null) missingInspect.push('target safety factor');
+      const matOutcome = this.tryResolveMaterial(tp, toolsUsed, toolLogs);
+      if ('incomplete' in matOutcome) missingInspect.push('materialId (assigned project material)');
+      if (missingInspect.length > 0) {
+        return this.incompleteResult(
+          missingInspect,
+          toolsUsed,
+          toolLogs,
+          `Project **${targetProj.name}** was retrieved, but its stored parameters are incomplete, so no analysis was run against invented values.`
+        );
+      }
+      const mat = (matOutcome as { material: any }).material;
       const analysisRes = callTool('run_complete_shaft_analysis', {
         projectId: targetProj.id,
-        diameterMm: Number(targetProj.parameters?.diameter) || 45,
-        lengthMm: Number(targetProj.parameters?.length) || 320,
-        torqueNm: Number(targetProj.parameters?.torque) || 500,
-        radialForceN: Number(targetProj.parameters?.force) || 2500,
-        rpm: Number(targetProj.parameters?.rpm) || 1450,
+        diameterMm: d,
+        lengthMm: L,
+        torqueNm: T,
+        radialForceN: F,
+        rpm,
         yieldStrengthMPa: mat.yieldStrength,
         tensileStrengthMPa: mat.tensileStrength,
         elasticModulusGPa: mat.elasticModulus,
-        targetSafetyFactor: Number(targetProj.parameters?.safetyFactor) || 2.0,
+        targetSafetyFactor: targetFoS,
       });
 
       return {
@@ -956,13 +1038,26 @@ export class EngineeringAgent {
     if (revMatch) {
       const newD = parseFloat(revMatch[1]);
       const activeP = this.getActiveProject();
-      const projId = activeP?.id || this.context.projectId || 'proj-rev-test';
-      const prevD = activeP?.parameters?.diameter || currentParams.diameter || 45;
-      const L = activeP?.parameters?.length || currentParams.length || 320;
-      const T = activeP?.parameters?.torque || currentParams.torque || 500;
-      const F = activeP?.parameters?.force || currentParams.force || 2500;
-      const rpm = activeP?.parameters?.rpm || currentParams.rpm || 1450;
-      const activeMat = this.resolveMaterialForProject(currentParams);
+      const projId = activeP?.id || this.context.projectId;
+      if (!projId) {
+        return this.incompleteResult(['active project'], toolsUsed, toolLogs, 'A design revision requires an active project; none is bound to this conversation and no project was substituted.');
+      }
+      const prevD = this.posParam(activeP?.parameters?.diameter, currentParams.diameter);
+      const L = this.posParam(activeP?.parameters?.length, currentParams.length);
+      const T = this.nonNegParam(activeP?.parameters?.torque, currentParams.torque);
+      const F = this.nonNegParam(activeP?.parameters?.force, currentParams.force);
+      const rpm = this.nonNegParam(activeP?.parameters?.rpm, currentParams.rpm);
+      const missingRev: string[] = [];
+      if (L === null) missingRev.push('length / bearing span (mm)');
+      if (T === null) missingRev.push('torque (N·m)');
+      if (F === null) missingRev.push('radial force (N)');
+      if (rpm === null) missingRev.push('rotational speed (RPM)');
+      const revMatOutcome = this.tryResolveMaterial(currentParams, toolsUsed, toolLogs);
+      if ('incomplete' in revMatOutcome) return revMatOutcome.incomplete;
+      if (missingRev.length > 0) {
+        return this.incompleteResult(missingRev, toolsUsed, toolLogs, 'The revision was not applied because recalculation inputs are missing from the project.');
+      }
+      const activeMat = revMatOutcome.material;
       const Sy = activeMat.yieldStrength;
 
       // 1. Mark existing documents as stale (Phase 9 requirement)
@@ -995,14 +1090,14 @@ export class EngineeringAgent {
       const saveRes = callTool('save_project', {
         projectId: projId,
         label: `Revision v2.0 - Diameter Updated to ${newD} mm`,
-        notes: `Shaft diameter revised from ${prevD} mm to ${newD} mm. Recalculated FoS: ${analysisRes.safetyFactor?.toFixed(2)}x. Regenerated drawing and certified PDF report.`,
+        notes: `Shaft diameter revised from ${prevD ?? '—'} mm to ${newD} mm. Recalculated FoS: ${analysisRes.safetyFactor?.toFixed(2)}x. Regenerated drawing and certified PDF report.`,
       });
 
       return {
         message: {
           role: 'assistant',
           content: `### 🔄 Design Revision Completed & Traceable Outputs Regenerated\n\n` +
-            `Updated shaft diameter from **⌀${prevD} mm** to **⌀${newD} mm** for project \`${projId}\`.\n\n` +
+            `Updated shaft diameter from **⌀${prevD ?? '—'} mm** to **⌀${newD} mm** for project \`${projId}\`.\n\n` +
             `#### Revision & Document Traceability Lifecycle:\n` +
             `- **Previous Documents Invalidated:** Stale drawing and PDF report records marked as \`OUTDATED\` in SQLite.\n` +
             `- **Parametric CAD Geometry:** Regenerated for ⌀${newD} mm with updated journal transitions.\n` +
@@ -1035,14 +1130,29 @@ export class EngineeringAgent {
       (query.includes('check') && query.includes('shaft') && query.includes('meet') && (query.includes('design factor') || query.includes('factor of safety')))
     ) {
       const activeP = this.getActiveProject();
-      const projId = activeP?.id || this.context.projectId || 'proj-correction-test';
-      const curD = activeP?.parameters?.diameter || currentParams.diameter || 35;
-      const L = activeP?.parameters?.length || currentParams.length || 320;
-      const T = activeP?.parameters?.torque || currentParams.torque || 500;
-      const F = activeP?.parameters?.force || currentParams.force || 12000;
-      const rpm = activeP?.parameters?.rpm || currentParams.rpm || 1450;
-      const targetFos = activeP?.parameters?.safetyFactor || currentParams.safetyFactor || 2.0;
-      const activeMat = this.resolveMaterialForProject(currentParams);
+      const projId = activeP?.id || this.context.projectId;
+      if (!projId) {
+        return this.incompleteResult(['active project'], toolsUsed, toolLogs, 'Design correction requires an active project; none is bound to this conversation and no project was substituted.');
+      }
+      const curD = this.posParam(activeP?.parameters?.diameter, currentParams.diameter);
+      const L = this.posParam(activeP?.parameters?.length, currentParams.length);
+      const T = this.nonNegParam(activeP?.parameters?.torque, currentParams.torque);
+      const F = this.nonNegParam(activeP?.parameters?.force, currentParams.force);
+      const rpm = this.nonNegParam(activeP?.parameters?.rpm, currentParams.rpm);
+      const targetFos = this.posParam(activeP?.parameters?.safetyFactor, currentParams.safetyFactor);
+      const missingCorrection: string[] = [];
+      if (curD === null) missingCorrection.push('current diameter (mm)');
+      if (L === null) missingCorrection.push('length / bearing span (mm)');
+      if (T === null) missingCorrection.push('torque (N·m)');
+      if (F === null) missingCorrection.push('radial force (N)');
+      if (rpm === null) missingCorrection.push('rotational speed (RPM)');
+      if (targetFos === null) missingCorrection.push('target safety factor');
+      const correctionMatOutcome = this.tryResolveMaterial(currentParams, toolsUsed, toolLogs);
+      if ('incomplete' in correctionMatOutcome) return correctionMatOutcome.incomplete;
+      if (missingCorrection.length > 0) {
+        return this.incompleteResult(missingCorrection, toolsUsed, toolLogs, 'Design correction cannot run until the current design inputs exist on the project; no baseline shaft case was substituted.');
+      }
+      const activeMat = correctionMatOutcome.material;
       const Sy = activeMat.yieldStrength;
 
       // 1. Initial analysis
@@ -1069,9 +1179,31 @@ export class EngineeringAgent {
         safetyFactor: targetFos,
         criterion: 'Von Mises',
       });
-      const reqD = sizingRes.requiredDiameterMm || 45.0;
+      const reqD = this.posParam(sizingRes.requiredDiameterMm);
+      if (reqD === null) {
+        const sizingMissing: string[] = Array.isArray(sizingRes.missingInputs) ? sizingRes.missingInputs : [];
+        return {
+          message: {
+            role: 'assistant',
+            content:
+              `### ❌ Design Correction Blocked: Sizing Failed\n\n` +
+              `The deterministic sizing tool did not return a required diameter, so no diameter change was applied (no fallback diameter was substituted).\n\n` +
+              `- **Sizing status:** ${sizingRes.code || sizingRes.status || 'FAILED'}\n` +
+              `${sizingMissing.length > 0 ? `- **Missing inputs:** ${sizingMissing.join(', ')}\n` : ''}` +
+              `- **Detail:** ${sizingRes.error || 'Sizing returned no requiredDiameterMm.'}\n\n` +
+              `*Provide the missing sizing inputs and the correction will re-run.*`,
+          },
+          toolsUsed,
+          toolExecutionLogs: toolLogs,
+          operationState: 'Failed',
+          engineeringResult: { tool: 'calculate_required_diameter', status: sizingRes.code || 'FAILED', outputs: sizingRes },
+          provider: 'offline',
+          providerStatus: 'Sizing Failed',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
       const roundedD = Math.ceil(reqD); // Round to standard stock metric millimeter
-      const finalD = Math.max(roundedD, curD < reqD ? roundedD : curD + 5);
+      const finalD = Math.max(roundedD, (curD as number) < reqD ? roundedD : (curD as number) + 5);
 
       // 3. Apply diameter update and regenerate
       callTool('set_shaft_diameter', { projectId: projId, diameterMm: finalD });
@@ -1106,18 +1238,18 @@ export class EngineeringAgent {
       callTool('save_project', {
         projectId: projId,
         label: `Design Correction: Diameter resized to ⌀${finalD} mm`,
-        notes: `Automatic correction: resized diameter from ⌀${curD} mm to ⌀${finalD} mm to achieve target FoS ${targetFos.toFixed(1)}x (achieved ${revisedAnalysis.safetyFactor?.toFixed(2)}x).`,
+        notes: `Automatic correction: resized diameter from ⌀${curD} mm to ⌀${finalD} mm to achieve target FoS ${(targetFos as number).toFixed(1)}x (achieved ${revisedAnalysis.safetyFactor?.toFixed(2)}x).`,
       });
 
       return {
         message: {
           role: 'assistant',
           content: `### ⚙️ Automatic Engineering Design Correction Applied\n\n` +
-            `Evaluated shaft structural margin against target safety factor ($n_{\\text{target}} = ${targetFos.toFixed(1)}\\text{x}$):\n\n` +
+            `Evaluated shaft structural margin against target safety factor ($n_{\\text{target}} = ${(targetFos as number).toFixed(1)}\\text{x}$):\n\n` +
             `#### Design Correction Telemetry:\n` +
             `- **Initial State (⌀${curD} mm):** Stress $\\sigma_{\\text{vm}} = ${initialAnalysis.equivalentStressMPa?.toFixed(1)}\\text{ MPa}$, FoS $n = ${initialAnalysis.safetyFactor?.toFixed(2)}\\text{x}$ (Deficit vs target).\n` +
-            `- **Deterministic Bisection Sizing:** Solved minimum diameter $d_{\\text{min}} = \\mathbf{${finalD}\\text{ mm}}$ to satisfy $n \\ge ${targetFos.toFixed(1)}\\text{x}$.\n` +
-            `- **Applied Correction:** Updated shaft diameter from **⌀${curD} mm** to **⌀${finalD} mm** (+${finalD - curD} mm).\n` +
+            `- **Deterministic Bisection Sizing:** Solved minimum diameter $d_{\\text{min}} = \\mathbf{${finalD}\\text{ mm}}$ to satisfy $n \\ge ${(targetFos as number).toFixed(1)}\\text{x}$.\n` +
+            `- **Applied Correction:** Updated shaft diameter from **⌀${curD} mm** to **⌀${finalD} mm** (+${finalD - (curD as number)} mm).\n` +
             `- **Revised Verification:** Stress reduced to **${revisedAnalysis.equivalentStressMPa?.toFixed(1)} MPa**, FoS increased to **${revisedAnalysis.safetyFactor?.toFixed(2)}x** (Status: **PASS**).\n` +
             `- **CAD & Checkpoint:** Parametric 3D mesh regenerated and milestone saved in SQLite audit history.`,
         },
@@ -1145,7 +1277,10 @@ export class EngineeringAgent {
       (query.includes('print') && query.includes('report'))
     ) {
       const activeP = this.getActiveProject();
-      const projId = activeP?.id || this.context.projectId || 'proj-print-test';
+      const projId = activeP?.id || this.context.projectId;
+      if (!projId) {
+        return this.incompleteResult(['active project'], toolsUsed, toolLogs, 'Printing an engineering report requires an active project; none is bound to this conversation and no project was substituted.');
+      }
 
       // 1. Generate / compile report & PDF
       const repRes = callTool('generate_engineering_report', { projectId: projId });
@@ -1190,7 +1325,10 @@ export class EngineeringAgent {
       (query.includes('calculations') || query.includes('drawings') || query.includes('generate'))
     ) {
       const activeP = this.getActiveProject();
-      const projId = activeP?.id || this.context.projectId || 'proj-report-test';
+      const projId = activeP?.id || this.context.projectId;
+      if (!projId) {
+        return this.incompleteResult(['active project'], toolsUsed, toolLogs, 'Generating an engineering report requires an active project; none is bound to this conversation and no project was substituted.');
+      }
 
       const repRes = callTool('generate_engineering_report', { projectId: projId });
       callTool('export_pdf_report', { projectId: projId });
@@ -1237,7 +1375,10 @@ export class EngineeringAgent {
       (query.includes('engineering drawing') && (query.includes('generate') || query.includes('create')))
     ) {
       const activeP = this.getActiveProject();
-      const projId = activeP?.id || this.context.projectId || 'proj-drawing-test';
+      const projId = activeP?.id || this.context.projectId;
+      if (!projId) {
+        return this.incompleteResult(['active project'], toolsUsed, toolLogs, 'Generating an engineering drawing requires an active project; none is bound to this conversation and no project was substituted.');
+      }
 
       const dwgRes = callTool('generate_orthographic_drawing', { projectId: projId, sheetSize: 'A3', projection: 'first-angle' });
       const valDwgRes = callTool('validate_drawing_dimensions', { projectId: projId, toleranceClass: 'medium' });
@@ -1292,43 +1433,81 @@ export class EngineeringAgent {
         (query.includes('create the project') || query.includes('create project') || query.includes('generate the model') || query.includes('save the result') || query.includes('aisi 4140') || (query.includes('safety') && query.includes('factor'))));
 
     if (isMultiStepWorkflow) {
-      // Step 1: Parse requested parameters
-      const torque = (userPrompt.match(/(\d+(?:\.\d+)?)\s*n[·\.]?m/i)?.[1]) ? parseFloat(userPrompt.match(/(\d+(?:\.\d+)?)\s*n[·\.]?m/i)![1]) : 500;
-      const rpm = (userPrompt.match(/(\d+(?:\.\d+)?)\s*rpm/i)?.[1]) ? parseFloat(userPrompt.match(/(\d+(?:\.\d+)?)\s*rpm/i)![1]) : 1450;
-      const span = (userPrompt.match(/(\d+(?:\.\d+)?)\s*mm\s*span/i)?.[1] || userPrompt.match(/span\s*(?:of|=|:)?\s*(\d+(?:\.\d+)?)/i)?.[1]) ? parseFloat((userPrompt.match(/(\d+(?:\.\d+)?)\s*mm\s*span/i)?.[1] || userPrompt.match(/span\s*(?:of|=|:)?\s*(\d+(?:\.\d+)?)/i)?.[1])!) : 320;
-      const radialLoad = (userPrompt.match(/(\d+(?:\.\d+)?)\s*n\s*radial/i)?.[1] || userPrompt.match(/radial\s*load\s*(?:of|=|:)?\s*(\d+(?:\.\d+)?)/i)?.[1]) ? parseFloat((userPrompt.match(/(\d+(?:\.\d+)?)\s*n\s*radial/i)?.[1] || userPrompt.match(/radial\s*load\s*(?:of|=|:)?\s*(\d+(?:\.\d+)?)/i)?.[1])!) : 2500;
-      const fos = (userPrompt.match(/(?:safety\s*factor|fos)\s*(?:of|=|:)?\s*(\d+(?:\.\d+)?)/i)?.[1]) ? parseFloat(userPrompt.match(/(?:safety\s*factor|fos)\s*(?:of|=|:)?\s*(\d+(?:\.\d+)?)/i)![1]) : 2.0;
+      // Step 1: Parse requested parameters. Unparsed values stay missing —
+      // they are never replaced with a baseline shaft case.
+      const parseNum = (re: RegExp): number | null => {
+        const m = userPrompt.match(re);
+        if (!m) return null;
+        const n = parseFloat(m[1]);
+        return Number.isFinite(n) ? n : null;
+      };
+      const torque = parseNum(/(\d+(?:\.\d+)?)\s*n[·\.]?m/i);
+      const rpm = parseNum(/(\d+(?:\.\d+)?)\s*rpm/i);
+      const span = parseNum(/(\d+(?:\.\d+)?)\s*mm\s*span/i) ?? parseNum(/span\s*(?:of|=|:)?\s*(\d+(?:\.\d+)?)/i);
+      const radialLoad = parseNum(/(\d+(?:\.\d+)?)\s*n\s*radial/i) ?? parseNum(/radial\s*load\s*(?:of|=|:)?\s*(\d+(?:\.\d+)?)/i);
+      const fos = parseNum(/(?:factor\s*of\s*safety|safety\s*factor|fos)\s*(?:of|=|:)?\s*(\d+(?:\.\d+)?)/i);
+      const materialMentioned = /4140/.test(query);
 
-      // 1. Create project
+      // 1. Create project with only the identified inputs
       const projRes = callTool('create_project', {
         name: 'Autonomous High-Torque Transmission Shaft',
-        description: `Autonomous end-to-end design: ${torque} N·m @ ${rpm} RPM with ${radialLoad} N radial load over ${span} mm span.`,
-        materialId: 'aisi-4140',
-        torque,
-        rpm,
-        length: span,
-        force: radialLoad,
-        safetyFactor: fos,
+        description: `Autonomous end-to-end design request: ${userPrompt}`,
+        ...(materialMentioned ? { materialId: 'aisi-4140' } : {}),
+        ...(torque !== null ? { torque } : {}),
+        ...(rpm !== null ? { rpm } : {}),
+        ...(span !== null ? { length: span } : {}),
+        ...(radialLoad !== null ? { force: radialLoad } : {}),
+        ...(fos !== null ? { safetyFactor: fos } : {}),
         criterion: 'Von Mises',
       });
       const createdProjId = projRes.projectId;
       this.context.projectId = createdProjId;
 
+      const missingWorkflow: string[] = [];
+      if (torque === null) missingWorkflow.push('torque (N·m)');
+      if (rpm === null) missingWorkflow.push('rotational speed (RPM)');
+      if (span === null) missingWorkflow.push('length / bearing span (mm)');
+      if (radialLoad === null) missingWorkflow.push('radial force (N)');
+      if (fos === null) missingWorkflow.push('target safety factor');
+      if (!materialMentioned) missingWorkflow.push('materialId');
+      if (missingWorkflow.length > 0) {
+        const incomplete = this.incompleteResult(
+          missingWorkflow,
+          toolsUsed,
+          toolLogs,
+          `Project \`${createdProjId}\` was created as a Draft with only the identified inputs (${(projRes.identifiedInputs || []).join(', ') || 'none'}). Sizing, CAD generation, drawing, and report steps were not run because required inputs are missing.`
+        );
+        incomplete.engineeringResult = {
+          tool: 'create_project',
+          status: 'INPUT_INCOMPLETE',
+          projectId: createdProjId,
+          identifiedInputs: projRes.identifiedInputs || [],
+          missingInputs: missingWorkflow,
+        };
+        incomplete.action = projRes.action;
+        return incomplete;
+      }
+      const torqueN = torque as number;
+      const rpmN = rpm as number;
+      const spanN = span as number;
+      const radialLoadN = radialLoad as number;
+      const fosN = fos as number;
+
       // Plan in workflow orchestrator
       const wfRecord = workflowOrchestrator.planShaftDesignWorkflow(createdProjId, userPrompt, {
-        torqueNm: torque,
-        rpm,
+        torqueNm: torqueN,
+        rpm: rpmN,
         materialId: 'aisi-4140',
-        safetyFactor: fos,
-        radialLoadN: radialLoad,
-        lengthMm: span,
+        safetyFactor: fosN,
+        radialLoadN,
+        lengthMm: spanN,
       });
 
       // 2. Set torque & speed & loads
-      callTool('set_torque', { projectId: createdProjId, torqueNm: torque });
-      callTool('set_operating_speed', { projectId: createdProjId, rpm });
-      callTool('set_shaft_length', { projectId: createdProjId, lengthMm: span });
-      callTool('set_applied_loads', { projectId: createdProjId, radialForceN: radialLoad });
+      callTool('set_torque', { projectId: createdProjId, torqueNm: torqueN });
+      callTool('set_operating_speed', { projectId: createdProjId, rpm: rpmN });
+      callTool('set_shaft_length', { projectId: createdProjId, lengthMm: spanN });
+      callTool('set_applied_loads', { projectId: createdProjId, radialForceN: radialLoadN });
 
       // 3. Select material
       const matRes = callTool('select_material', { projectId: createdProjId, materialId: 'aisi-4140' });
@@ -1342,34 +1521,55 @@ export class EngineeringAgent {
 
       // 4. Calculate required diameter
       const sizingRes = callTool('calculate_required_diameter', {
-        torqueNm: torque,
-        radialForceN: radialLoad,
-        lengthMm: span,
+        torqueNm: torqueN,
+        radialForceN: radialLoadN,
+        lengthMm: spanN,
         yieldStrengthMPa: mat.yieldStrengthMPa,
-        safetyFactor: fos,
+        safetyFactor: fosN,
         criterion: 'Von Mises',
       });
-      const reqDia = sizingRes.requiredDiameterMm || 32.0;
+      const reqDia = this.posParam(sizingRes.requiredDiameterMm);
+      if (reqDia === null) {
+        const sizingMissing: string[] = Array.isArray(sizingRes.missingInputs) ? sizingRes.missingInputs : [];
+        return {
+          message: {
+            role: 'assistant',
+            content:
+              `### ❌ Autonomous Workflow Blocked: Sizing Failed\n\n` +
+              `Project \`${createdProjId}\` was created with the identified inputs, but deterministic sizing returned no required diameter, so geometry, analysis, drawing, and report steps were not run (no fallback diameter was substituted).\n\n` +
+              `- **Sizing status:** ${sizingRes.code || sizingRes.status || 'FAILED'}\n` +
+              `${sizingMissing.length > 0 ? `- **Missing inputs:** ${sizingMissing.join(', ')}\n` : ''}` +
+              `- **Detail:** ${sizingRes.error || 'Sizing returned no requiredDiameterMm.'}`,
+          },
+          toolsUsed,
+          toolExecutionLogs: toolLogs,
+          operationState: 'Failed',
+          engineeringResult: { tool: 'calculate_required_diameter', status: sizingRes.code || 'FAILED', projectId: createdProjId, outputs: sizingRes },
+          provider: 'offline',
+          providerStatus: 'Sizing Failed',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
 
       // 5. Create shaft geometry
       callTool('create_shaft_geometry', {
         projectId: createdProjId,
         diameterMm: reqDia,
-        lengthMm: span,
+        lengthMm: spanN,
       });
 
       // 6. Run complete shaft analysis
       const analysisRes = callTool('run_complete_shaft_analysis', {
         projectId: createdProjId,
-        torqueNm: torque,
-        radialForceN: radialLoad,
+        torqueNm: torqueN,
+        radialForceN: radialLoadN,
         diameterMm: reqDia,
-        lengthMm: span,
-        rpm,
+        lengthMm: spanN,
+        rpm: rpmN,
         yieldStrengthMPa: mat.yieldStrengthMPa,
         tensileStrengthMPa: mat.tensileStrengthMPa,
         elasticModulusGPa: mat.elasticModulusGPa,
-        targetSafetyFactor: fos,
+        targetSafetyFactor: fosN,
         criterion: 'Von Mises',
       });
 
@@ -1379,9 +1579,9 @@ export class EngineeringAgent {
         equivalentStressMPa: analysisRes.equivalentStressMPa,
         yieldStrengthMPa: mat.yieldStrengthMPa,
         maxDeflectionMm: analysisRes.maxDeflectionMm,
-        lengthMm: span,
+        lengthMm: spanN,
         safetyFactor: analysisRes.safetyFactor,
-        targetSafetyFactor: fos,
+        targetSafetyFactor: fosN,
       });
 
       // 8. Generate Orthographic Drawing
@@ -1400,7 +1600,7 @@ export class EngineeringAgent {
       const saveRes = callTool('save_project', {
         projectId: createdProjId,
         label: 'Autonomous Baseline Release v1.0',
-        notes: `Validated sizing: ⌀${reqDia} mm achieves FoS ${analysisRes.safetyFactor?.toFixed(2)}x (Target ${fos.toFixed(1)}x). Orthographic drawing and certified PDF report attached.`,
+        notes: `Validated sizing: ⌀${reqDia} mm achieves FoS ${analysisRes.safetyFactor?.toFixed(2)}x (Target ${fosN.toFixed(1)}x). Orthographic drawing and certified PDF report attached.`,
       });
 
       // Update workflow record as completed
@@ -1420,11 +1620,11 @@ export class EngineeringAgent {
         `The AI Engineering Agent executed the complete end-to-end design sequence across **${toolsUsed.length} specialized engineering tools**:\n\n` +
         `#### 📋 Execution Sequence & Generated Deliverables:\n` +
         `1. **Project Creation:** \`${createdProjId}\` registered in SQLite.\n` +
-        `2. **Operating Parameters:** Transmitted Torque = **${torque} N·m**, Speed = **${rpm} RPM**, Span $L = ${span}\\text{ mm}$, Radial Load $F = ${radialLoad}\\text{ N}$.\n` +
+        `2. **Operating Parameters:** Transmitted Torque = **${torqueN} N·m**, Speed = **${rpmN} RPM**, Span $L = ${span}\\text{ mm}$, Radial Load $F = ${radialLoad}\\text{ N}$.\n` +
         `3. **Material Assignment:** Selected **${mat.name || 'AISI 4140 Alloy Steel'}** ($S_y = ${mat.yieldStrengthMPa}\\text{ MPa}$, $E = ${mat.elasticModulusGPa}\\text{ GPa}$).\n` +
         `4. **Deterministic Sizing:** Solved minimum required diameter $d_{\\text{min}} = \\mathbf{${reqDia}\\text{ mm}}$ via combined bisection.\n` +
-        `5. **CAD Geometry:** Parametric 3D/2D model generated ($V = ${Math.round(Math.PI * Math.pow(reqDia / 2, 2) * span)}\\text{ mm}^3$).\n` +
-        `6. **Analytical Verification:** Von Mises Stress $\\sigma_{\\text{vm}} = \\mathbf{${analysisRes.equivalentStressMPa?.toFixed(1)}\\text{ MPa}}$, Factor of Safety $n = \\mathbf{${analysisRes.safetyFactor?.toFixed(2)}x}$ (Target: ${fos.toFixed(1)}x, Status: **PASS**).\n` +
+        `5. **CAD Geometry:** Parametric 3D/2D model generated ($V = ${Math.round(Math.PI * Math.pow(reqDia / 2, 2) * spanN)}\\text{ mm}^3$).\n` +
+        `6. **Analytical Verification:** Von Mises Stress $\\sigma_{\\text{vm}} = \\mathbf{${analysisRes.equivalentStressMPa?.toFixed(1)}\\text{ MPa}}$, Factor of Safety $n = \\mathbf{${analysisRes.safetyFactor?.toFixed(2)}x}$ (Target: ${fosN.toFixed(1)}x, Status: **PASS**).\n` +
         `7. **Engineering Drawing:** Rendered ISO 5457 A3 orthographic views (Front, Top, Section A-A, Isometric) with associative dimensions.\n` +
         `8. **Engineering Report & PDF:** Compiled 10-section certified audit report; PDF generated at \`${repRes.pdfDownloadUrl}\`.\n` +
         `9. **Project Milestone Saved:** Checkpoint \`${saveRes.version?.id || 'v1.0'}\` saved to version audit history.\n\n` +
@@ -1441,7 +1641,7 @@ export class EngineeringAgent {
         action: actions[actions.length - 1],
         engineeringResult: {
           tool: 'run_complete_shaft_analysis',
-          inputs: { torqueNm: torque, rpm, radialForceN: radialLoad, lengthMm: span, diameterMm: reqDia, safetyFactor: fos },
+          inputs: { torqueNm: torqueN, rpm: rpmN, radialForceN: radialLoadN, lengthMm: spanN, diameterMm: reqDia, safetyFactor: fos },
           outputs: analysisRes,
           action: actions[actions.length - 1],
         },
@@ -1463,30 +1663,32 @@ export class EngineeringAgent {
     ) {
       const proj = callTool('create_project', {
         name: 'Precision Shaft Design Project',
-        description: `Shaft design project initialized for ${currentParams.torque} N·m @ ${currentParams.rpm} RPM`,
-        materialId: currentParams.materialId,
-        diameter: currentParams.diameter,
-        length: currentParams.length,
-        torque: currentParams.torque,
-        force: currentParams.force,
-        rpm: currentParams.rpm,
-        safetyFactor: currentParams.safetyFactor,
+        description: 'Shaft design project created from copilot request; only explicitly provided parameters were saved.',
+        ...(currentParams.materialId !== undefined ? { materialId: currentParams.materialId } : {}),
+        ...(currentParams.diameter !== undefined ? { diameter: currentParams.diameter } : {}),
+        ...(currentParams.length !== undefined ? { length: currentParams.length } : {}),
+        ...(currentParams.torque !== undefined ? { torque: currentParams.torque } : {}),
+        ...(currentParams.force !== undefined ? { force: currentParams.force } : {}),
+        ...(currentParams.rpm !== undefined ? { rpm: currentParams.rpm } : {}),
+        ...(currentParams.safetyFactor !== undefined ? { safetyFactor: currentParams.safetyFactor } : {}),
       });
+      const show = (v: unknown, unit: string) => (v === undefined || v === null ? '— (not provided)' : `${v} ${unit}`);
+      const missingList: string[] = Array.isArray(proj.missingInputs) ? proj.missingInputs : [];
 
       return {
         message: {
           role: 'assistant',
           content: `### 🚀 New Project Created: Precision Shaft Design Project\n\n` +
             `**Project ID:** \`${proj.projectId}\`\n\n` +
-            `#### Assigned Baseline Parameters:\n` +
-            `- **Applied Torque:** ${currentParams.torque} N·m\n` +
-            `- **Rotational Speed:** ${currentParams.rpm} RPM\n` +
-            `- **Shaft Outer Diameter:** ⌀${currentParams.diameter} mm\n` +
-            `- **Bearing Span Length:** ${currentParams.length} mm\n` +
-            `- **Radial Transverse Load:** ${currentParams.force} N\n` +
-            `- **Specified Material:** AISI 4140 Alloy Steel\n` +
-            `- **Target Factor of Safety:** ${currentParams.safetyFactor}x\n\n` +
-            `*Project persisted to database. Ready for engineering configuration and CAD generation.*`,
+            `#### Saved Parameters (only values actually provided):\n` +
+            `- **Applied Torque:** ${show(currentParams.torque, 'N·m')}\n` +
+            `- **Rotational Speed:** ${show(currentParams.rpm, 'RPM')}\n` +
+            `- **Shaft Outer Diameter:** ${currentParams.diameter === undefined || currentParams.diameter === null ? '— (not provided)' : `⌀${currentParams.diameter} mm`}\n` +
+            `- **Bearing Span Length:** ${show(currentParams.length, 'mm')}\n` +
+            `- **Radial Transverse Load:** ${show(currentParams.force, 'N')}\n` +
+            `- **Specified Material:** ${currentParams.materialId ?? '— (not provided)'}\n` +
+            `- **Target Factor of Safety:** ${currentParams.safetyFactor === undefined || currentParams.safetyFactor === null ? '— (not provided)' : `${currentParams.safetyFactor}x`}\n\n` +
+            `${missingList.length > 0 ? `*Still needed before analysis: ${missingList.join(', ')}. No default values were substituted.*` : '*Project persisted to database with all core shaft inputs present.*'}`,
         },
         toolsUsed,
         toolExecutionLogs: toolLogs,
@@ -1547,12 +1749,24 @@ export class EngineeringAgent {
       (query.includes('4140') || query.includes('aisi 4140'))
     ) {
       const proj = this.getActiveProject();
-      const projId = proj?.id || this.context.projectId || 'proj-mat-comp';
-      const d = proj?.parameters?.diameter || currentParams.diameter || 45;
-      const L = proj?.parameters?.length || currentParams.length || 320;
-      const T = proj?.parameters?.torque || currentParams.torque || 500;
-      const F = proj?.parameters?.force || currentParams.force || 2500;
-      const rpm = proj?.parameters?.rpm || currentParams.rpm || 1450;
+      const projId = proj?.id || this.context.projectId;
+      if (!projId) {
+        return this.incompleteResult(['active project'], toolsUsed, toolLogs, 'Material comparison with recalculation requires an active project; none is bound to this conversation and no project was substituted.');
+      }
+      const d = this.posParam(proj?.parameters?.diameter, currentParams.diameter);
+      const L = this.posParam(proj?.parameters?.length, currentParams.length);
+      const T = this.nonNegParam(proj?.parameters?.torque, currentParams.torque);
+      const F = this.nonNegParam(proj?.parameters?.force, currentParams.force);
+      const rpm = this.nonNegParam(proj?.parameters?.rpm, currentParams.rpm);
+      const missingMatComp: string[] = [];
+      if (d === null) missingMatComp.push('diameter (mm)');
+      if (L === null) missingMatComp.push('length / bearing span (mm)');
+      if (T === null) missingMatComp.push('torque (N·m)');
+      if (F === null) missingMatComp.push('radial force (N)');
+      if (rpm === null) missingMatComp.push('rotational speed (RPM)');
+      if (missingMatComp.length > 0) {
+        return this.incompleteResult(missingMatComp, toolsUsed, toolLogs, 'The materials were not compared or assigned because recalculation inputs are missing from the project; no baseline shaft case was substituted.');
+      }
 
       // 1. Retrieve both materials from actual database
       const mat1045Res = callTool('get_material_details', { materialId: 'aisi-1045' });
@@ -1678,8 +1892,14 @@ export class EngineeringAgent {
       query.includes('build model') ||
       query.includes('create shaft geometry')
     ) {
-      const d = currentParams.diameter || 45;
-      const L = currentParams.length || 320;
+      const d = this.posParam(currentParams.diameter);
+      const L = this.posParam(currentParams.length);
+      const missingCad: string[] = [];
+      if (d === null) missingCad.push('diameter (mm)');
+      if (L === null) missingCad.push('length / bearing span (mm)');
+      if (missingCad.length > 0) {
+        return this.incompleteResult(missingCad, toolsUsed, toolLogs, 'CAD geometry cannot be generated without confirmed shaft dimensions; no default dimensions were substituted.');
+      }
       const geomRes = callTool('create_shaft_geometry', { diameterMm: d, lengthMm: L });
       const regenRes = callTool('regenerate_model', { diameterMm: d, lengthMm: L });
       const dimsRes = callTool('get_model_dimensions', { diameterMm: d, lengthMm: L });
@@ -1692,7 +1912,7 @@ export class EngineeringAgent {
             `#### Model Envelope & Mesh Telemetry:\n` +
             `- **Outer Shaft Diameter ($d$):** **⌀${d} mm**\n` +
             `- **Total Span Length ($L$):** **${L} mm**\n` +
-            `- **Journal Diameter:** ⌀${geomRes.dimensions?.journalDiameterMm || (d * 0.9).toFixed(1)} mm\n` +
+            `- **Journal Diameter:** ⌀${geomRes.dimensions?.journalDiameterMm || ((d as number) * 0.9).toFixed(1)} mm\n` +
             `- **Bounding Box:** ${dimsRes.dimensions?.boundingBox?.widthMm || d} × ${dimsRes.dimensions?.boundingBox?.heightMm || d} × ${dimsRes.dimensions?.boundingBox?.lengthMm || L} mm\n` +
             `- **Volume:** **${geomRes.volumeMm3?.toLocaleString()} mm³**\n` +
             `- **Estimated Mass:** **${geomRes.estimatedMassKg} kg** (AISI 4140 Steel, $\\rho = 7850\\text{ kg/m}^3$)\n` +
@@ -1719,12 +1939,23 @@ export class EngineeringAgent {
       query.includes('run analysis') ||
       query.includes('perform analysis')
     ) {
-      const d = currentParams.diameter || 45;
-      const L = currentParams.length || 320;
-      const T = currentParams.torque || 500;
-      const F = currentParams.force || 12000;
-      const rpm = currentParams.rpm || 1450;
-      const activeMat = this.resolveMaterialForProject(currentParams);
+      const d = this.posParam(currentParams.diameter);
+      const L = this.posParam(currentParams.length);
+      const T = this.nonNegParam(currentParams.torque);
+      const F = this.nonNegParam(currentParams.force);
+      const rpm = this.nonNegParam(currentParams.rpm);
+      const missingAnalysis: string[] = [];
+      if (d === null) missingAnalysis.push('diameter (mm)');
+      if (L === null) missingAnalysis.push('length / bearing span (mm)');
+      if (T === null) missingAnalysis.push('torque (N·m)');
+      if (F === null) missingAnalysis.push('radial force (N)');
+      if (rpm === null) missingAnalysis.push('rotational speed (RPM)');
+      const analysisMatOutcome = this.tryResolveMaterial(currentParams, toolsUsed, toolLogs);
+      if ('incomplete' in analysisMatOutcome) return analysisMatOutcome.incomplete;
+      if (missingAnalysis.length > 0) {
+        return this.incompleteResult(missingAnalysis, toolsUsed, toolLogs, 'Shaft analysis was not run because required inputs are missing; no baseline shaft case was substituted.');
+      }
+      const activeMat = analysisMatOutcome.material;
       const Sy = activeMat.yieldStrength;
 
       const analysisRes = callTool('run_complete_shaft_analysis', {
@@ -1757,7 +1988,7 @@ export class EngineeringAgent {
             `- **Von Mises Equivalent Stress ($\\sigma_{\\text{vm}}$):** **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**\n` +
             `- **Yield Strength ($S_y$):** ${Sy} MPa\n` +
             `- **Factor of Safety ($n$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Target: 2.0x, Status: **${valRes.overallStatus}**)\n` +
-            `- **Max Centerline Deflection:** **${analysisRes.maxDeflectionMm?.toFixed(3)} mm** (Allowable: ${(L / 1000).toFixed(3)} mm)\n\n` +
+            `- **Max Centerline Deflection:** **${analysisRes.maxDeflectionMm?.toFixed(3)} mm** (Allowable: ${((L as number) / 1000).toFixed(3)} mm)\n\n` +
             `> **Design Assessment:** ${valRes.remediationAdvice}`,
         },
         toolsUsed,
@@ -1781,12 +2012,22 @@ export class EngineeringAgent {
     // ------------------------------------------------------------------------
     const diaChangeMatch = query.match(/(?:increase|change|set|update)\s*(?:its)?\s*diameter\s*(?:to|=|:)?\s*(\d+(?:\.\d+)?)\s*mm/i);
     if (diaChangeMatch) {
-      const prevD = currentParams.diameter || 45;
+      const prevD = this.posParam(currentParams.diameter);
       const newD = parseFloat(diaChangeMatch[1]);
-      const L = currentParams.length || 320;
-      const T = currentParams.torque || 500;
-      const F = currentParams.force || 12000;
-      const activeMat = this.resolveMaterialForProject(currentParams);
+      const L = this.posParam(currentParams.length);
+      const T = this.nonNegParam(currentParams.torque);
+      const F = this.nonNegParam(currentParams.force);
+      const missingDiaChange: string[] = [];
+      if (prevD === null) missingDiaChange.push('current diameter (mm)');
+      if (L === null) missingDiaChange.push('length / bearing span (mm)');
+      if (T === null) missingDiaChange.push('torque (N·m)');
+      if (F === null) missingDiaChange.push('radial force (N)');
+      const diaMatOutcome = this.tryResolveMaterial(currentParams, toolsUsed, toolLogs);
+      if ('incomplete' in diaMatOutcome) return diaMatOutcome.incomplete;
+      if (missingDiaChange.length > 0) {
+        return this.incompleteResult(missingDiaChange, toolsUsed, toolLogs, 'The diameter change was not applied because recalculation inputs are missing; no baseline shaft case was substituted.');
+      }
+      const activeMat = diaMatOutcome.material;
       const Sy = activeMat.yieldStrength;
 
       const setDiaRes = callTool('set_shaft_diameter', { diameterMm: newD });
@@ -1801,17 +2042,17 @@ export class EngineeringAgent {
         elasticModulusGPa: activeMat.elasticModulus,
       });
 
-      const prevTau = (16 * T * 1000) / (Math.PI * Math.pow(prevD, 3));
-      const newTau = (16 * T * 1000) / (Math.PI * Math.pow(newD, 3));
+      const prevTau = (16 * (T as number) * 1000) / (Math.PI * Math.pow(prevD as number, 3));
+      const newTau = (16 * (T as number) * 1000) / (Math.PI * Math.pow(newD, 3));
       const tauDeltaPct = Math.round(((newTau - prevTau) / prevTau) * 1000) / 10;
 
       return {
         message: {
           role: 'assistant',
           content: `### 🔄 Diameter Updated with Context Awareness\n\n` +
-            `Resolved reference to active shaft. Updated baseline diameter from **⌀${prevD} mm** to **⌀${newD} mm**.\n\n` +
+            `Resolved reference to active shaft. Updated baseline diameter from **⌀${prevD as number} mm** to **⌀${newD} mm**.\n\n` +
             `#### Engineering Delta & Recalculation:\n` +
-            `- **Diameter Change:** ⌀${prevD} mm → **⌀${newD} mm** (+${newD - prevD} mm)\n` +
+            `- **Diameter Change:** ⌀${prevD as number} mm → **⌀${newD} mm** (+${newD - (prevD as number)} mm)\n` +
             `- **Torsional Shear Stress ($\\tau$):** ${prevTau.toFixed(1)} MPa → **${newTau.toFixed(1)} MPa** (${tauDeltaPct}% reduction)\n` +
             `- **Von Mises Equivalent Stress:** **${newAnalysis.equivalentStressMPa?.toFixed(1)} MPa**\n` +
             `- **Factor of Safety ($n$):** **${newAnalysis.safetyFactor?.toFixed(2)}x** (Compliant: PASS)\n` +
@@ -1838,12 +2079,24 @@ export class EngineeringAgent {
     if (lengthMatch) {
       const newL = parseFloat(lengthMatch[1]);
       const activeP = this.getActiveProject();
-      const projId = activeP?.id || this.context.projectId || 'proj-mem-test';
-      const prevL = activeP?.parameters?.length || currentParams.length || 320;
-      const d = activeP?.parameters?.diameter || currentParams.diameter || 45;
-      const T = activeP?.parameters?.torque || currentParams.torque || 500;
-      const F = activeP?.parameters?.force || currentParams.force || 2500;
-      const activeMat = this.resolveMaterialForProject(currentParams);
+      const projId = activeP?.id || this.context.projectId;
+      if (!projId) {
+        return this.incompleteResult(['active project'], toolsUsed, toolLogs, 'Changing the shaft length requires an active project; none is bound to this conversation and no project was substituted.');
+      }
+      const prevL = this.posParam(activeP?.parameters?.length, currentParams.length);
+      const d = this.posParam(activeP?.parameters?.diameter, currentParams.diameter);
+      const T = this.nonNegParam(activeP?.parameters?.torque, currentParams.torque);
+      const F = this.nonNegParam(activeP?.parameters?.force, currentParams.force);
+      const missingLength: string[] = [];
+      if (d === null) missingLength.push('diameter (mm)');
+      if (T === null) missingLength.push('torque (N·m)');
+      if (F === null) missingLength.push('radial force (N)');
+      const lengthMatOutcome = this.tryResolveMaterial(currentParams, toolsUsed, toolLogs);
+      if ('incomplete' in lengthMatOutcome) return lengthMatOutcome.incomplete;
+      if (missingLength.length > 0) {
+        return this.incompleteResult(missingLength, toolsUsed, toolLogs, 'The length change was not applied because recalculation inputs are missing; no baseline shaft case was substituted.');
+      }
+      const activeMat = lengthMatOutcome.material;
       const Sy = activeMat.yieldStrength;
 
       callTool('set_shaft_length', { projectId: projId, lengthMm: newL });
@@ -1863,10 +2116,10 @@ export class EngineeringAgent {
         message: {
           role: 'assistant',
           content: `### 🔄 Span Length Updated with Context Memory\n\n` +
-            `Resolved reference to active shaft project \`${projId}\`. Updated bearing span length from **${prevL} mm** to **${newL} mm**.\n\n` +
+            `Resolved reference to active shaft project \`${projId}\`. Updated bearing span length from **${prevL ?? '—'} mm** to **${newL} mm**.\n\n` +
             `#### Engineering Impact:\n` +
-            `- **Span Length ($L$):** ${prevL} mm → **${newL} mm** (${newL > prevL ? '+' : ''}${newL - prevL} mm)\n` +
-            `- **Bending Moment ($M = FL/4$):** Recalculated to **${((F * newL) / 4000).toFixed(1)} N·m**\n` +
+            `- **Span Length ($L$):** ${prevL ?? '—'} mm → **${newL} mm** (${prevL === null ? 'previous length not recorded' : `${newL > prevL ? '+' : ''}${newL - prevL} mm`})\n` +
+            `- **Bending Moment ($M = FL/4$):** Recalculated to **${(((F as number) * newL) / 4000).toFixed(1)} N·m**\n` +
             `- **Bending Normal Stress ($\\sigma_b$):** **${analysisRes.bendingStressMPa?.toFixed(1)} MPa**\n` +
             `- **Max Centerline Deflection ($\\delta_{\\max}$):** **${analysisRes.maxDeflectionMm?.toFixed(3)} mm** (Limit: ${(newL / 1000).toFixed(3)} mm)\n` +
             `- **Factor of Safety ($n$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Status: **PASS**)\n\n` +
@@ -1886,8 +2139,25 @@ export class EngineeringAgent {
     // 2. "What material did we select?"
     if (query.includes('what material') || query.includes('which material') || query.includes('selected material')) {
       const activeP = this.getActiveProject();
-      const matId = activeP?.parameters?.materialId || currentParams.materialId || 'aisi-4140';
-      const mat = materials.find((m) => m.id === matId) || materials[0];
+      const matId = activeP?.parameters?.materialId || currentParams.materialId;
+      if (!matId) {
+        return this.incompleteResult(['materialId (assigned project material)'], toolsUsed, toolLogs, 'No material has been selected for this project yet, so there is no selected material to report.');
+      }
+      const mat = materials.find((m) => m.id === matId);
+      if (!mat) {
+        return {
+          message: {
+            role: 'assistant',
+            content: `### ❌ Selected Material Not in Catalog\n\nThe project records material \`${matId}\`, which is not in the certified materials catalog. No substitute material was reported.`,
+          },
+          toolsUsed,
+          toolExecutionLogs: toolLogs,
+          operationState: 'Failed',
+          provider: 'offline',
+          providerStatus: 'Material Lookup Failed',
+          model: 'Deterministic Physics Kernel v2.4',
+        };
+      }
 
       return {
         message: {
@@ -1915,13 +2185,27 @@ export class EngineeringAgent {
     // 3. "Show me the previous calculation."
     if (query.includes('previous calculation') || query.includes('latest calculation') || query.includes('show me the calculation') || query.includes('show calculation')) {
       const activeP = this.getActiveProject();
-      const projId = activeP?.id || this.context.projectId || 'proj-prev-calc';
-      const d = activeP?.parameters?.diameter || currentParams.diameter || 45;
-      const L = activeP?.parameters?.length || currentParams.length || 320;
-      const T = activeP?.parameters?.torque || currentParams.torque || 500;
-      const F = activeP?.parameters?.force || currentParams.force || 2500;
-      const rpm = activeP?.parameters?.rpm || currentParams.rpm || 1450;
-      const activeMat = this.resolveMaterialForProject(currentParams);
+      const projId = activeP?.id || this.context.projectId;
+      if (!projId) {
+        return this.incompleteResult(['active project'], toolsUsed, toolLogs, 'Showing a previous calculation requires an active project; none is bound to this conversation and no project was substituted.');
+      }
+      const d = this.posParam(activeP?.parameters?.diameter, currentParams.diameter);
+      const L = this.posParam(activeP?.parameters?.length, currentParams.length);
+      const T = this.nonNegParam(activeP?.parameters?.torque, currentParams.torque);
+      const F = this.nonNegParam(activeP?.parameters?.force, currentParams.force);
+      const rpm = this.nonNegParam(activeP?.parameters?.rpm, currentParams.rpm);
+      const missingPrevCalc: string[] = [];
+      if (d === null) missingPrevCalc.push('diameter (mm)');
+      if (L === null) missingPrevCalc.push('length / bearing span (mm)');
+      if (T === null) missingPrevCalc.push('torque (N·m)');
+      if (F === null) missingPrevCalc.push('radial force (N)');
+      if (rpm === null) missingPrevCalc.push('rotational speed (RPM)');
+      const prevCalcMatOutcome = this.tryResolveMaterial(currentParams, toolsUsed, toolLogs);
+      if ('incomplete' in prevCalcMatOutcome) return prevCalcMatOutcome.incomplete;
+      if (missingPrevCalc.length > 0) {
+        return this.incompleteResult(missingPrevCalc, toolsUsed, toolLogs, 'No calculation can be shown because the project does not yet contain the required inputs; no baseline shaft case was substituted.');
+      }
+      const activeMat = prevCalcMatOutcome.material;
       const Sy = activeMat.yieldStrength;
 
       const analysisRes = callTool('run_complete_shaft_analysis', {
@@ -1941,12 +2225,12 @@ export class EngineeringAgent {
           role: 'assistant',
           content: `### 📊 Latest Engineering Calculation Summary\n\n` +
             `Deterministic solid mechanics analysis for **⌀${d} mm × ${L} mm** shaft under **${T} N·m** torque and **${F} N** radial force:\n\n` +
-            `- **Transmitted Mechanical Power:** **${((T * 2 * Math.PI * rpm) / 60000).toFixed(2)} kW** (${rpm} RPM)\n` +
+            `- **Transmitted Mechanical Power:** **${(((T as number) * 2 * Math.PI * (rpm as number)) / 60000).toFixed(2)} kW** (${rpm} RPM)\n` +
             `- **Torsional Shear Stress ($\\tau = 16T/\\pi d^3$):** **${analysisRes.torsionalShearMPa?.toFixed(1)} MPa**\n` +
-            `- **Bending Normal Stress ($\\sigma_b = 32M/\\pi d^3$):** **${analysisRes.bendingStressMPa?.toFixed(1)} MPa** ($M = ${(F * L / 4000).toFixed(1)}\\text{ N·m}$)\n` +
+            `- **Bending Normal Stress ($\\sigma_b = 32M/\\pi d^3$):** **${analysisRes.bendingStressMPa?.toFixed(1)} MPa** ($M = ${((F as number) * (L as number) / 4000).toFixed(1)}\\text{ N·m}$)\n` +
             `- **Von Mises Equivalent Stress ($\\sigma_{\\text{vm}}$):** **${analysisRes.equivalentStressMPa?.toFixed(1)} MPa**\n` +
             `- **Factor of Safety ($n = S_y / \\sigma_{\\text{vm}}$):** **${analysisRes.safetyFactor?.toFixed(2)}x** (Target: 2.0x, Status: **PASS**)\n` +
-            `- **Centerline Deflection ($\\delta_{\\max}$):** **${analysisRes.maxDeflectionMm?.toFixed(3)} mm** (Allowable: ${(L / 1000).toFixed(3)} mm)\n\n` +
+            `- **Centerline Deflection ($\\delta_{\\max}$):** **${analysisRes.maxDeflectionMm?.toFixed(3)} mm** (Allowable: ${((L as number) / 1000).toFixed(3)} mm)\n\n` +
             `*Values reflect current active CAD geometry in project \`${projId}\`.*`,
         },
         toolsUsed,
@@ -1961,13 +2245,26 @@ export class EngineeringAgent {
     // 4. "Increase that diameter."
     if (query === 'increase that diameter.' || query === 'increase that diameter' || query === 'increase the diameter' || query === 'increase diameter') {
       const activeP = this.getActiveProject();
-      const projId = activeP?.id || this.context.projectId || 'proj-inc-dia';
-      const curD = activeP?.parameters?.diameter || currentParams.diameter || 45;
-      const newD = curD + 5;
-      const L = activeP?.parameters?.length || currentParams.length || 320;
-      const T = activeP?.parameters?.torque || currentParams.torque || 500;
-      const F = activeP?.parameters?.force || currentParams.force || 2500;
-      const activeMat = this.resolveMaterialForProject(currentParams);
+      const projId = activeP?.id || this.context.projectId;
+      if (!projId) {
+        return this.incompleteResult(['active project'], toolsUsed, toolLogs, 'Increasing the diameter requires an active project; none is bound to this conversation and no project was substituted.');
+      }
+      const curD = this.posParam(activeP?.parameters?.diameter, currentParams.diameter);
+      const L = this.posParam(activeP?.parameters?.length, currentParams.length);
+      const T = this.nonNegParam(activeP?.parameters?.torque, currentParams.torque);
+      const F = this.nonNegParam(activeP?.parameters?.force, currentParams.force);
+      const missingIncDia: string[] = [];
+      if (curD === null) missingIncDia.push('current diameter (mm)');
+      if (L === null) missingIncDia.push('length / bearing span (mm)');
+      if (T === null) missingIncDia.push('torque (N·m)');
+      if (F === null) missingIncDia.push('radial force (N)');
+      const incDiaMatOutcome = this.tryResolveMaterial(currentParams, toolsUsed, toolLogs);
+      if ('incomplete' in incDiaMatOutcome) return incDiaMatOutcome.incomplete;
+      if (missingIncDia.length > 0) {
+        return this.incompleteResult(missingIncDia, toolsUsed, toolLogs, 'The diameter was not changed because the current design inputs are incomplete; no baseline diameter was assumed.');
+      }
+      const newD = (curD as number) + 5;
+      const activeMat = incDiaMatOutcome.material;
       const Sy = activeMat.yieldStrength;
 
       callTool('set_shaft_diameter', { projectId: projId, diameterMm: newD });
@@ -2007,7 +2304,10 @@ export class EngineeringAgent {
     // 5. "Generate the drawing again."
     if (query.includes('generate the drawing again') || query.includes('regenerate drawing') || query.includes('redraw')) {
       const activeP = this.getActiveProject();
-      const projId = activeP?.id || this.context.projectId || 'proj-dwg-regen';
+      const projId = activeP?.id || this.context.projectId;
+      if (!projId) {
+        return this.incompleteResult(['active project'], toolsUsed, toolLogs, 'Regenerating the drawing requires an active project; none is bound to this conversation and no project was substituted.');
+      }
       const dwgRes = callTool('generate_orthographic_drawing', { projectId: projId, sheetSize: 'A3', projection: 'first-angle' });
       const valDwgRes = callTool('validate_drawing_dimensions', { projectId: projId, toleranceClass: 'medium' });
       const exportSvg = callTool('export_drawing', { projectId: projId, format: 'svg' });
@@ -2043,7 +2343,10 @@ export class EngineeringAgent {
     // 6. "Compare this revision with the previous one."
     if (query.includes('compare this revision with the previous one') || query.includes('compare revisions') || query.includes('revision diff')) {
       const activeP = this.getActiveProject();
-      const projId = activeP?.id || this.context.projectId || 'proj-rev-diff';
+      const projId = activeP?.id || this.context.projectId;
+      if (!projId) {
+        return this.incompleteResult(['active project'], toolsUsed, toolLogs, 'Comparing revisions requires an active project; none is bound to this conversation and no project was substituted.');
+      }
       const versions = getVersionsByProjectId(projId);
 
       if (versions.length >= 2) {
@@ -2097,7 +2400,18 @@ export class EngineeringAgent {
       const hasDrawing = docs.some((d) => d.documentType.startsWith('DRAWING') && !d.isStale);
       const hasReport = docs.some((d) => d.documentType.startsWith('REPORT') && !d.isStale);
 
-      const activeMat = this.resolveMaterialForProject(currentParams);
+      const matOutcome = this.tryResolveMaterial(currentParams, toolsUsed, toolLogs);
+      const activeMat = 'material' in matOutcome ? matOutcome.material : null;
+      const auditMissing: string[] = [];
+      if (this.posParam(currentParams.diameter) === null) auditMissing.push('diameter');
+      if (this.posParam(currentParams.length) === null) auditMissing.push('length');
+      if (this.nonNegParam(currentParams.torque) === null) auditMissing.push('torque');
+      if (this.nonNegParam(currentParams.force) === null) auditMissing.push('force');
+      if (this.nonNegParam(currentParams.rpm) === null) auditMissing.push('rpm');
+      if (!activeMat) auditMissing.push('materialId');
+      if (this.posParam(currentParams.safetyFactor) === null) auditMissing.push('safetyFactor');
+      const inputsComplete = auditMissing.length === 0;
+      const showAudit = (v: unknown, unit: string) => (v === undefined || v === null ? '—' : `${v} ${unit}`);
       return {
         message: {
           role: 'assistant',
@@ -2105,10 +2419,10 @@ export class EngineeringAgent {
             `Audit of project **${activeP?.name || 'Active Shaft Project'}** (\`${projId || 'Unsaved'}\`):\n\n` +
             `| Engineering Deliverable | Status | Detail |\n` +
             `| :--- | :--- | :--- |\n` +
-            `| **Operating Requirements** | ✅ Complete | Torque: ${currentParams.torque} N·m, Speed: ${currentParams.rpm} RPM, Load: ${currentParams.force} N |\n` +
-            `| **Material Specification** | ✅ Complete | ${activeMat.name} ($S_y = ${activeMat.yieldStrength}\\text{ MPa}$) |\n` +
-            `| **Parametric CAD Geometry** | ✅ Complete | ⌀${currentParams.diameter} mm × ${currentParams.length} mm |\n` +
-            `| **Structural Mechanics Analysis** | ✅ Complete | Von Mises stress evaluated, FoS confirmed |\n` +
+            `| **Operating Requirements** | ${inputsComplete ? '✅ Complete' : '⚠️ Incomplete'} | Torque: ${showAudit(currentParams.torque, 'N·m')}, Speed: ${showAudit(currentParams.rpm, 'RPM')}, Load: ${showAudit(currentParams.force, 'N')}${inputsComplete ? '' : ` — missing: ${auditMissing.join(', ')}`} |\n` +
+            `| **Material Specification** | ${activeMat ? '✅ Complete' : '⚠️ Missing'} | ${activeMat ? `${activeMat.name} ($S_y = ${activeMat.yieldStrength}\\text{ MPa}$)` : 'No material assigned'} |\n` +
+            `| **Parametric CAD Geometry** | ${this.posParam(currentParams.diameter) !== null && this.posParam(currentParams.length) !== null ? '✅ Dimensions recorded' : '⚠️ Incomplete'} | ⌀${showAudit(currentParams.diameter, 'mm')} × ${showAudit(currentParams.length, 'mm')} |\n` +
+            `| **Structural Mechanics Analysis** | ${inputsComplete ? '✅ Inputs complete' : '⚠️ Blocked'} | ${inputsComplete ? 'Required inputs present for deterministic analysis' : 'Cannot run until missing inputs are provided'} |\n` +
             `| **Technical 2D Drawing (ISO 5457)** | ${hasDrawing ? '✅ Up-to-date' : '⚠️ Pending / Outdated'} | ${hasDrawing ? 'Drawing generated' : 'Run "Generate the complete engineering drawing"'} |\n` +
             `| **10-Section Engineering Report** | ${hasReport ? '✅ Up-to-date' : '⚠️ Pending / Outdated'} | ${hasReport ? 'Report & PDF ready' : 'Run "Prepare the complete engineering report"'} |\n\n` +
             `${hasDrawing && hasReport ? '🎉 **All engineering deliverables are complete and up-to-date!**' : '👉 **Next Recommended Step:** Generate remaining drawings or reports.'}`,

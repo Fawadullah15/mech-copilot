@@ -5,6 +5,7 @@ import type {
   FatigueCurvePoint,
   Material,
 } from '../types';
+import { isCompleteMaterial } from '../types';
 import { getMaterialById } from './materials';
 import { calculateFullShaftAnalysis } from '../engineering';
 import {
@@ -19,7 +20,7 @@ import {
  * Resolves authoritative fatigue material parameters from the certified S-N database
  * or derives a Shigley empirical screening curve for custom/user-defined materials.
  */
-function buildFatigueMaterialProfile(mat: Material): MaterialFatigueData {
+function buildFatigueMaterialProfile(mat: Material & { tensileStrength: number; yieldStrength: number }): MaterialFatigueData {
   const catalogEntry = getMaterialFatigueData(mat.id);
   if (catalogEntry) {
     return catalogEntry;
@@ -66,6 +67,15 @@ export function computeAnalysis(params: DesignParameters): AnalysisResult {
   if (!mat) {
     return emptyResult();
   }
+  // Incomplete inputs (0 = not provided): no solver run, no substituted defaults.
+  if (!Number.isFinite(params.safetyFactor) || params.safetyFactor <= 0 || !Number.isFinite(params.diameter) || params.diameter <= 0) {
+    return emptyResult();
+  }
+  // Materials with missing core properties (e.g. gray cast iron has no
+  // specified yield strength) cannot run a yield-based analysis.
+  if (!isCompleteMaterial(mat)) {
+    return emptyResult();
+  }
 
   // Execute full composite engineering analysis
   const fullAnalysis = calculateFullShaftAnalysis({
@@ -80,7 +90,9 @@ export function computeAnalysis(params: DesignParameters): AnalysisResult {
     targetSafetyFactor: params.safetyFactor,
     operatingTempC: params.temperature,
     criterion: params.criterion || 'Von Mises',
-    deflectionLimitRatio: params.deflectionLimitRatio
+    deflectionLimitRatio: params.deflectionLimitRatio,
+    shearModulusGPa: mat.shearModulus && mat.shearModulus > 0 ? mat.shearModulus : undefined,
+    shearModulusSource: `materials catalog record ${mat.id}`
   });
 
   const eqStress = fullAnalysis.combinedStress.result.equivalentStressMPa;
@@ -137,7 +149,7 @@ export function computeAnalysis(params: DesignParameters): AnalysisResult {
     criterion: fullAnalysis.combinedStress.result.criterion,
     minRequiredDiameterMm: fullAnalysis.minRequiredDiameterMm,
     yieldStrength: mat.yieldStrength,
-    factorOfSafety: Math.round(factorOfSafety * 100) / 100,
+    factorOfSafety: factorOfSafety === null ? null : Math.round(factorOfSafety * 100) / 100,
     maxDeflection: Math.round(maxDeflection * 1000) / 1000,
     torqueCapacity: Math.round(torqueCapacity),
     fatigueLife: Math.round(fatigueLife),
@@ -200,7 +212,7 @@ export function generateFatigueCurve(
   params: DesignParameters
 ): FatigueCurvePoint[] {
   const mat = getMaterialById(params.materialId);
-  if (!mat) return [];
+  if (!mat || !isCompleteMaterial(mat)) return [];
 
   const fatigueMat = buildFatigueMaterialProfile(mat);
   const marin = calculateMarinFactors({
