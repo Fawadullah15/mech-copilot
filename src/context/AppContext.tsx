@@ -1333,7 +1333,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (matchedMat) updates.materialId = matchedMat.id;
     } else if (payload?.yieldStrengthMPa !== undefined) {
       const sy = Number(payload.yieldStrengthMPa);
-      const matchedBySy = catalogMaterials.find((m) => Math.abs(m.yieldStrength - sy) < 1e-3);
+      const matchedBySy = catalogMaterials.find((m) => m.yieldStrength !== null && m.yieldStrength !== undefined && Math.abs(m.yieldStrength - sy) < 1e-3);
       if (matchedBySy) updates.materialId = matchedBySy.id;
     }
 

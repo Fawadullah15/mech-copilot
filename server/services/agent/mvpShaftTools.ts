@@ -49,6 +49,7 @@ import {
   recordAuditEventPg,
   recordIdempotencyResultPg,
   searchMaterialsPg,
+  findReusableRequirementDraftPg,
 } from '../pgChatService.js';
 import { createProjectPg, getProjectAnalysesPg, getProjectByIdPg } from '../projectPgService.js';
 import {
@@ -977,11 +978,42 @@ export function executeMvpShaftTool(
           ? 'UNSUPPORTED'
           : 'INVALID';
 
-      const draftId = `req-${randomUUID().slice(0, 12)}`;
       const now = new Date().toISOString();
       const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
       const fingerprint = computeDraftFingerprint(engineInput);
       const fieldProvenance = buildDraftFieldProvenance(d, ctx.requirementsState);
+
+      // Idempotent re-validation: unchanged requirements reuse the existing
+      // unconfirmed draft instead of minting a new draft ID every turn.
+      const existingDraft = db
+        .prepare(
+          `SELECT id FROM shaft_requirement_drafts
+           WHERE conversation_id = ? AND project_id = ? AND fingerprint = ?
+             AND validation_status = ? AND confirmed_at IS NULL AND expires_at > ?
+           ORDER BY created_at DESC LIMIT 1;`
+        )
+        .get(ctx.conversationId, ctx.projectId, fingerprint, validationStatus, now) as any;
+      if (existingDraft) {
+        return {
+          ok: true,
+          tool: toolName,
+          data: {
+            requirementDraftId: existingDraft.id,
+            fingerprint,
+            validationStatus,
+            awaitingUserConfirmation: validationStatus === 'VALID',
+            missingParameters: validation.missingInputs,
+            invalidParameters: validation.validationErrors,
+            unsupportedReasons: validation.unsupportedReasons,
+            warnings: validation.warnings,
+            materialProvenance: validation.validated?.material || null,
+            normalizedRequirements: validation.validated || null,
+            fieldProvenance,
+            reusedExistingDraft: true,
+          },
+        };
+      }
+      const draftId = `req-${randomUUID().slice(0, 12)}`;
 
       db.prepare(
         `INSERT INTO shaft_requirement_drafts (
@@ -2003,10 +2035,39 @@ export async function executeMvpShaftToolAsync(
           ? 'UNSUPPORTED'
           : 'INVALID';
 
-      const draftId = `req-${randomUUID().slice(0, 12)}`;
       const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
       const fingerprint = computeDraftFingerprint(engineInput);
       const fieldProvenance = buildDraftFieldProvenance(d, ctx.requirementsState);
+
+      // Idempotent re-validation (mirrors the SQLite executor): unchanged
+      // requirements reuse the existing unconfirmed draft.
+      const reusableDraftId = await findReusableRequirementDraftPg({
+        conversationId: ctx.conversationId!,
+        projectId: ctx.projectId!,
+        fingerprint,
+        validationStatus,
+      });
+      if (reusableDraftId) {
+        return {
+          ok: true,
+          tool: toolName,
+          data: {
+            requirementDraftId: reusableDraftId,
+            fingerprint,
+            validationStatus,
+            awaitingUserConfirmation: validationStatus === 'VALID',
+            missingParameters: validation.missingInputs,
+            invalidParameters: validation.validationErrors,
+            unsupportedReasons: validation.unsupportedReasons,
+            warnings: validation.warnings,
+            materialProvenance: validation.validated?.material || null,
+            normalizedRequirements: validation.validated || null,
+            fieldProvenance,
+            reusedExistingDraft: true,
+          },
+        };
+      }
+      const draftId = `req-${randomUUID().slice(0, 12)}`;
 
       await insertRequirementDraftPg({
         id: draftId,

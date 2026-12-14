@@ -259,6 +259,22 @@ export async function getRequirementDraftByIdPg(draftId: string) {
   return mapRequirementDraftRow(row);
 }
 
+export async function findReusableRequirementDraftPg(params: {
+  conversationId: string;
+  projectId: string;
+  fingerprint: string;
+  validationStatus: string;
+}): Promise<string | null> {
+  const row = await pgQueryOne(
+    `SELECT id FROM shaft_requirement_drafts
+     WHERE conversation_id = $1 AND project_id = $2 AND fingerprint = $3
+       AND validation_status = $4 AND confirmed_at IS NULL AND expires_at > $5
+     ORDER BY created_at DESC LIMIT 1;`,
+    [params.conversationId, params.projectId, params.fingerprint, params.validationStatus, new Date().toISOString()]
+  );
+  return row?.id ?? null;
+}
+
 export async function insertRequirementDraftPg(draft: {
   id: string;
   projectId: string;

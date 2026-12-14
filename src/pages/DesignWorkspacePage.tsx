@@ -37,6 +37,7 @@ import {
   parseFitDesignation,
 } from '../engineering';
 import { STANDARDS_REGISTRY } from '../standards';
+import { isCompleteMaterial } from '../types';
 import { UploadedCadViewport3D } from '../components/cad/UploadedCadViewport3D';
 import {
   fetchProjectCadModelsApi,
@@ -709,7 +710,7 @@ export default function DesignWorkspacePage() {
   const torsionCalc = calculateShaftTorsion({
     torque: designParams.torque,
     diameter: safeDiameter,
-    yieldStrength: selectedMaterial.yieldStrength,
+    yieldStrength: selectedMaterial.yieldStrength ?? undefined,
     targetSafetyFactor: designParams.safetyFactor,
   });
 
@@ -717,7 +718,7 @@ export default function DesignWorkspacePage() {
     force: designParams.force,
     length: safeLength,
     diameter: safeDiameter,
-    allowableYieldStrength: selectedMaterial.yieldStrength,
+    allowableYieldStrength: selectedMaterial.yieldStrength ?? undefined,
   });
 
   const powerCalc = calculatePowerTransmission({
@@ -729,32 +730,35 @@ export default function DesignWorkspacePage() {
     force: designParams.force,
     length: safeLength,
     diameter: safeDiameter,
-    elasticModulus: selectedMaterial.elasticModulus,
+    // 0 = modulus not sourced; the deflection engine reports Invalid Input
+    // instead of computing on an assumed modulus.
+    elasticModulus: selectedMaterial.elasticModulus ?? 0,
     deflectionLimitRatio: designParams.deflectionLimitRatio,
   });
 
   const combinedStressCalc = calculateCombinedStress({
     bendingStressMPa: bendingCalc.result.bendingStressMPa,
     shearStressMPa: torsionCalc.result.shearStressMPa,
-    yieldStrengthMPa: selectedMaterial.yieldStrength,
+    yieldStrengthMPa: selectedMaterial.yieldStrength ?? 0,
     criterion,
     targetSafetyFactor: designParams.safetyFactor,
   });
 
   // Sizing requires yield strength + target FoS; incomplete inputs (0 = not
   // provided) must render an incomplete state, never throw or substitute.
+  const completeMaterial = isCompleteMaterial(selectedMaterial) ? selectedMaterial : null;
   const sizingInputsComplete =
-    Number.isFinite(selectedMaterial.yieldStrength) && selectedMaterial.yieldStrength > 0 &&
+    completeMaterial !== null &&
     Number.isFinite(designParams.safetyFactor) && designParams.safetyFactor > 0;
-  const minDiameterSol = sizingInputsComplete
+  const minDiameterSol = sizingInputsComplete && completeMaterial
     ? solveMinimumShaftDiameterCombined({
         torqueNm: designParams.torque,
         radialForceN: designParams.force,
         lengthMm: safeLength,
-        yieldStrengthMPa: selectedMaterial.yieldStrength,
+        yieldStrengthMPa: completeMaterial.yieldStrength,
         targetSafetyFactor: designParams.safetyFactor,
         criterion,
-        elasticModulusGPa: selectedMaterial.elasticModulus,
+        elasticModulusGPa: completeMaterial.elasticModulus,
         deflectionLimitRatio: designParams.deflectionLimitRatio,
       })
     : null;
@@ -776,7 +780,7 @@ export default function DesignWorkspacePage() {
   );
 
   const equivalentStress = combinedStressCalc.result.equivalentStressMPa;
-  const allowableStressMPa = selectedMaterial.yieldStrength / Math.max(designParams.safetyFactor, 0.1);
+  const allowableStressMPa = (selectedMaterial.yieldStrength ?? 0) / Math.max(designParams.safetyFactor, 0.1);
   const fos = combinedStressCalc.result.factorOfSafety;
   const allowableDeflectionMm = deflectionCalc.result.allowableDeflectionMm || safeLength / 1000;
   const isUndersized = minDiameterSol !== null && designParams.diameter < minDiameterSol.requiredDiameterMm;
@@ -788,7 +792,7 @@ export default function DesignWorkspacePage() {
   const d_m = safeDiameter / 1000;
   const l_m = safeLength / 1000;
   const volume = (Math.PI / 4) * Math.pow(d_m, 2) * l_m;
-  const weight = selectedMaterial.density * volume;
+  const weight = selectedMaterial.density !== null && selectedMaterial.density !== undefined ? selectedMaterial.density * volume : Number.NaN;
   const powerKW = powerCalc.result.powerKW;
 
   const activeAnalysisResult = useMemo(
@@ -797,7 +801,7 @@ export default function DesignWorkspacePage() {
       bendingStress: bendingCalc.result.bendingStressMPa,
       vonMisesStress: combinedStressCalc.result.equivalentStressMPa,
       equivalentStress: combinedStressCalc.result.equivalentStressMPa,
-      yieldStrength: selectedMaterial.yieldStrength,
+      yieldStrength: selectedMaterial.yieldStrength ?? 0,
       factorOfSafety: combinedStressCalc.result.factorOfSafety,
       maxDeflection: deflectionCalc.result.maxDeflectionMm,
       torqueCapacity: torsionCalc.result.polarSectionModulusMm3,

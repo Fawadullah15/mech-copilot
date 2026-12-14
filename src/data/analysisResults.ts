@@ -5,6 +5,7 @@ import type {
   FatigueCurvePoint,
   Material,
 } from '../types';
+import { isCompleteMaterial } from '../types';
 import { getMaterialById } from './materials';
 import { calculateFullShaftAnalysis } from '../engineering';
 import {
@@ -19,7 +20,7 @@ import {
  * Resolves authoritative fatigue material parameters from the certified S-N database
  * or derives a Shigley empirical screening curve for custom/user-defined materials.
  */
-function buildFatigueMaterialProfile(mat: Material): MaterialFatigueData {
+function buildFatigueMaterialProfile(mat: Material & { tensileStrength: number; yieldStrength: number }): MaterialFatigueData {
   const catalogEntry = getMaterialFatigueData(mat.id);
   if (catalogEntry) {
     return catalogEntry;
@@ -68,6 +69,11 @@ export function computeAnalysis(params: DesignParameters): AnalysisResult {
   }
   // Incomplete inputs (0 = not provided): no solver run, no substituted defaults.
   if (!Number.isFinite(params.safetyFactor) || params.safetyFactor <= 0 || !Number.isFinite(params.diameter) || params.diameter <= 0) {
+    return emptyResult();
+  }
+  // Materials with missing core properties (e.g. gray cast iron has no
+  // specified yield strength) cannot run a yield-based analysis.
+  if (!isCompleteMaterial(mat)) {
     return emptyResult();
   }
 
@@ -206,7 +212,7 @@ export function generateFatigueCurve(
   params: DesignParameters
 ): FatigueCurvePoint[] {
   const mat = getMaterialById(params.materialId);
-  if (!mat) return [];
+  if (!mat || !isCompleteMaterial(mat)) return [];
 
   const fatigueMat = buildFatigueMaterialProfile(mat);
   const marin = calculateMarinFactors({

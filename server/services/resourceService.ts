@@ -18,6 +18,12 @@ import {
   type ResourceActor,
   type SourceType,
 } from './manufacturingResourceService.js';
+import {
+  buildMaterialSnapshot,
+  computeCompleteness,
+  designBasisProperty,
+  materialIntelligence,
+} from './materialIntelligence.js';
 
 export interface MaterialMachiningProfileInput {
   isoGroup?: 'P' | 'M' | 'K' | 'N' | 'S' | 'H' | null;
@@ -53,10 +59,14 @@ export interface CustomMaterialInput {
   heatTreatmentConditions?: string | null;
   suitableProcesses?: string[];
   costCategory?: 'Low' | 'Medium' | 'High' | 'Very High';
-  yieldStrength: number;
-  tensileStrength: number;
-  elasticModulus: number;
-  density: number;
+  family?: string | null;
+  productForm?: string | null;
+  temper?: string | null;
+  /** Null = property missing (record stays incomplete); never invent a placeholder. */
+  yieldStrength?: number | null;
+  tensileStrength?: number | null;
+  elasticModulus?: number | null;
+  density?: number | null;
   poissonsRatio?: number | null;
   thermalExpansion?: number | null;
   shearModulus?: number | null;
@@ -105,7 +115,7 @@ export class ResourceService {
       ? (() => {
           const s = this.db
             .prepare(
-              'SELECT id, source_name, source_type, reference_url, document_id, publication_date, retrieval_date, conditions, verification_status FROM resource_sources WHERE id = ? LIMIT 1;'
+              'SELECT * FROM resource_sources WHERE id = ? LIMIT 1;'
             )
             .get(r.source_id) as any;
           return s
@@ -119,6 +129,15 @@ export class ResourceService {
                 retrievalDate: s.retrieval_date || null,
                 conditions: s.conditions || null,
                 verificationStatus: s.verification_status,
+                organization: s.organization || null,
+                title: s.title || null,
+                standardDesignation: s.standard_designation || null,
+                tableSection: s.table_section || null,
+                grade: s.grade || null,
+                conditionLabel: s.condition_label || null,
+                productForm: s.product_form || null,
+                accessDate: s.access_date || null,
+                applicabilityNotes: s.applicability_notes || null,
               }
             : null;
         })()
@@ -164,10 +183,14 @@ export class ResourceService {
       standardDesignation: r.standard_designation ?? r.specification ?? fullProps.standardDesignation ?? null,
       specification: r.specification ?? fullProps.specification ?? '',
       manufacturerOrSupplier: r.manufacturer_or_supplier ?? fullProps.manufacturerOrSupplier ?? null,
-      yieldStrength: Number(r.yield_strength),
-      tensileStrength: Number(r.tensile_strength),
-      elasticModulus: Number(r.elastic_modulus),
-      density: Number(r.density),
+      yieldStrength: r.yield_strength ?? fullProps.yieldStrength ?? null,
+      tensileStrength: r.tensile_strength ?? fullProps.tensileStrength ?? null,
+      elasticModulus: r.elastic_modulus ?? fullProps.elasticModulus ?? null,
+      density: r.density ?? fullProps.density ?? null,
+      family: r.family ?? fullProps.family ?? r.category ?? null,
+      productForm: r.product_form ?? fullProps.productForm ?? null,
+      temper: r.temper ?? fullProps.temper ?? null,
+      propertyVersion: Number(r.property_version ?? 1),
       poissonsRatio: r.poissons_ratio ?? fullProps.poissonsRatio ?? null,
       thermalExpansion: fullProps.thermalExpansion ?? null,
       shearModulus: fullProps.shearModulus ?? null,
@@ -197,13 +220,21 @@ export class ResourceService {
       machiningProfiles: profiles,
     };
 
+    const properties = materialIntelligence.getProperties(r.id);
+    const completeness = computeCompleteness(properties);
     if (includeDetails) {
       const revRow = this.db
         .prepare("SELECT COUNT(*) as c FROM resource_revision_history WHERE entity_type = 'material' AND entity_id = ?;")
         .get(r.id) as { c: number };
-      return { ...mapped, revisionCount: Number(revRow?.c || 0) };
+      return {
+        ...mapped,
+        revisionCount: Number(revRow?.c || 0),
+        properties,
+        completeness,
+        prices: materialIntelligence.getPrices(r.id),
+      };
     }
-    return mapped;
+    return { ...mapped, completeness };
   }
 
   public getAllMaterials(filters?: {
@@ -211,7 +242,10 @@ export class ResourceService {
     includeArchived?: boolean;
     search?: string;
     category?: string;
+    family?: string;
     isoGroup?: string;
+    hasProperty?: string;
+    passEligibleOnly?: boolean;
   }): any[] {
     const scope = applyWorkspaceScopeClause(filters?.workspaceIds, 'workspace_id');
     const clauses: string[] = [scope.clause];
@@ -228,6 +262,17 @@ export class ResourceService {
       clauses.push('iso_material_group = ?');
       params.push(filters.isoGroup.toUpperCase());
     }
+    if (filters?.family && filters.family !== 'All') {
+      clauses.push('COALESCE(family, category) = ?');
+      params.push(filters.family);
+    }
+    if (filters?.hasProperty) {
+      clauses.push(
+        `EXISTS (SELECT 1 FROM material_properties mp WHERE mp.material_id = materials_catalog.id
+                 AND mp.is_current = 1 AND mp.property_key = ? AND mp.basis != 'not_applicable')`
+      );
+      params.push(filters.hasProperty);
+    }
     if (filters?.search?.trim()) {
       const q = `%${filters.search.trim()}%`;
       clauses.push('(name LIKE ? OR designation LIKE ? OR grade LIKE ? OR standard_designation LIKE ? OR category LIKE ?)');
@@ -241,7 +286,8 @@ export class ResourceService {
       )
       .all(...params) as any[];
 
-    return rows.map((r) => this.mapMaterialRow(r, false));
+    const mapped = rows.map((r) => this.mapMaterialRow(r, false));
+    return filters?.passEligibleOnly ? mapped.filter((m) => m.completeness?.yieldPassEligible) : mapped;
   }
 
   public getMaterialById(id: string, options?: { workspaceIds?: string[]; includeArchived?: boolean }): any | null {
@@ -253,13 +299,15 @@ export class ResourceService {
   }
 
   public createMaterial(input: CustomMaterialInput, actor: ResourceActor): any {
-    if (
-      input.yieldStrength <= 0 ||
-      input.tensileStrength <= 0 ||
-      input.elasticModulus <= 0 ||
-      input.density <= 0
-    ) {
-      throw new ResourceValidationError('yieldStrength, tensileStrength, elasticModulus, and density must be positive');
+    for (const [label, v] of [
+      ['yieldStrength', input.yieldStrength],
+      ['tensileStrength', input.tensileStrength],
+      ['elasticModulus', input.elasticModulus],
+      ['density', input.density],
+    ] as const) {
+      if (v !== undefined && v !== null && (!Number.isFinite(v) || v <= 0)) {
+        throw new ResourceValidationError(`${label} must be a positive finite number when provided (omit it to leave the property missing)`);
+      }
     }
 
     const workspaceId = resolveActorWorkspaceId(actor, input.workspaceId);
@@ -277,10 +325,13 @@ export class ResourceService {
       condition: input.condition ?? input.heatTreatmentConditions ?? null,
       specification: input.specification || input.standardDesignation || 'Custom Material Record',
       manufacturerOrSupplier: input.manufacturerOrSupplier ?? null,
-      yieldStrength: input.yieldStrength,
-      tensileStrength: input.tensileStrength,
-      density: input.density,
-      elasticModulus: input.elasticModulus,
+      yieldStrength: input.yieldStrength ?? null,
+      tensileStrength: input.tensileStrength ?? null,
+      density: input.density ?? null,
+      elasticModulus: input.elasticModulus ?? null,
+      family: input.family ?? input.category.trim(),
+      productForm: input.productForm ?? null,
+      temper: input.temper ?? null,
       poissonsRatio: input.poissonsRatio ?? null,
       thermalExpansion: input.thermalExpansion ?? null,
       shearModulus: input.shearModulus ?? null,
@@ -313,8 +364,9 @@ export class ResourceService {
             hardness_hv, thermal_conductivity_w_mk, specific_heat_j_kgk, iso_material_group,
             machinability_rating, machinability_method, heat_treatment_conditions,
             suitable_processes_json, workspace_id, is_archived, source_id, source_type,
-            verification_status, resource_origin, created_by, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'user', ?, ?, ?);`
+            verification_status, resource_origin, created_by, created_at, updated_at,
+            family, product_form, temper
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'user', ?, ?, ?, ?, ?, ?);`
         )
         .run(
           id,
@@ -348,11 +400,53 @@ export class ResourceService {
           fullMat.verificationStatus,
           actor.userId,
           now,
-          now
+          now,
+          fullMat.family,
+          fullMat.productForm,
+          fullMat.temper
         );
 
       if (input.machiningProfile) {
         this.upsertMaterialMachiningProfile(id, workspaceId, input.machiningProfile, input.sourceId ?? null, input.sourceType ?? 'engineer_entered', fullMat.verificationStatus);
+      }
+
+      // Property-level provenance for engineer-entered values: sourced values
+      // are recorded as typical (never silently as specified minima);
+      // unsourced values are user-provided.
+      const sourcedTier = fullMat.verificationStatus === 'verified'
+        ? (input.sourceType === 'manufacturer_spec' ? 'manufacturer' : 'verified')
+        : null;
+      const numericProps: Array<[string, number | null | undefined, string]> = [
+        ['yield_strength', input.yieldStrength, 'MPa'],
+        ['tensile_strength', input.tensileStrength, 'MPa'],
+        ['elastic_modulus', input.elasticModulus, 'GPa'],
+        ['density', input.density, 'kg/m3'],
+        ['poissons_ratio', input.poissonsRatio, 'ratio'],
+        ['shear_modulus', input.shearModulus, 'GPa'],
+        ['hardness_hb', input.hardnessHB, 'HB'],
+        ['hardness_hrc', input.hardnessHRC, 'HRC'],
+        ['hardness_hv', input.hardnessHV, 'HV'],
+        ['thermal_conductivity', input.thermalConductivityWmK, 'W/mK'],
+        ['specific_heat', input.specificHeatJKgK, 'J/kgK'],
+        ['thermal_expansion', input.thermalExpansion, 'um/mC'],
+        ['max_operating_temp', input.maxOperatingTempC, 'C'],
+      ];
+      for (const [key, val, unit] of numericProps) {
+        if (val === undefined || val === null) continue;
+        materialIntelligence.addProperty(id, {
+          propertyKey: key,
+          value: val,
+          unit,
+          basis: sourcedTier ? 'typical' : 'user_provided',
+          provenanceTier: sourcedTier ?? 'user',
+          sourceId: sourcedTier ? (input.sourceId ?? null) : null,
+          conditionLabel: fullMat.condition,
+          productForm: fullMat.productForm,
+          isDesignBasis: true,
+          notes: sourcedTier
+            ? 'Engineer-entered value with a verified source record; recorded as typical unless revised to a sourced specified minimum.'
+            : 'Engineer-entered value without a verified source record.',
+        }, actor, { recordRevision: false });
       }
 
       const created = this.getMaterialById(id, { workspaceIds: [workspaceId] });
@@ -385,8 +479,6 @@ export class ResourceService {
       {
         ...input,
         designation: input.designation ?? 'USER-CUSTOM',
-        poissonsRatio: input.poissonsRatio ?? 0.29,
-        maxOperatingTempC: input.maxOperatingTempC ?? 300,
       },
       { userId, workspaceId: input.workspaceId || 'ws-default', workspaceIds: [input.workspaceId || 'ws-default'] }
     );
@@ -400,12 +492,19 @@ export class ResourceService {
       throw new ResourceConflictError('Archived material cannot be edited directly; restore it first');
     }
 
-    const nextYield = patch.yieldStrength ?? Number(existing.yield_strength);
-    const nextTensile = patch.tensileStrength ?? Number(existing.tensile_strength);
-    const nextModulus = patch.elasticModulus ?? Number(existing.elastic_modulus);
-    const nextDensity = patch.density ?? Number(existing.density);
-    if (nextYield <= 0 || nextTensile <= 0 || nextModulus <= 0 || nextDensity <= 0) {
-      throw new ResourceValidationError('yieldStrength, tensileStrength, elasticModulus, and density must be positive');
+    const nextYield = patch.yieldStrength !== undefined ? patch.yieldStrength : existing.yield_strength;
+    const nextTensile = patch.tensileStrength !== undefined ? patch.tensileStrength : existing.tensile_strength;
+    const nextModulus = patch.elasticModulus !== undefined ? patch.elasticModulus : existing.elastic_modulus;
+    const nextDensity = patch.density !== undefined ? patch.density : existing.density;
+    for (const [label, v] of [
+      ['yieldStrength', nextYield],
+      ['tensileStrength', nextTensile],
+      ['elasticModulus', nextModulus],
+      ['density', nextDensity],
+    ] as const) {
+      if (v !== null && v !== undefined && (!Number.isFinite(Number(v)) || Number(v) <= 0)) {
+        throw new ResourceValidationError(`${label} must be a positive finite number when provided`);
+      }
     }
 
     const oldProps = safeJsonParse<Record<string, any>>(existing.properties_json, {});
@@ -439,6 +538,10 @@ export class ResourceService {
       suitableProcesses: patch.suitableProcesses !== undefined ? patch.suitableProcesses : safeJsonParse(existing.suitable_processes_json, []),
       costCategory: patch.costCategory ?? oldProps.costCategory ?? 'Medium',
       description: patch.description !== undefined ? patch.description : oldProps.description,
+      condition: patch.condition !== undefined ? patch.condition : oldProps.condition ?? existing.heat_treatment_conditions ?? null,
+      family: patch.family !== undefined ? patch.family : existing.family ?? oldProps.family ?? existing.category,
+      productForm: patch.productForm !== undefined ? patch.productForm : existing.product_form ?? oldProps.productForm ?? null,
+      temper: patch.temper !== undefined ? patch.temper : existing.temper ?? oldProps.temper ?? null,
     };
 
     const effectiveSourceId = patch.sourceId !== undefined ? patch.sourceId : existing.source_id;
@@ -463,6 +566,7 @@ export class ResourceService {
             heat_treatment_conditions = ?, suitable_processes_json = ?,
             source_id = ?, source_type = COALESCE(?, source_type),
             verification_status = COALESCE(?, verification_status),
+            family = ?, product_form = ?, temper = ?,
             updated_at = ?
            WHERE id = ?;`
         )
@@ -494,6 +598,9 @@ export class ResourceService {
           patch.sourceId !== undefined ? patch.sourceId : existing.source_id,
           patch.sourceType ?? null,
           resolvedVerificationStatus,
+          mergedProps.family,
+          mergedProps.productForm,
+          mergedProps.temper,
           now,
           id
         );
@@ -507,6 +614,43 @@ export class ResourceService {
           patch.sourceType ?? existing.source_type ?? 'engineer_entered',
           resolvedVerificationStatus
         );
+      }
+
+      // Changed engineering values become new property revisions (history
+      // preserved); catalog columns are re-synced from design-basis
+      // properties and dependent analyses are marked outdated.
+      const numericPatch: Array<[string, number | null | undefined, string]> = [
+        ['yield_strength', patch.yieldStrength, 'MPa'],
+        ['tensile_strength', patch.tensileStrength, 'MPa'],
+        ['elastic_modulus', patch.elasticModulus, 'GPa'],
+        ['density', patch.density, 'kg/m3'],
+        ['poissons_ratio', patch.poissonsRatio, 'ratio'],
+        ['shear_modulus', patch.shearModulus, 'GPa'],
+        ['hardness_hb', patch.hardnessHB, 'HB'],
+        ['hardness_hrc', patch.hardnessHRC, 'HRC'],
+        ['hardness_hv', patch.hardnessHV, 'HV'],
+        ['thermal_conductivity', patch.thermalConductivityWmK, 'W/mK'],
+        ['specific_heat', patch.specificHeatJKgK, 'J/kgK'],
+        ['thermal_expansion', patch.thermalExpansion, 'um/mC'],
+        ['max_operating_temp', patch.maxOperatingTempC, 'C'],
+      ];
+      const currentProps = materialIntelligence.getProperties(id);
+      for (const [key, val, unit] of numericPatch) {
+        if (val === undefined || val === null) continue;
+        const design = designBasisProperty(currentProps, key);
+        if (design && design.designValue === val) continue;
+        materialIntelligence.addProperty(id, {
+          propertyKey: key,
+          value: val,
+          unit,
+          basis: 'user_provided',
+          provenanceTier: 'user',
+          conditionLabel: design?.conditionLabel ?? mergedProps.condition ?? null,
+          productForm: design?.productForm ?? mergedProps.productForm ?? null,
+          sizeRange: design?.sizeRange ?? null,
+          isDesignBasis: true,
+          notes: 'Value corrected through material edit; prior revision preserved in property history.',
+        }, actor, { recordRevision: false });
       }
 
       const snapshot = this.getMaterialById(id, { workspaceIds: actor.workspaceIds });
@@ -956,14 +1100,17 @@ export class ResourceService {
     if (material.isArchived) {
       throw new ResourceValidationError('Archived materials cannot be assigned to a project.');
     }
+    const completeness = material.completeness ?? computeCompleteness(materialIntelligence.getProperties(materialId));
     if (
-      !Number.isFinite(Number(material.yieldStrength)) ||
-      Number(material.yieldStrength) <= 0 ||
-      !Number.isFinite(Number(material.elasticModulus)) ||
-      Number(material.elasticModulus) <= 0
+      material.yieldStrength === null || material.yieldStrength === undefined ||
+      !Number.isFinite(Number(material.yieldStrength)) || Number(material.yieldStrength) <= 0 ||
+      material.elasticModulus === null || material.elasticModulus === undefined ||
+      !Number.isFinite(Number(material.elasticModulus)) || Number(material.elasticModulus) <= 0
     ) {
+      const blockers = (completeness.shaftBlockers || []).join('; ');
       throw new ResourceValidationError(
-        'Material record is incomplete (positive yieldStrength and elasticModulus required).'
+        `Material "${material.name}" cannot be assigned for yield-based shaft design: ${blockers || 'yield strength and elastic modulus are required'}. ` +
+        'Supply a sourced property revision or a user-confirmed yield value instead of using an invented default.'
       );
     }
 
@@ -972,26 +1119,12 @@ export class ResourceService {
     const existingParams = safeJsonParse<Record<string, any>>(project.parameters, {});
     const updatedParameters = { ...existingParams, materialId: material.id };
 
+    // Enriched snapshot: property values, units, basis, provenance, sources
+    // and revisions exactly as used now — later database updates never
+    // silently change this historical record.
     const snapshot = {
-      id: material.id,
-      name: material.name,
-      category: material.category,
-      grade: material.grade ?? null,
-      designation: material.designation ?? '',
-      standardDesignation: material.standardDesignation ?? null,
-      specification: material.specification ?? '',
-      yieldStrength: material.yieldStrength,
-      tensileStrength: material.tensileStrength,
-      elasticModulus: material.elasticModulus,
-      density: material.density,
-      poissonsRatio: material.poissonsRatio ?? null,
+      ...buildMaterialSnapshot(material, materialIntelligence.getProperties(materialId)),
       isoMaterialGroup: material.isoMaterialGroup ?? null,
-      heatTreatmentConditions: material.heatTreatmentConditions ?? null,
-      verificationStatus: material.verificationStatus || 'unverified',
-      resourceOrigin: material.resourceOrigin || 'system',
-      sourceId: material.sourceId || null,
-      sourceType: material.sourceType || null,
-      source: material.source || null,
       capturedAt: now,
     };
 
@@ -1021,6 +1154,13 @@ export class ResourceService {
            WHERE id = ?;`
         )
         .run(JSON.stringify(updatedParameters), now, projectId);
+
+      // A material change invalidates dependent engineering results.
+      if (existingParams.materialId !== material.id) {
+        this.db
+          .prepare('UPDATE analysis_runs SET is_outdated = 1 WHERE project_id = ? AND is_outdated = 0;')
+          .run(projectId);
+      }
 
       recordAuditEvent(
         {

@@ -40,9 +40,9 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
       diameterMm: 45,
       lengthMm: 320,
       rpm: 1450,
-      yieldStrengthMPa: mat.yieldStrength,
-      tensileStrengthMPa: mat.tensileStrength,
-      elasticModulusGPa: mat.elasticModulus, // 205 GPa
+      yieldStrengthMPa: mat.yieldStrength!,
+      tensileStrengthMPa: mat.tensileStrength!,
+      elasticModulusGPa: mat.elasticModulus!, // 205 GPa
       targetSafetyFactor: 2.0,
       operatingTempC: 60,
       criterion: 'Von Mises',
@@ -116,7 +116,8 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     assert.ok(offline.message.content.includes('276 MPa'), 'Offline verification must report 276 MPa yield strength');
     assert.ok(!offline.message.content.includes('655 MPa'), 'Offline verification must not substitute 655 MPa');
     assert.strictEqual(offline.engineeringResult?.inputs?.yieldStrengthMPa, 276);
-    assert.strictEqual(offline.engineeringResult?.inputs?.elasticModulusGPa, 68.9);
+    // Kaiser Aluminum rod & bar datasheet typical modulus for 6061-T6.
+    assert.strictEqual(offline.engineeringResult?.inputs?.elasticModulusGPa, 68.3);
 
     const fosExplanation = processOfflineChat(
       [{ role: 'user', content: 'Evaluate safety factor for this design.' }],
@@ -158,7 +159,7 @@ describe('Task 4: Engineering Accuracy, Units, Fallbacks & Marin Fatigue', () =>
     const steelFatigue = getMaterialFatigueData('aisi-4140')!;
     const expectedMarin = calculateMarinFactors({
       unmodifiedEnduranceLimitMpa: steelFatigue.unmodifiedEnduranceLimitMpa,
-      sutMpa: steelMat.tensileStrength,
+      sutMpa: steelMat.tensileStrength!,
       diameterMm: steelParams.diameter,
       surfaceFinish: 'machined',
       loadingMode: 'combined',

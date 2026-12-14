@@ -145,8 +145,8 @@ export function calculateParallelKey(input: ParallelKeyInput): ParallelKeyResult
   const SyShaft = shaftMaterial.yieldStrength;
   const SyHub = hubMaterial.yieldStrength;
 
-  if (SyKey <= 0 || SyShaft <= 0 || SyHub <= 0) {
-    throw new Error('Material yield strengths for key, shaft, and hub must be positive finite values.');
+  if (SyKey == null || SyShaft == null || SyHub == null || !Number.isFinite(SyKey) || !Number.isFinite(SyShaft) || !Number.isFinite(SyHub) || SyKey <= 0 || SyShaft <= 0 || SyHub <= 0) {
+    throw new Error('Material yield strengths for key, shaft, and hub must be positive finite values (missing yield strength: source the property before running the key calculation).');
   }
 
   // Allowable shear stress (Von Mises shear yield Ssy = 0.577 * Sy_key)

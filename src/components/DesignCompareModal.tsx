@@ -6,6 +6,7 @@ import { Button } from './ui/Button';
 import { Badge } from './ui/Badge';
 import { calculateFullShaftAnalysis } from '../engineering';
 import { getMaterialById } from '../data/materials';
+import { isCompleteMaterial } from '../types';
 
 const STANDARD_DIAMETERS = [25, 30, 32, 35, 38, 40, 42, 45, 48, 50, 55, 60, 65, 70, 80];
 
@@ -63,6 +64,21 @@ export default function DesignCompareModal() {
   }
 
   const altMaterial = getMaterialById(altMaterialId) || selectedMaterial;
+
+  if (!isCompleteMaterial(selectedMaterial) || !isCompleteMaterial(altMaterial)) {
+    const incomplete = [!isCompleteMaterial(selectedMaterial) ? selectedMaterial.name : null, !isCompleteMaterial(altMaterial) ? altMaterial.name : null]
+      .filter(Boolean)
+      .join(' and ');
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" role="dialog" aria-modal="true">
+        <div className="bg-white rounded-xl shadow-xl max-w-md w-full p-6 text-sm text-slate-700">
+          <h3 className="font-semibold text-slate-900 mb-2">Design comparison unavailable</h3>
+          <p>{incomplete} lack(s) sourced yield strength, tensile strength, elastic modulus or density. A yield-based comparison cannot run on missing properties, and no defaults are substituted. Choose a complete material or source the missing properties in the Materials Library.</p>
+          <button onClick={() => setIsCompareModalOpen(false)} className="mt-4 px-3 py-1.5 rounded bg-slate-900 text-white text-xs">Close</button>
+        </div>
+      </div>
+    );
+  }
   const activeCriterion = designParams.criterion || 'Von Mises';
   const deflectionLimitRatio = designParams.deflectionLimitRatio || 1000;
 

@@ -8,11 +8,11 @@ import {
   getShearModulusGPa,
   DESIGN_LIMITS,
 } from '../constraints';
-import type { DesignParameters } from '../../types';
+import { isCompleteMaterial, type DesignParameters } from '../../types';
 
 describe('Material Intelligence & Metallurgy Verification Tests', () => {
-  test('all 10 materials have complete verified metadata and specifications', () => {
-    assert.equal(materials.length, 10, 'Must have exactly 10 production materials');
+  test('all catalog materials carry traceable metadata; verified status requires sourced minimums', () => {
+    assert.equal(materials.length, 14, 'Catalog holds 10 legacy records + 4 Phase 6 sourced records');
 
     const expectedIds = [
       'aisi-4140',
@@ -25,7 +25,15 @@ describe('Material Intelligence & Metallurgy Verification Tests', () => {
       'bronze-c932',
       'ss-316',
       'al-7075-t6',
+      'aisi-4140-qt',
+      'aisi-1020',
+      'ss-316l',
+      'ci-a48-35',
     ];
+
+    // Phase 6: verified only where a sourced specified-minimum yield (or, for
+    // gray iron, the defining tensile minimum) is on record.
+    const expectedVerified = new Set(['aisi-1045', 'ss-304', 'aisi-4140-qt', 'ss-316l', 'ci-a48-35']);
 
     for (const id of expectedIds) {
       const mat = getMaterialById(id);
@@ -34,17 +42,34 @@ describe('Material Intelligence & Metallurgy Verification Tests', () => {
       assert.ok(mat.condition, `${id} must have condition/heat treat specified`);
       assert.ok(mat.specification, `${id} must have standard ASTM/AMS specification`);
       assert.ok(mat.sourceCitation, `${id} must have bibliographic source citation`);
-      assert.equal(mat.verificationStatus, 'unverified', `${id} must remain unverified until mill-cert/section-size basis is attached`);
-      assert.ok(mat.maxOperatingTempC && mat.maxOperatingTempC > 0, `${id} must have max operating temp`);
-      assert.ok(mat.machinabilityPercent && mat.machinabilityPercent > 0, `${id} must have machinability`);
+      assert.equal(
+        mat.verificationStatus,
+        expectedVerified.has(id) ? 'verified' : 'unverified',
+        `${id} verification status must reflect its sourced property basis`
+      );
       assert.ok(mat.assumptions && mat.assumptions.length > 0, `${id} must state engineering assumptions`);
       assert.ok(mat.limitations && mat.limitations.length > 0, `${id} must state engineering limitations`);
     }
+
+    // Gray cast iron: no yield strength exists to invent.
+    const castIron = getMaterialById('ci-a48-35')!;
+    assert.equal(castIron.yieldStrength, null, 'ASTM A48 specifies no yield strength for gray iron');
+    assert.equal(castIron.tensileStrength, 241, 'Class 35 minimum tensile strength is 241 MPa');
   });
 
-  test('shear modulus G satisfies isotropic elasticity G = E / [2*(1+nu)] within 1%', () => {
+  test('shear modulus G satisfies isotropic elasticity G = E / [2*(1+nu)] within 1% where sourced', () => {
     for (const mat of materials) {
-      assert.ok(mat.poissonsRatio != null, `${mat.id} must have poissonsRatio`);
+      // Records whose sources state no Poisson ratio keep it missing rather
+      // than carrying an invented value (304/316L/6061 Phase 6 records).
+      if (mat.poissonsRatio == null || mat.elasticModulus == null) {
+        assert.equal(mat.shearModulus ?? null, null, `${mat.id} must not carry a shear modulus without sourced E and nu`);
+        continue;
+      }
+      // Gray cast iron moduli are independent database ranges (E 100–119 GPa,
+      // G 40–48 GPa) and stress-dependent; range minima are not a paired
+      // isotropic measurement, so the identity check does not apply.
+      if (mat.id === 'ci-a48-35') continue;
+      assert.ok(isCompleteMaterial(mat), `${mat.id} with E and nu must be complete for this check`);
       const G_calculated = mat.elasticModulus / (2 * (1 + mat.poissonsRatio));
       const G_tabulated = getShearModulusGPa(mat);
 
@@ -56,14 +81,17 @@ describe('Material Intelligence & Metallurgy Verification Tests', () => {
     }
   });
 
-  test('temperature limits reflect real metallurgical behavior', () => {
+  test('temperature limits are only stated where sourced', () => {
     const al6061 = getMaterialById('al-6061-t6')!;
     const inconel718 = getMaterialById('inconel-718')!;
     const steel4140 = getMaterialById('aisi-4140')!;
 
-    assert.equal(al6061.maxOperatingTempC, 150, '6061-T6 over-ages above 150°C');
-    assert.equal(inconel718.maxOperatingTempC, 650, 'Inconel 718 maintains strength up to 650°C');
-    assert.equal(steel4140.maxOperatingTempC, 425, '4140 steel max service temp is ~425°C');
+    // Phase 6: the Kaiser rod & bar datasheet states no service-temperature
+    // limit, so the sourced 6061 record leaves it missing instead of
+    // carrying an unsourced 150°C figure.
+    assert.equal(al6061.maxOperatingTempC ?? null, null, '6061-T6 sourced record must not invent a temperature limit');
+    assert.equal(inconel718.maxOperatingTempC, 650, 'Inconel 718 legacy record retains its stated 650°C limit');
+    assert.equal(steel4140.maxOperatingTempC, 425, '4140 legacy record retains its stated ~425°C limit');
   });
 });
 
@@ -178,17 +206,33 @@ describe('Design Constraints & Decision Support Tests', () => {
     assert.ok(insight.includes("ZERO change in shaft deflection"));
   });
 
-  test('temperature limit constraint detects thermal over-limit', () => {
-    const al6061 = getMaterialById('al-6061-t6')!;
+  test('temperature limit constraint detects thermal over-limit and unsourced limits', () => {
+    const inconel718 = getMaterialById('inconel-718')!;
     const hotParams: DesignParameters = {
       ...nominalParams,
-      temperature: 180, // Exceeds 150°C rating
+      temperature: 700, // Exceeds the stated 650°C rating
     };
 
-    const evaluation = evaluateMaterialSuitability({ material: al6061, params: hotParams });
+    const evaluation = evaluateMaterialSuitability({ material: inconel718, params: hotParams });
     const tempConstraint = evaluation.allConstraints.find((c) => c.type === 'temperature')!;
     assert.equal(tempConstraint.status, 'fail');
     assert.ok(tempConstraint.message.includes('THERMAL OVERHEAT'));
+
+    // A material without a sourced temperature limit warns instead of
+    // silently passing against an assumed limit.
+    const al6061 = getMaterialById('al-6061-t6')!;
+    const alEval = evaluateMaterialSuitability({ material: al6061, params: { ...nominalParams, temperature: 180 } });
+    const alTemp = alEval.allConstraints.find((c) => c.type === 'temperature')!;
+    assert.equal(alTemp.status, 'warning');
+    assert.ok(alTemp.message.includes('No sourced service-temperature limit'));
+  });
+
+  test('incomplete material (gray cast iron) fails suitability explicitly', () => {
+    const castIron = getMaterialById('ci-a48-35')!;
+    const evaluation = evaluateMaterialSuitability({ material: castIron, params: nominalParams });
+    assert.equal(evaluation.overallStatus, 'fail');
+    assert.equal(evaluation.factorOfSafety, null);
+    assert.ok(evaluation.governingConstraint.message.includes('yieldStrength'));
   });
 
   test('slenderness ratio constraint detects excessive aspect ratio L/d > 40', () => {
@@ -205,9 +249,9 @@ describe('Design Constraints & Decision Support Tests', () => {
     assert.ok(slendernessConstraint.message.includes('EXCESSIVE SLENDERNESS'));
   });
 
-  test('rankMaterialsForDesign returns valid sorted list of all 10 materials', () => {
+  test('rankMaterialsForDesign returns valid sorted list of all catalog materials', () => {
     const rankings = rankMaterialsForDesign(materials, nominalParams);
-    assert.equal(rankings.length, 10, 'Rankings must include all 10 materials');
+    assert.equal(rankings.length, materials.length, 'Rankings must include every catalog material');
 
     // First element should have high suitability
     const top = rankings[0];

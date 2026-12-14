@@ -528,7 +528,7 @@ describe('Postgres core workflow: project -> analysis -> CAD -> report -> restar
     assert.ok(body.messages.some((m: any) => m.role === 'assistant'));
   });
 
-  it('Phase 5: POST /api/chat without an LLM key returns 503 but persists the user message', async () => {
+  it('Phase 5: POST /api/chat without an LLM key continues deterministically and persists messages', async () => {
     const before = await pgQueryOne(
       'SELECT COUNT(*)::int AS c FROM messages WHERE conversationid = $1 AND role = $2;',
       [copilotConversationId, 'user']
@@ -542,22 +542,33 @@ describe('Postgres core workflow: project -> analysis -> CAD -> report -> restar
         messages: [{ role: 'user', content: 'Continue sizing the shaft.' }],
       }),
     });
-    assert.strictEqual(res.status, 503, 'AI_NOT_CONFIGURED surfaces honestly without a provider key');
+    // Phase 5 deterministic fallback: with no provider key the copilot
+    // continues from the structured requirements instead of dead-ending.
+    assert.strictEqual(res.status, 200, 'provider-unavailable fallback answers deterministically');
     const body = await res.json();
-    assert.strictEqual(body.code, 'AI_NOT_CONFIGURED');
+    assert.strictEqual(body.model, 'deterministic-fallback');
+    assert.strictEqual(body.operationState, 'AWAITING_USER_CONFIRMATION');
+    assert.strictEqual(body.activeRequirementDraft?.id, copilotDraftId, 'unchanged requirements reuse the existing draft');
 
     const after = await pgQueryOne(
       'SELECT COUNT(*)::int AS c FROM messages WHERE conversationid = $1 AND role = $2;',
       [copilotConversationId, 'user']
     );
-    assert.strictEqual(after.c, before.c + 1, 'user message persisted before provider call');
+    assert.strictEqual(after.c, before.c + 1, 'user message persisted');
+
+    const assistantAfter = await pgQueryOne(
+      'SELECT COUNT(*)::int AS c FROM messages WHERE conversationid = $1 AND role = $2;',
+      [copilotConversationId, 'assistant']
+    );
+    assert.ok(assistantAfter.c >= 2, 'fallback assistant message persisted');
 
     const stateRow = await pgQueryOne(
-      'SELECT workflow_state, last_error FROM agent_conversation_state WHERE conversation_id = $1;',
+      'SELECT workflow_state, last_error, active_requirement_draft_id FROM agent_conversation_state WHERE conversation_id = $1;',
       [copilotConversationId]
     );
-    assert.strictEqual(stateRow.workflow_state, 'ERROR');
-    assert.ok(String(stateRow.last_error).includes('AI_NOT_CONFIGURED'));
+    assert.strictEqual(stateRow.workflow_state, 'AWAITING_USER_CONFIRMATION');
+    assert.strictEqual(stateRow.last_error, null);
+    assert.strictEqual(stateRow.active_requirement_draft_id, copilotDraftId);
   });
 
   it('Phase 5: project memory add/list persists in agentic_project_contexts', async () => {
@@ -768,5 +779,64 @@ describe('Postgres core workflow: project -> analysis -> CAD -> report -> restar
     const models = await executeMvpShaftToolAsync('list_cad_models', {}, ctx);
     assert.strictEqual(models.ok, true);
     assert.ok(models.data.models.some((m: any) => m.id === generated.data.modelId));
+  });
+
+  it('Phase 6: materials intelligence seed, properties, prices and snapshots persist in Postgres', async () => {
+    const versionRow = await pgQueryOne('SELECT MAX(version) AS v FROM pg_schema_migrations;');
+    assert.ok(Number(versionRow.v) >= 8, `pg schema v8 applied (got ${versionRow.v})`);
+
+    // Sourced seed: 4140 Q&T manufacturer minimum, cast iron yield NULL.
+    const qt = await pgQueryOne('SELECT yield_strength, verification_status FROM materials_catalog WHERE id = $1;', ['aisi-4140-qt']);
+    assert.ok(qt, '4140 Q&T seeded in Postgres');
+    assert.strictEqual(Number(qt.yield_strength), 740);
+    assert.strictEqual(qt.verification_status, 'verified');
+
+    const ci = await pgQueryOne('SELECT yield_strength, tensile_strength FROM materials_catalog WHERE id = $1;', ['ci-a48-35']);
+    assert.ok(ci, 'cast iron seeded in Postgres');
+    assert.strictEqual(ci.yield_strength, null, 'gray iron yield stays NULL (not invented)');
+    assert.strictEqual(Number(ci.tensile_strength), 241);
+
+    const legacy = await pgQueryOne("SELECT verification_status FROM materials_catalog WHERE id = 'mat-aisi-4140';");
+    if (legacy) assert.strictEqual(legacy.verification_status, 'unverified', 'legacy unsourced PG seed downgraded');
+
+    const propsRes = await fetch(`${BASE_URL}/api/resources/materials/aisi-4140-qt/properties`, { headers: authHeaders() });
+    assert.strictEqual(propsRes.status, 200);
+    const props = await propsRes.json();
+    const yieldProp = props.properties.find((p: any) => p.propertyKey === 'yield_strength' && p.isDesignBasis);
+    assert.strictEqual(yieldProp.designValue, 740);
+    assert.strictEqual(yieldProp.basis, 'minimum_specified');
+    assert.ok(yieldProp.source?.organization?.includes('voestalpine'));
+
+    // Project material selection stores the enriched snapshot in Postgres.
+    const sel = await fetch(`${BASE_URL}/api/projects/${projectId}/material`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ materialId: 'aisi-4140-qt' }),
+    });
+    assert.strictEqual(sel.status, 200);
+    const selRow = await pgQueryOne(
+      'SELECT material_snapshot_json FROM project_material_selections WHERE project_id = $1 ORDER BY selected_at DESC LIMIT 1;',
+      [projectId]
+    );
+    const snapshot = typeof selRow.material_snapshot_json === 'string'
+      ? JSON.parse(selRow.material_snapshot_json)
+      : selRow.material_snapshot_json;
+    assert.strictEqual(snapshot.yieldStrength, 740);
+    assert.strictEqual(snapshot.yieldProvenance.passEligible, true);
+    assert.ok(snapshot.properties.some((p: any) => p.propertyKey === 'yield_strength' && p.source?.documentId?.includes('4140')));
+
+    // Dated PKR quotation persists; undated is rejected.
+    const price = await fetch(`${BASE_URL}/api/resources/materials/aisi-4140-qt/prices`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        amount: 460, currency: 'PKR', priceUnit: 'per_kg', supplier: 'PG Test Supplier',
+        location: 'Karachi', quotationDate: '2026-12-11', availabilityStatus: 'available',
+      }),
+    });
+    assert.strictEqual(price.status, 201);
+    const priceRow = await pgQueryOne('SELECT amount, currency FROM material_prices WHERE material_id = $1 LIMIT 1;', ['aisi-4140-qt']);
+    assert.strictEqual(Number(priceRow.amount), 460);
+    assert.strictEqual(priceRow.currency, 'PKR');
   });
 });

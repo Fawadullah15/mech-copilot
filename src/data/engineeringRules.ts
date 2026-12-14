@@ -7,6 +7,7 @@ import type {
   Material,
   UploadedEngineeringFile,
 } from '../types';
+import { isCompleteMaterial } from '../types';
 import { getMaterialById } from './materials';
 import {
   calculateRequiredShaftDiameter,
@@ -26,7 +27,7 @@ export function evaluateEngineeringWarnings(
   // instead of running solvers that require these inputs. Sizing must never
   // throw during render, and no default may be substituted.
   const missingInputs: string[] = [];
-  if (!Number.isFinite(material?.yieldStrength) || material.yieldStrength <= 0) missingInputs.push('material yield strength');
+  if (!material || !isCompleteMaterial(material)) missingInputs.push('material yield strength, tensile strength, elastic modulus and density (material record incomplete)');
   if (!Number.isFinite(params.safetyFactor) || params.safetyFactor <= 0) missingInputs.push('target factor of safety');
   if (!Number.isFinite(params.diameter) || params.diameter <= 0) missingInputs.push('shaft diameter');
   if ((!Number.isFinite(params.torque) || params.torque <= 0) && (!Number.isFinite(params.force) || params.force <= 0)) {
@@ -45,6 +46,7 @@ export function evaluateEngineeringWarnings(
     });
     return warnings;
   }
+  if (!isCompleteMaterial(material)) return warnings;
 
   // Minimum diameter check: solves combined bending + torque (or pure torque if force = 0)
   const sizingSolution = solveMinimumShaftDiameterCombined({

@@ -142,7 +142,12 @@ export function resolveGearMaterial(input?: GearMaterialInput): {
   }
 
   if (matId === 'aisi-4140') {
-    const hb = baseMat.hardnessHB ?? 302;
+    if (baseMat.elasticModulus === null || baseMat.elasticModulus === undefined || baseMat.hardnessHB === null || baseMat.hardnessHB === undefined) {
+      return {
+        unsupportedReason: `Material '${matId}' lacks a sourced elastic modulus or hardness on record; ISO 6336-5 mapping requires both.`,
+      };
+    }
+    const hb = baseMat.hardnessHB;
     return {
       spec: {
         id: baseMat.id,
@@ -165,7 +170,12 @@ export function resolveGearMaterial(input?: GearMaterialInput): {
   }
 
   if (matId === 'aisi-4340') {
-    const hb = baseMat.hardnessHB ?? 321;
+    if (baseMat.elasticModulus === null || baseMat.elasticModulus === undefined || baseMat.hardnessHB === null || baseMat.hardnessHB === undefined) {
+      return {
+        unsupportedReason: `Material '${matId}' lacks a sourced elastic modulus or hardness on record; ISO 6336-5 mapping requires both.`,
+      };
+    }
+    const hb = baseMat.hardnessHB;
     return {
       spec: {
         id: baseMat.id,
@@ -187,7 +197,12 @@ export function resolveGearMaterial(input?: GearMaterialInput): {
   }
 
   if (matId === 'aisi-1045') {
-    const hb = baseMat.hardnessHB ?? 179;
+    if (baseMat.elasticModulus === null || baseMat.elasticModulus === undefined || baseMat.hardnessHB === null || baseMat.hardnessHB === undefined) {
+      return {
+        unsupportedReason: `Material '${matId}' lacks a sourced elastic modulus or hardness on record; ISO 6336-5 mapping requires both (the cold-drawn datasheet band states no hardness).`,
+      };
+    }
+    const hb = baseMat.hardnessHB;
     return {
       spec: {
         id: baseMat.id,

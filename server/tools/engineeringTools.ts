@@ -3547,7 +3547,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         matches = matches.filter((m) => m.category.toLowerCase() === parsed.category!.toLowerCase());
       }
       if (parsed.minYieldStrengthMPa) {
-        matches = matches.filter((m) => m.yieldStrength >= parsed.minYieldStrengthMPa!);
+        matches = matches.filter((m) => m.yieldStrength !== null && m.yieldStrength !== undefined && m.yieldStrength >= parsed.minYieldStrengthMPa!);
       }
 
       return JSON.stringify({
@@ -3898,6 +3898,9 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       if (!proj) return JSON.stringify({ success: false, error: `Project ${targetId} not found.` });
 
       const mat = materials.find((m) => m.id === proj.parameters.materialId) || materials[0];
+      if (mat.yieldStrength === null || mat.tensileStrength === null || mat.elasticModulus === null) {
+        return JSON.stringify({ success: false, error: `Material '${mat.id}' has missing core properties (yield/tensile/modulus); analysis cannot run on invented defaults.` });
+      }
       const analysis = calculateFullShaftAnalysis({
         torqueNm: proj.parameters.torque || 500,
         radialForceN: proj.parameters.force || 2500,
@@ -4751,11 +4754,12 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       if (params.torque === undefined || params.torque === null) missingStatusInputs.push('torque');
       if (params.force === undefined || params.force === null) missingStatusInputs.push('force');
       if (!mat) missingStatusInputs.push('materialId');
+      else if (mat.yieldStrength === null || mat.yieldStrength === undefined) missingStatusInputs.push('material yield strength (not sourced)');
       if (params.safetyFactor === undefined || params.safetyFactor === null) missingStatusInputs.push('safetyFactor');
 
       let fos: number | null = null;
       let validationState = 'INCOMPLETE';
-      if (missingStatusInputs.length === 0 && mat) {
+      if (missingStatusInputs.length === 0 && mat && mat.yieldStrength !== null && mat.yieldStrength !== undefined) {
         const d = Number(params.diameter);
         const L = Number(params.length);
         const T = Number(params.torque);
@@ -4814,6 +4818,9 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const F = params.force || 12000;
       const rpm = params.rpm || 1450;
       const mat = materials.find((m) => m.id === params.materialId) || materials[0];
+      if (mat.yieldStrength === null || mat.tensileStrength === null || mat.elasticModulus === null) {
+        return JSON.stringify({ success: false, error: `Material '${mat.id}' has missing core properties (yield/tensile/modulus); results cannot be computed on invented defaults.` });
+      }
       const Sy = mat.yieldStrength;
       const Sut = mat.tensileStrength;
       const E = mat.elasticModulus;
@@ -5185,10 +5192,20 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         id: m.id,
         name: m.name,
         yieldStrengthMPa: m.yieldStrength,
-        deltaYieldStrengthMPa: base ? m.yieldStrength - base.yieldStrength : 0,
+        deltaYieldStrengthMPa:
+          base && m.yieldStrength !== null && base.yieldStrength !== null ? m.yieldStrength - base.yieldStrength : null,
         densityKgM3: m.density,
         elasticModulusGPa: m.elasticModulus,
-        strengthToWeightRatio: Math.round((m.yieldStrength / (m.density / 1000)) * 10) / 10,
+        strengthToWeightRatio:
+          m.yieldStrength !== null && m.density !== null && m.density > 0
+            ? Math.round((m.yieldStrength / (m.density / 1000)) * 10) / 10
+            : null,
+        missingProperties: [
+          ...(m.yieldStrength === null ? ['yield_strength'] : []),
+          ...(m.tensileStrength === null ? ['tensile_strength'] : []),
+          ...(m.elasticModulus === null ? ['elastic_modulus'] : []),
+          ...(m.density === null ? ['density'] : []),
+        ],
       }));
 
       return JSON.stringify({

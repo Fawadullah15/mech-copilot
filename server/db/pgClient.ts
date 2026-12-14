@@ -1,4 +1,5 @@
 import { Pool, type PoolClient, type QueryResultRow } from 'pg';
+import { MATERIALS_SEED, MATERIAL_SOURCES_SEED, propertyDesignValue } from './materialSeedData.js';
 
 // Standard TCP Postgres driver: works against Neon (which accepts normal
 // pg connections) and against plain Postgres (CI service containers,
@@ -866,6 +867,218 @@ async function initializePgSchema(): Promise<void> {
     await pool.query(
       'INSERT INTO pg_schema_migrations (version, name, applied_at) VALUES (7, $1, $2) ON CONFLICT (version) DO NOTHING;',
       ['007_conversation_requirements', new Date().toISOString()]
+    );
+  }
+
+  if (!appliedVersions.has(8)) {
+    // Phase 6: Materials Intelligence (mirrors SQLite migration 034).
+    // Property-level sourced values, supplier prices, nullable catalog
+    // engineering values (missing properties stay missing), CAD material
+    // assignment, and the shared sourced seed.
+    const now = new Date().toISOString();
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS resource_sources (
+        id TEXT PRIMARY KEY,
+        source_name TEXT NOT NULL,
+        source_type TEXT NOT NULL,
+        reference_url TEXT,
+        document_id TEXT,
+        publication_date TEXT,
+        retrieval_date TEXT,
+        conditions TEXT,
+        verification_status TEXT NOT NULL DEFAULT 'verified',
+        notes TEXT,
+        workspace_id TEXT,
+        created_by TEXT DEFAULT 'system',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        organization TEXT,
+        title TEXT,
+        standard_designation TEXT,
+        table_section TEXT,
+        grade TEXT,
+        condition_label TEXT,
+        product_form TEXT,
+        access_date TEXT,
+        applicability_notes TEXT
+      );
+      CREATE TABLE IF NOT EXISTS resource_revision_history (
+        id TEXT PRIMARY KEY,
+        entity_type TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        version_number INTEGER NOT NULL,
+        change_type TEXT NOT NULL,
+        snapshot_json TEXT NOT NULL,
+        source_id TEXT,
+        changed_by TEXT NOT NULL,
+        changed_at TEXT NOT NULL,
+        notes TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_pg_res_rev_entity ON resource_revision_history(entity_type, entity_id, version_number DESC);
+      CREATE TABLE IF NOT EXISTS material_properties (
+        id TEXT PRIMARY KEY,
+        material_id TEXT NOT NULL REFERENCES materials_catalog(id) ON DELETE CASCADE,
+        property_key TEXT NOT NULL,
+        value DOUBLE PRECISION,
+        value_min DOUBLE PRECISION,
+        value_max DOUBLE PRECISION,
+        unit TEXT NOT NULL,
+        basis TEXT NOT NULL,
+        provenance_tier TEXT NOT NULL,
+        source_id TEXT REFERENCES resource_sources(id) ON DELETE SET NULL,
+        condition_label TEXT,
+        product_form TEXT,
+        size_range TEXT,
+        temperature_c DOUBLE PRECISION,
+        is_design_basis INTEGER NOT NULL DEFAULT 0,
+        revision INTEGER NOT NULL DEFAULT 1,
+        is_current INTEGER NOT NULL DEFAULT 1,
+        superseded_by TEXT,
+        notes TEXT,
+        created_by TEXT NOT NULL DEFAULT 'system',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_pg_mat_props_material ON material_properties(material_id, is_current, property_key);
+      CREATE INDEX IF NOT EXISTS idx_pg_mat_props_key ON material_properties(property_key, is_current);
+      CREATE TABLE IF NOT EXISTS material_prices (
+        id TEXT PRIMARY KEY,
+        material_id TEXT NOT NULL REFERENCES materials_catalog(id) ON DELETE CASCADE,
+        amount DOUBLE PRECISION NOT NULL,
+        currency TEXT NOT NULL,
+        price_unit TEXT NOT NULL,
+        supplier TEXT,
+        location TEXT,
+        source_id TEXT REFERENCES resource_sources(id) ON DELETE SET NULL,
+        quotation_date TEXT,
+        product_form TEXT,
+        availability_status TEXT NOT NULL DEFAULT 'unknown',
+        notes TEXT,
+        created_by TEXT NOT NULL DEFAULT 'system',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_pg_mat_prices_material ON material_prices(material_id, quotation_date DESC);
+      ALTER TABLE materials_catalog ALTER COLUMN yield_strength DROP NOT NULL;
+      ALTER TABLE materials_catalog ALTER COLUMN tensile_strength DROP NOT NULL;
+      ALTER TABLE materials_catalog ALTER COLUMN elastic_modulus DROP NOT NULL;
+      ALTER TABLE materials_catalog ALTER COLUMN density DROP NOT NULL;
+      ALTER TABLE materials_catalog ADD COLUMN IF NOT EXISTS family TEXT;
+      ALTER TABLE materials_catalog ADD COLUMN IF NOT EXISTS product_form TEXT;
+      ALTER TABLE materials_catalog ADD COLUMN IF NOT EXISTS temper TEXT;
+      ALTER TABLE materials_catalog ADD COLUMN IF NOT EXISTS property_version INTEGER NOT NULL DEFAULT 1;
+      ALTER TABLE cad_models ADD COLUMN IF NOT EXISTS material_id TEXT;
+      ALTER TABLE cad_models ADD COLUMN IF NOT EXISTS material_snapshot_json TEXT;
+    `);
+
+    // Legacy PG seed rows (mat-*) were marked 'verified' without sources;
+    // downgrade them — verified status now requires sourced properties.
+    await pool.query(
+      `UPDATE materials_catalog SET verification_status = 'unverified', updated_at = $1
+       WHERE id LIKE 'mat-%' AND verification_status = 'verified';`,
+      [now]
+    );
+
+    for (const s of MATERIAL_SOURCES_SEED) {
+      await pool.query(
+        `INSERT INTO resource_sources (
+           id, source_name, source_type, reference_url, document_id, publication_date,
+           retrieval_date, conditions, verification_status, notes, created_by, created_at, updated_at,
+           organization, title, standard_designation, table_section, grade, condition_label,
+           product_form, access_date, applicability_notes
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'system',$11,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+         ON CONFLICT (id) DO NOTHING;`,
+        [
+          s.id, s.sourceName, s.sourceType, s.referenceUrl, s.documentId, s.publicationDate,
+          s.accessDate, s.conditionLabel, s.verificationStatus, s.notes, now,
+          s.organization, s.title, s.standardDesignation, s.tableSection, s.grade,
+          s.conditionLabel, s.productForm, s.accessDate, s.notes,
+        ]
+      );
+    }
+
+    for (const m of MATERIALS_SEED) {
+      const propsJson = {
+        id: m.id, name: m.name, category: m.category, family: m.family, grade: m.grade,
+        designation: m.designation, standardDesignation: m.standardDesignation,
+        specification: m.specification, condition: m.condition,
+        heatTreatmentConditions: m.heatTreatment, productForm: m.productForm, temper: m.temper ?? null,
+        yieldStrength: m.design.yieldStrength, tensileStrength: m.design.tensileStrength,
+        elasticModulus: m.design.elasticModulusGPa, density: m.design.density,
+        poissonsRatio: m.design.poissonsRatio, shearModulus: m.design.shearModulusGPa,
+        hardnessHB: m.design.hardnessHB, thermalExpansion: m.design.thermalExpansion,
+        description: m.description, verificationStatus: m.verificationStatus, sourceId: m.primarySourceId,
+        sourceCitation: MATERIAL_SOURCES_SEED.find((s) => s.id === m.primarySourceId)?.sourceName ?? null,
+      };
+      const thermalK = propertyDesignValue(m.properties.find((p) => p.propertyKey === 'thermal_conductivity' && p.isDesignBasis) ?? {});
+      const specificHeat = propertyDesignValue(m.properties.find((p) => p.propertyKey === 'specific_heat' && p.isDesignBasis) ?? {});
+      const sourceType = MATERIAL_SOURCES_SEED.find((s) => s.id === m.primarySourceId)?.sourceType ?? 'standard_derived';
+      await pool.query(
+        `INSERT INTO materials_catalog (
+           id, name, category, designation, specification, yield_strength, tensile_strength,
+           elastic_modulus, density, poissons_ratio, properties_json, resource_origin,
+           created_by, created_at, updated_at, grade, standard_designation, hardness_hb,
+           thermal_conductivity_w_mk, specific_heat_j_kgk, heat_treatment_conditions,
+           source_id, source_type, verification_status, family, product_form, temper, property_version, iso_material_group
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'system','system',$12,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,1,$25)
+         ON CONFLICT (id) DO NOTHING;`,
+        [
+          m.id, m.name, m.category, m.designation, m.specification,
+          m.design.yieldStrength, m.design.tensileStrength, m.design.elasticModulusGPa,
+          m.design.density, m.design.poissonsRatio, JSON.stringify(propsJson), now,
+          m.grade, m.standardDesignation, m.design.hardnessHB, thermalK, specificHeat,
+          m.heatTreatment, m.primarySourceId, sourceType, m.verificationStatus,
+          m.family, m.productForm, m.temper ?? null, m.isoGroup ?? null,
+        ]
+      );
+      // Sourced seed is authoritative for system records (applied once
+      // under this version gate).
+      {
+        await pool.query(
+          `UPDATE materials_catalog SET
+             name = $2, category = $3, designation = $4, specification = $5,
+             yield_strength = $6, tensile_strength = $7, elastic_modulus = $8, density = $9,
+             poissons_ratio = $10, properties_json = $11, updated_at = $12,
+             grade = $13, standard_designation = $14, hardness_hb = $15,
+             thermal_conductivity_w_mk = $16, specific_heat_j_kgk = $17,
+             heat_treatment_conditions = $18, source_id = $19, verification_status = $20,
+             family = $21, product_form = $22, temper = $23, property_version = property_version + 1,
+             iso_material_group = COALESCE($24, iso_material_group)
+           WHERE id = $1;`,
+          [
+            m.id, m.name, m.category, m.designation, m.specification,
+            m.design.yieldStrength, m.design.tensileStrength, m.design.elasticModulusGPa,
+            m.design.density, m.design.poissonsRatio, JSON.stringify(propsJson), now,
+            m.grade, m.standardDesignation, m.design.hardnessHB, thermalK, specificHeat,
+            m.heatTreatment, m.primarySourceId, m.verificationStatus,
+            m.family, m.productForm, m.temper ?? null, m.isoGroup ?? null,
+          ]
+        );
+      }
+      for (let idx = 0; idx < m.properties.length; idx++) {
+        const p = m.properties[idx];
+        await pool.query(
+          `INSERT INTO material_properties (
+             id, material_id, property_key, value, value_min, value_max, unit, basis,
+             provenance_tier, source_id, condition_label, product_form, size_range,
+             temperature_c, is_design_basis, revision, is_current, notes, created_by, created_at, updated_at
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,1,1,$16,'system',$17,$17)
+           ON CONFLICT (id) DO NOTHING;`,
+          [
+            `mprop-${m.id}-${p.propertyKey}-${idx + 1}`, m.id, p.propertyKey,
+            p.value ?? null, p.valueMin ?? null, p.valueMax ?? null, p.unit, p.basis,
+            p.provenanceTier, p.sourceId, p.conditionLabel ?? m.condition,
+            p.productForm ?? m.productForm, p.sizeRange ?? null, p.temperatureC ?? null,
+            p.isDesignBasis ? 1 : 0, p.notes ?? null, now,
+          ]
+        );
+      }
+    }
+    await pool.query('UPDATE materials_catalog SET family = category WHERE family IS NULL;');
+
+    await pool.query(
+      'INSERT INTO pg_schema_migrations (version, name, applied_at) VALUES (8, $1, $2) ON CONFLICT (version) DO NOTHING;',
+      ['008_materials_intelligence', now]
     );
   }
 }

@@ -599,6 +599,9 @@ export class CamInspectionService {
         cuttingPhysics.cuttingSpeedMMin = round3((Math.PI * toolDia * maxReqRpm) / 1000);
       }
 
+      if (!matProfile?.specific_cutting_force_kc11_n_mm2) {
+        cuttingPhysics.basisNote = `Cutting physics unavailable: no machining profile with a sourced specific cutting force (kc1.1) is on record for material ${input.materialId}; MRR and spindle power are not estimated from assumed values.`;
+      }
       if (ap && ae && maxReqFeedMmMin && matProfile?.specific_cutting_force_kc11_n_mm2) {
         const kc11 = Number(matProfile.specific_cutting_force_kc11_n_mm2);
         const mrr = (ap * ae * maxReqFeedMmMin) / 1000; // cm^3/min

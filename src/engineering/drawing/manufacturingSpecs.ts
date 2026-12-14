@@ -27,7 +27,9 @@ export function generateManufacturingSpec(
   material: Material
 ): ManufacturingSpec {
   const geom = computeShaftGeometryModel(params);
-  const densityKgM3 = material.density || 7850;
+  // Missing density stays missing: weights are reported unavailable (NaN),
+  // never computed from an assumed steel density.
+  const densityKgM3 = material.density ?? NaN;
 
   // ISO 286 fit deviations from the verified lookup engine (never constants)
   const journalK5 = shaftLimitsOrNull(geom.journalDia, 'k5');
@@ -73,8 +75,8 @@ export function generateManufacturingSpec(
       standard: material.designation ? `UNS ${material.designation} / ISO 683-1` : 'ASTM A29 / ISO 683-1',
       condition,
       hardness,
-      yieldStrengthMPa: material.yieldStrength,
-      tensileStrengthMPa: material.tensileStrength,
+      yieldStrengthMPa: material.yieldStrength ?? NaN,
+      tensileStrengthMPa: material.tensileStrength ?? NaN,
     },
     overallDimensions: {
       diameterMm: geom.mainDia,

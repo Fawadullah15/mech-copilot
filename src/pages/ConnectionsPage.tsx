@@ -63,16 +63,20 @@ export default function ConnectionsPage() {
       return { name: 'C45E Key Steel (DIN 6880)', yieldStrength: 450, shearStrength: 260 };
     }
     const found = materials.find((m) => m.id === keyMaterialId);
-    return found ? { name: found.name, yieldStrength: found.yieldStrength } : { name: 'C45E Key Steel', yieldStrength: 450 };
+    return found
+      ? { name: found.name, yieldStrength: found.yieldStrength ?? Number.NaN }
+      : { name: 'C45E Key Steel', yieldStrength: 450 };
   }, [keyMaterialId]);
 
   const shaftMaterialObj = useMemo(() => {
-    return { name: selectedMaterial.name, yieldStrength: selectedMaterial.yieldStrength };
+    return { name: selectedMaterial.name, yieldStrength: selectedMaterial.yieldStrength ?? Number.NaN };
   }, [selectedMaterial]);
 
   const hubMaterialObj = useMemo(() => {
     const found = materials.find((m) => m.id === hubMaterialId);
-    return found ? { name: found.name, yieldStrength: found.yieldStrength } : { name: 'AISI 1045 Hub', yieldStrength: 530 };
+    return found
+      ? { name: found.name, yieldStrength: found.yieldStrength ?? Number.NaN }
+      : { name: 'Hub material not found', yieldStrength: Number.NaN };
   }, [hubMaterialId]);
 
   // Execute Parallel Key Calculation
@@ -155,9 +159,9 @@ export default function ConnectionsPage() {
   const fitShaftMaterialObj = useMemo(() => {
     return {
       name: selectedMaterial.name,
-      elasticModulus: selectedMaterial.elasticModulus,
+      elasticModulus: selectedMaterial.elasticModulus ?? Number.NaN,
       poissonsRatio: selectedMaterial.poissonsRatio,
-      yieldStrength: selectedMaterial.yieldStrength,
+      yieldStrength: selectedMaterial.yieldStrength ?? Number.NaN,
       thermalExpansion: selectedMaterial.thermalExpansion
     };
   }, [selectedMaterial]);
@@ -167,17 +171,17 @@ export default function ConnectionsPage() {
     return found
       ? {
           name: found.name,
-          elasticModulus: found.elasticModulus,
+          elasticModulus: found.elasticModulus ?? Number.NaN,
           poissonsRatio: found.poissonsRatio,
-          yieldStrength: found.yieldStrength,
+          yieldStrength: found.yieldStrength ?? Number.NaN,
           thermalExpansion: found.thermalExpansion
         }
       : {
-          name: 'AISI 1045 Hub',
-          elasticModulus: 205,
-          poissonsRatio: 0.29,
-          yieldStrength: 530,
-          thermalExpansion: 11.5
+          name: 'Hub material not found',
+          elasticModulus: Number.NaN,
+          poissonsRatio: null,
+          yieldStrength: Number.NaN,
+          thermalExpansion: null
         };
   }, [fitHubMaterialId]);
 

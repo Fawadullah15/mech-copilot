@@ -76,8 +76,18 @@ export function assembleBeamSystem(rotor: RotorSystemInput): AssembledSystem {
       if (!mat) {
         throw new Error(`Material ID '${seg.materialId}' not found in materials database.`);
       }
-      if (!E) E = mat.elasticModulus * 1e9; // GPa to Pa
-      if (!rho) rho = mat.density;           // kg/m³
+      if (!E) {
+        if (mat.elasticModulus === null || mat.elasticModulus === undefined) {
+          throw new Error(`Material '${mat.id}' has no sourced elastic modulus; rotor assembly cannot proceed.`);
+        }
+        E = mat.elasticModulus * 1e9; // GPa to Pa
+      }
+      if (!rho) {
+        if (mat.density === null || mat.density === undefined) {
+          throw new Error(`Material '${mat.id}' has no sourced density; rotor assembly cannot proceed.`);
+        }
+        rho = mat.density;           // kg/m³
+      }
     }
 
     const area = (Math.PI * (doM * doM - diM * diM)) / 4;

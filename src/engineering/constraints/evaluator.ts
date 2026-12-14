@@ -1,4 +1,10 @@
-import type { Material, DesignParameters } from '../../types';
+import {
+  isCompleteMaterial,
+  missingMaterialFields,
+  type CompleteMaterial,
+  type Material,
+  type DesignParameters,
+} from '../../types';
 import type {
   ConstraintResult,
   ConstraintType,
@@ -33,7 +39,7 @@ export const DESIGN_LIMITS = {
 /**
  * Helper to compute effective shear modulus (G) in GPa
  */
-export function getShearModulusGPa(material: Material): number {
+export function getShearModulusGPa(material: CompleteMaterial): number {
   if (material.shearModulus && material.shearModulus > 0) {
     return material.shearModulus;
   }
@@ -49,6 +55,41 @@ export function evaluateMaterialSuitability(
   inputs: ConstraintEvaluationInputs
 ): MaterialSuitabilityEvaluation {
   const { material, params, baselineMaterial } = inputs;
+
+  // Missing engineering properties are never replaced with invented
+  // defaults: an incomplete material fails suitability explicitly.
+  if (!isCompleteMaterial(material)) {
+    const missing = missingMaterialFields(material);
+    const governing: ConstraintResult = {
+      type: 'yield_stress',
+      name: 'Material Data Completeness',
+      governingStandardOrRule: 'Materials Intelligence — sourced property requirement',
+      status: 'fail',
+      actualValue: 0,
+      allowableValue: 0,
+      unit: 'MPa',
+      utilizationRatio: 1,
+      message: `Material data incomplete: ${missing.join(', ')} missing for ${material.name}. A yield-based suitability verdict cannot be computed without sourced values.`,
+      remedy: 'Add sourced property revisions (or a user-confirmed yield value) in the Materials Library, then re-evaluate.',
+    };
+    return {
+      material,
+      overallStatus: 'fail',
+      suitabilityScore: 0,
+      massKg: 0,
+      specificStrength: 0,
+      torsionalTwistDegPerMeter: 0,
+      centerDeflectionMm: 0,
+      bearingSlopeRad: 0,
+      vonMisesStressMPa: 0,
+      factorOfSafety: null,
+      relativeWeightVsBaselinePercent: 0,
+      governingConstraint: governing,
+      allConstraints: [governing],
+      recommendationSummary: `Not evaluable. ${governing.message}`,
+      tradeoffInsight: 'No stiffness/strength trade-off can be stated until the missing properties are sourced.',
+    };
+  }
   const targetSafetyFactor = inputs.targetSafetyFactor ?? params.safetyFactor ?? 2.0;
 
   const d_mm = Math.max(params.diameter, 1);
@@ -228,13 +269,16 @@ export function evaluateMaterialSuitability(
   });
 
   // Constraint E: Thermal Service Limit
-  const maxTempC = material.maxOperatingTempC ?? 300;
-  const tempMargin = maxTempC - operatingTempC;
+  const maxTempC = material.maxOperatingTempC ?? null;
   let tempStatus: 'pass' | 'warning' | 'fail' = 'pass';
-  let tempMsg = `Operating temperature (${operatingTempC}°C) is safely below maximum service limit (${maxTempC}°C, margin: +${tempMargin}°C).`;
+  let tempMsg = '';
   let tempRemedy: string | undefined;
 
-  if (operatingTempC > maxTempC) {
+  if (maxTempC === null) {
+    tempStatus = 'warning';
+    tempMsg = `No sourced service-temperature limit is on record for ${material.name}; the thermal constraint cannot be verified at ${operatingTempC}°C.`;
+    tempRemedy = 'Attach a sourced maximum operating temperature (with elevated-temperature strength data) before relying on this material at temperature.';
+  } else if (operatingTempC > maxTempC) {
     tempStatus = 'fail';
     tempMsg = `THERMAL OVERHEAT: Service temperature (${operatingTempC}°C) exceeds alloy rating (${maxTempC}°C). Microstructural softening or accelerated creep will occur.`;
     tempRemedy = `Select high-temperature alloy (e.g. Inconel 718, Stainless 316, or Ti-6Al-4V) or incorporate forced cooling.`;
@@ -242,6 +286,8 @@ export function evaluateMaterialSuitability(
     tempStatus = 'warning';
     tempMsg = `Elevated temperature (${operatingTempC}°C) is within 50°C of alloy limit (${maxTempC}°C). Yield de-rating factors should be applied.`;
     tempRemedy = `Verify elevated-temperature tensile curves from MMPDS or ASME Section II-D.`;
+  } else {
+    tempMsg = `Operating temperature (${operatingTempC}°C) is safely below maximum service limit (${maxTempC}°C, margin: +${maxTempC - operatingTempC}°C).`;
   }
 
   constraints.push({
@@ -250,9 +296,9 @@ export function evaluateMaterialSuitability(
     governingStandardOrRule: 'Material Specification Continuous Service Temperature',
     status: tempStatus,
     actualValue: operatingTempC,
-    allowableValue: maxTempC,
+    allowableValue: maxTempC ?? 0,
     unit: '°C',
-    utilizationRatio: maxTempC > 0 ? operatingTempC / maxTempC : 1,
+    utilizationRatio: maxTempC !== null && maxTempC > 0 ? operatingTempC / maxTempC : 1,
     message: tempMsg,
     remedy: tempRemedy,
   });
@@ -320,7 +366,7 @@ export function evaluateMaterialSuitability(
   score = Math.max(0, Math.min(100, Math.round(score)));
 
   // Relative weight compared to baseline material (if provided)
-  const baseMat = baselineMaterial || material;
+  const baseMat = baselineMaterial && isCompleteMaterial(baselineMaterial) ? baselineMaterial : material;
   const baseMass = volumeM3 * baseMat.density;
   const relativeWeightVsBaselinePercent =
     baseMass > 0 ? ((massKg - baseMass) / baseMass) * 100 : 0;
@@ -364,11 +410,12 @@ export function rankMaterialsForDesign(
   params: DesignParameters,
   baselineMaterial?: Material
 ): MaterialSuitabilityEvaluation[] {
+  const baseline = baselineMaterial || materials.find((m) => isCompleteMaterial(m)) || materials[0];
   const evaluations = materials.map((m) =>
     evaluateMaterialSuitability({
       material: m,
       params,
-      baselineMaterial: baselineMaterial || materials[0],
+      baselineMaterial: baseline,
     })
   );
 
@@ -390,6 +437,12 @@ export function generateStiffnessStrengthInsight(
   current: Material,
   candidate: Material
 ): string {
+  if (!isCompleteMaterial(current) || !isCompleteMaterial(candidate)) {
+    const incomplete = [!isCompleteMaterial(current) ? current.name : null, !isCompleteMaterial(candidate) ? candidate.name : null]
+      .filter(Boolean)
+      .join(' and ');
+    return `Stiffness/strength trade-off unavailable: ${incomplete} lack(s) sourced yield strength, modulus or density. Source the missing properties before comparing.`;
+  }
   const isCurrentSteel = current.category.includes('Steel');
   const isCandidateSteel = candidate.category.includes('Steel');
   const isCandidateAluminum = candidate.category.includes('Aluminum');

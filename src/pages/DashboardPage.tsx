@@ -98,7 +98,7 @@ export default function DashboardPage() {
     }
 
     const res = analysisResults;
-    const yieldStrength = Math.max(1, selectedMaterial.yieldStrength);
+    const yieldStrength = Math.max(1, selectedMaterial.yieldStrength ?? 0);
     const allowableStress = yieldStrength / Math.max(0.1, designParams.safetyFactor);
     const stressPct = Math.round(Math.max(0, Math.min(100, (1 - res.vonMisesStress / (allowableStress * 1.4)) * 100)));
     const stressStatus: 'pass' | 'warning' | 'critical' =

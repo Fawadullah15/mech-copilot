@@ -241,7 +241,9 @@ describe('Prompt 6: CAM Toolpath Intelligence & CNC G-code Inspection Engine', (
       headers: { Authorization: `Bearer ${engineer.token}` },
     });
     const { materials } = await matsRes.json();
-    const mat = materials.find((m: any) => /6061|1045|4140|steel|aluminum/i.test(m.name)) || materials[0];
+    // Cutting-physics assertions require a sourced machining profile (kc1.1);
+    // pick a catalog material that carries one.
+    const mat = materials.find((m: any) => m.id === 'aisi-1045') || materials.find((m: any) => (m.machiningProfiles || []).some((p: any) => p.specificCuttingForceKc11Nmm2)) || materials[0];
 
     const camRes = await fetch(`${BASE_URL}/api/files/${ncFile.id}/cam-inspect`, {
       method: 'POST',

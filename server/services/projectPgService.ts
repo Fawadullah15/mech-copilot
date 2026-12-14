@@ -2,6 +2,13 @@ import { randomUUID, createHash } from 'node:crypto';
 import { pgExecute, pgQuery, pgQueryOne, pgWithTransaction } from '../db/pgClient.js';
 import { normalizeProjectRequirements, type ProjectQueryOptions } from './projectService.js';
 import { materials as systemMaterials } from '../../src/data/materials.ts';
+import {
+  buildMaterialSnapshot,
+  computeCompleteness,
+  getMaterialPricesPg,
+  getMaterialPropertiesPg,
+  mapSourceRow,
+} from './materialIntelligence.js';
 import { SHAFT_STATIC_SOLVER_VERSION } from '../../src/engineering/shaftStatic/index.ts';
 
 function staticMaterialName(materialId: string | null | undefined): string | null {
@@ -941,146 +948,91 @@ export async function deleteProjectPg(id: string) {
   });
 }
 
-const DEFAULT_PG_MATERIALS = [
-  {
-    id: 'mat-aisi-4140',
-    name: 'AISI 4140 Alloy Steel (Normalized / Q&T)',
-    category: 'Alloy Steel',
-    designation: 'AISI 4140 / EN 42CrMo4',
-    specification: 'ASTM A29 / ISO 683-2',
-    yield_strength: 655,
-    tensile_strength: 1020,
-    elastic_modulus: 205000,
-    density: 7850,
-    poissons_ratio: 0.29,
-    max_operating_temp_c: 425,
-    iso_material_group: 'P',
-    verification_status: 'verified',
-    source_type: 'standard',
-  },
-  {
-    id: 'mat-aisi-1045',
-    name: 'AISI 1045 Medium Carbon Steel (Cold Drawn)',
-    category: 'Carbon Steel',
-    designation: 'AISI 1045 / EN C45',
-    specification: 'ASTM A108',
-    yield_strength: 530,
-    tensile_strength: 625,
-    elastic_modulus: 205000,
-    density: 7850,
-    poissons_ratio: 0.29,
-    max_operating_temp_c: 350,
-    iso_material_group: 'P',
-    verification_status: 'verified',
-    source_type: 'standard',
-  },
-  {
-    id: 'mat-aisi-316l',
-    name: 'AISI 316L Austenitic Stainless Steel',
-    category: 'Stainless Steel',
-    designation: 'AISI 316L / EN 1.4404',
-    specification: 'ASTM A276',
-    yield_strength: 290,
-    tensile_strength: 580,
-    elastic_modulus: 193000,
-    density: 8000,
-    poissons_ratio: 0.28,
-    max_operating_temp_c: 450,
-    iso_material_group: 'M',
-    verification_status: 'verified',
-    source_type: 'standard',
-  },
-  {
-    id: 'mat-al-6061-t6',
-    name: 'Aluminum 6061-T6',
-    category: 'Aluminum Alloy',
-    designation: 'AA 6061-T6',
-    specification: 'ASTM B221',
-    yield_strength: 276,
-    tensile_strength: 310,
-    elastic_modulus: 68900,
-    density: 2700,
-    poissons_ratio: 0.33,
-    max_operating_temp_c: 150,
-    iso_material_group: 'N',
-    verification_status: 'verified',
-    source_type: 'standard',
-  },
-  {
-    id: 'mat-ti-6al-4v',
-    name: 'Titanium Ti-6Al-4V (Grade 5)',
-    category: 'Titanium Alloy',
-    designation: 'UNS R56400 / Ti-6Al-4V',
-    specification: 'ASTM B348',
-    yield_strength: 880,
-    tensile_strength: 950,
-    elastic_modulus: 113800,
-    density: 4430,
-    poissons_ratio: 0.34,
-    max_operating_temp_c: 400,
-    iso_material_group: 'S',
-    verification_status: 'verified',
-    source_type: 'standard',
-  },
-];
-
+// Legacy DEFAULT_PG_MATERIALS seed removed in Phase 6: canonical sourced
+// materials are seeded by the pgClient v8 migration (materialSeedData.ts).
+// The old mat-* rows were marked 'verified' without sources and are
+// downgraded to 'unverified' by that migration.
 export async function ensurePgMaterialsSeeded(): Promise<void> {
-  const countRow = await pgQueryOne<{ c: string }>('SELECT COUNT(*)::text AS c FROM materials_catalog;');
-  if (Number(countRow?.c || 0) > 0) return;
-  const now = new Date().toISOString();
-  for (const m of DEFAULT_PG_MATERIALS) {
-    await pgExecute(
-      `INSERT INTO materials_catalog (
-         id, name, category, designation, specification, yield_strength, tensile_strength,
-         elastic_modulus, density, poissons_ratio, max_operating_temp_c, properties_json,
-         resource_origin, created_by, created_at, updated_at, iso_material_group,
-         source_type, verification_status
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'system','system',$13,$13,$14,$15,$16)
-       ON CONFLICT (id) DO NOTHING;`,
-      [
-        m.id, m.name, m.category, m.designation, m.specification,
-        m.yield_strength, m.tensile_strength, m.elastic_modulus, m.density,
-        m.poissons_ratio, m.max_operating_temp_c, JSON.stringify(m),
-        now, m.iso_material_group, m.source_type, m.verification_status,
-      ]
-    );
-  }
+  // No-op: seeding is owned by the versioned pgClient v8 migration.
 }
 
-export async function listMaterialsPg(filters: { category?: string; isoGroup?: string; search?: string } = {}) {
+export function mapMaterialRowPg(r: any): any {
+  const props = parseJsonSafe<Record<string, any>>(r.properties_json, {});
+  const eRaw = r.elastic_modulus != null ? Number(r.elastic_modulus) : null;
+  return {
+    ...props,
+    id: r.id,
+    name: r.name,
+    category: r.category,
+    family: r.family ?? props.family ?? r.category,
+    grade: r.grade ?? props.grade ?? null,
+    designation: r.designation ?? props.designation ?? '',
+    standardDesignation: r.standard_designation ?? props.standardDesignation ?? null,
+    specification: r.specification ?? props.specification ?? '',
+    condition: props.condition ?? r.heat_treatment_conditions ?? null,
+    heatTreatmentConditions: r.heat_treatment_conditions ?? props.heatTreatmentConditions ?? null,
+    productForm: r.product_form ?? props.productForm ?? null,
+    temper: r.temper ?? props.temper ?? null,
+    yieldStrength: r.yield_strength != null ? Number(r.yield_strength) : props.yieldStrength ?? null,
+    tensileStrength: r.tensile_strength != null ? Number(r.tensile_strength) : props.tensileStrength ?? null,
+    // PG legacy rows stored MPa; canonical catalog unit is GPa.
+    elasticModulus: eRaw === null ? props.elasticModulus ?? null : eRaw > 1000 ? eRaw / 1000 : eRaw,
+    density: r.density != null ? Number(r.density) : props.density ?? null,
+    poissonsRatio: r.poissons_ratio != null ? Number(r.poissons_ratio) : props.poissonsRatio ?? null,
+    shearModulus: props.shearModulus ?? null,
+    hardnessHB: r.hardness_hb != null ? Number(r.hardness_hb) : props.hardnessHB ?? null,
+    maxOperatingTempC: r.max_operating_temp_c != null ? Number(r.max_operating_temp_c) : props.maxOperatingTempC ?? null,
+    isoMaterialGroup: r.iso_material_group ?? props.isoMaterialGroup ?? null,
+    propertyVersion: Number(r.property_version ?? 1),
+    resourceOrigin: r.resource_origin,
+    verificationStatus: r.verification_status || 'unverified',
+    sourceType: r.source_type,
+    sourceId: r.source_id || null,
+    sourceCitation: props.sourceCitation ?? null,
+    isArchived: Boolean(r.is_archived),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+export async function listMaterialsPg(filters: {
+  category?: string; family?: string; isoGroup?: string; search?: string;
+  hasProperty?: string; passEligibleOnly?: boolean;
+} = {}) {
   await ensurePgMaterialsSeeded();
   const rows = await pgQuery('SELECT * FROM materials_catalog WHERE is_archived = 0 ORDER BY name ASC;');
-  return rows
-    .filter((r: any) => {
-      if (filters.category && filters.category !== 'All' && r.category !== filters.category) return false;
-      if (filters.isoGroup && filters.isoGroup !== 'All' && r.iso_material_group !== filters.isoGroup) return false;
-      if (filters.search && filters.search.trim()) {
-        const q = filters.search.trim().toLowerCase();
-        const hay = `${r.name} ${r.designation || ''} ${r.specification || ''} ${r.category}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    })
-    .map((r: any) => ({
-      id: r.id,
-      name: r.name,
-      category: r.category,
-      designation: r.designation,
-      specification: r.specification,
-      yieldStrength: Number(r.yield_strength),
-      tensileStrength: Number(r.tensile_strength),
-      elasticModulus: Number(r.elastic_modulus),
-      density: Number(r.density),
-      poissonsRatio: Number(r.poissons_ratio ?? 0.29),
-      maxOperatingTempC: r.max_operating_temp_c != null ? Number(r.max_operating_temp_c) : null,
-      isoMaterialGroup: r.iso_material_group,
-      resourceOrigin: r.resource_origin,
-      verificationStatus: r.verification_status,
-      sourceType: r.source_type,
-      properties: parseJsonSafe(r.properties_json, {}),
-      createdAt: r.created_at,
-      updatedAt: r.updated_at,
-    }));
+  const mapped: any[] = [];
+  for (const r of rows) {
+    if (filters.category && filters.category !== 'All' && r.category !== filters.category) continue;
+    if (filters.family && filters.family !== 'All' && (r.family ?? r.category) !== filters.family) continue;
+    if (filters.isoGroup && filters.isoGroup !== 'All' && r.iso_material_group !== filters.isoGroup) continue;
+    if (filters.search && filters.search.trim()) {
+      const q = filters.search.trim().toLowerCase();
+      const hay = `${r.name} ${r.designation || ''} ${r.grade || ''} ${r.standard_designation || ''} ${r.specification || ''} ${r.category}`.toLowerCase();
+      if (!hay.includes(q)) continue;
+    }
+    const m = mapMaterialRowPg(r);
+    m.completeness = computeCompleteness(await getMaterialPropertiesPg(r.id));
+    if (filters.hasProperty && !m.completeness.availableProperties.includes(filters.hasProperty)) continue;
+    if (filters.passEligibleOnly && !m.completeness.yieldPassEligible) continue;
+    mapped.push(m);
+  }
+  return mapped;
+}
+
+export async function getMaterialPg(materialId: string): Promise<any | null> {
+  const row = await pgQueryOne('SELECT * FROM materials_catalog WHERE id = $1 LIMIT 1;', [materialId]);
+  if (!row || row.is_archived) return null;
+  const m = mapMaterialRowPg(row);
+  const properties = await getMaterialPropertiesPg(materialId);
+  m.properties = properties;
+  m.completeness = computeCompleteness(properties);
+  m.prices = await getMaterialPricesPg(materialId);
+  if (row.source_id) {
+    const src = await pgQueryOne('SELECT * FROM resource_sources WHERE id = $1 LIMIT 1;', [row.source_id]);
+    m.source = src ? mapSourceRow(src) : null;
+  }
+  return m;
 }
 
 export async function getProjectMaterialSelectionPg(projectId: string) {
@@ -1096,21 +1048,23 @@ export async function selectProjectMaterialPg(projectId: string, materialId: str
   if (!mat) {
     throw new Error('Material not found');
   }
+  const mappedMat = mapMaterialRowPg(mat);
+  const properties = await getMaterialPropertiesPg(materialId);
+  const completeness = computeCompleteness(properties);
+  if (
+    mappedMat.yieldStrength === null || !(Number(mappedMat.yieldStrength) > 0) ||
+    mappedMat.elasticModulus === null || !(Number(mappedMat.elasticModulus) > 0)
+  ) {
+    throw new Error(
+      `Material "${mat.name}" cannot be assigned for yield-based shaft design: ${completeness.shaftBlockers.join('; ') || 'yield strength and elastic modulus are required'}.`
+    );
+  }
   const now = new Date().toISOString();
   const selId = `pms-${randomUUID()}`;
   const snapshot = {
-    id: mat.id,
-    name: mat.name,
-    category: mat.category,
-    designation: mat.designation,
-    specification: mat.specification,
-    yieldStrength: Number(mat.yield_strength),
-    tensileStrength: Number(mat.tensile_strength),
-    elasticModulus: Number(mat.elastic_modulus),
-    density: Number(mat.density),
-    poissonsRatio: Number(mat.poissons_ratio ?? 0.29),
-    verificationStatus: mat.verification_status,
-    sourceType: mat.source_type,
+    ...buildMaterialSnapshot(mappedMat, properties),
+    isoMaterialGroup: mat.iso_material_group ?? null,
+    capturedAt: now,
   };
 
   await pgWithTransaction(async (client) => {
@@ -1124,8 +1078,12 @@ export async function selectProjectMaterialPg(projectId: string, materialId: str
 
     const projRow = (await client.query('SELECT parameters FROM projects WHERE id = $1;', [projectId])).rows[0];
     const params = parseJsonSafe<Record<string, any>>(projRow?.parameters, {});
+    const previousMaterialId = params.materialId;
     params.materialId = mat.id;
     params.material = mat.name;
+    if (previousMaterialId !== mat.id) {
+      await client.query('UPDATE analysis_runs SET is_outdated = 1 WHERE project_id = $1 AND is_outdated = 0;', [projectId]);
+    }
     await client.query(
       'UPDATE projects SET parameters = $1, lastModified = $2 WHERE id = $3;',
       [JSON.stringify(params), now, projectId]
