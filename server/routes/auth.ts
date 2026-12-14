@@ -17,6 +17,16 @@ import { recordAuditEvent } from '../services/auditService.js';
 
 export const authRouter = Router();
 
+function sessionCookieOptions() {
+  return {
+    httpOnly: true,
+    sameSite: 'lax' as const,
+    secure: process.env.NODE_ENV === 'production',
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+    path: '/',
+  };
+}
+
 const setupSchema = z.object({
   name: z.string().trim().min(2).max(100),
   email: z.string().trim().email().max(160),
@@ -69,13 +79,10 @@ authRouter.post('/setup', async (req: Request, res: Response, next: NextFunction
     const session = isPostgresEnabled()
       ? await performFirstRunSetupPg(parsed.data)
       : performFirstRunSetup(parsed.data);
-    res.cookie('mech_session', session.token, {
-      httpOnly: true,
-      sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
+    res.cookie('mech_session', session.token, sessionCookieOptions());
+    const { token: _token, ...publicSession } = session;
     res.status(201).json({
-      ...session,
+      ...publicSession,
       setupRequired: false,
       authMode: getAuthMode(),
     });
@@ -155,15 +162,10 @@ authRouter.post('/register', async (req: Request, res: Response, next: NextFunct
         const result = await registerUserPg(normalizedInput);
         if (!req.authUser) {
           const session = await loginWithPasswordPg(parsed.data.email, parsed.data.password);
-          res.cookie('mech_session', session.token, {
-            httpOnly: true,
-            sameSite: 'lax',
-            maxAge: 7 * 24 * 60 * 60 * 1000,
-          });
+          res.cookie('mech_session', session.token, sessionCookieOptions());
           return res.status(201).json({
             user: session.user,
             workspaceId: result.workspaceId,
-            token: session.token,
             expiresAt: session.expiresAt,
           });
         }
@@ -173,15 +175,10 @@ authRouter.post('/register', async (req: Request, res: Response, next: NextFunct
       const result = registerUser(normalizedInput);
       if (!req.authUser) {
         const session = loginWithPassword(parsed.data.email, parsed.data.password);
-        res.cookie('mech_session', session.token, {
-          httpOnly: true,
-          sameSite: 'lax',
-          maxAge: 7 * 24 * 60 * 60 * 1000,
-        });
+        res.cookie('mech_session', session.token, sessionCookieOptions());
         return res.status(201).json({
           user: session.user,
           workspaceId: result.workspaceId,
-          token: session.token,
           expiresAt: session.expiresAt,
         });
       }
@@ -203,11 +200,7 @@ authRouter.post('/login', async (req: Request, res: Response) => {
     const session = isPostgresEnabled()
       ? await loginWithPasswordPg(parsed.data.email, parsed.data.password)
       : loginWithPassword(parsed.data.email, parsed.data.password);
-    res.cookie('mech_session', session.token, {
-      httpOnly: true,
-      sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
+    res.cookie('mech_session', session.token, sessionCookieOptions());
     res.json(session);
   } catch (err: any) {
     res.status(401).json({ error: err.message || 'Authentication failed' });
@@ -224,7 +217,7 @@ authRouter.post('/logout', async (req: Request, res: Response, next: NextFunctio
         revokeSessionToken(token);
       }
     }
-    res.clearCookie('mech_session');
+    res.clearCookie('mech_session', { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', path: '/' });
     res.json({ success: true });
   } catch (err) {
     next(err);

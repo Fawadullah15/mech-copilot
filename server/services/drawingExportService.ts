@@ -41,20 +41,36 @@ export function generateProjectOrthographicSvg(projectId: string): {
   if (!project) {
     throw new Error(`Project '${projectId}' was not found for drawing export.`);
   }
-
-  const params = {
-    diameter: 45,
-    length: 320,
-    torque: 500,
-    force: 2500,
-    rpm: 1450,
-    safetyFactor: 2.0,
-    materialId: 'aisi-4140',
-    ...project.parameters,
-  };
-
-  const mat = resolveEngineeringMaterial(params.materialId || 'aisi-4140');
   const versions = getVersionsByProjectId(project.id);
+  return generateOrthographicSvgForProject(project, versions);
+}
+
+export function generateOrthographicSvgForProject(
+  project: { id: string; name: string; currentVersion?: string; parameters?: Record<string, any> },
+  versions: Array<{ version: string }> = []
+): {
+  svg: string;
+  filename: string;
+  dimensionsCount: number;
+  scaleLabel: string;
+  projectName: string;
+  revision: string;
+} {
+  const params = { ...(project.parameters || {}) } as Record<string, any>;
+  const missing: string[] = [];
+  if (!(Number(params.diameter) > 0)) missing.push('diameter');
+  if (!(Number(params.length) > 0)) missing.push('length');
+  if (!params.materialId) missing.push('materialId');
+  if (missing.length > 0) {
+    const err: any = new Error(
+      `Drawing export requires project parameters: ${missing.join(', ')}. No default shaft dimensions or material were substituted.`
+    );
+    err.code = 'INPUT_INCOMPLETE';
+    err.missingInputs = missing;
+    throw err;
+  }
+
+  const mat = resolveEngineeringMaterial(params.materialId);
   const revision = versions[0]?.version || project.currentVersion || 'v1.0';
   const layout = computeDrawingLayout(params as any, 'A3', 'landscape', 'first-angle');
   const dimensions = generateDrawingDimensions(layout, params as any);

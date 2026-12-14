@@ -84,10 +84,74 @@ export function calculateShaftTorsion(
   let stressRatio: number | undefined;
   let status: CalculationStatus = 'pass';
 
+  // Angle of twist φ = T·L / (G·J) is computed only from explicitly provided
+  // length and shear modulus; G is never defaulted to a hidden steel value.
+  let angleOfTwistRad: number | undefined;
+  let angleOfTwistDeg: number | undefined;
+  let twistPerMeterDeg: number | undefined;
+  if (
+    inputs.lengthMm !== undefined &&
+    Number.isFinite(inputs.lengthMm) &&
+    inputs.lengthMm > 0 &&
+    inputs.shearModulusGPa !== undefined &&
+    Number.isFinite(inputs.shearModulusGPa) &&
+    inputs.shearModulusGPa > 0
+  ) {
+    const G_Pa = inputs.shearModulusGPa * 1e9;
+    angleOfTwistRad = (T_Nm * (inputs.lengthMm / 1000)) / (G_Pa * J_m4);
+    angleOfTwistDeg = (angleOfTwistRad * 180) / Math.PI;
+    twistPerMeterDeg = angleOfTwistDeg / (inputs.lengthMm / 1000);
+  }
+
   if (inputs.yieldStrength !== undefined) {
     const Sy_Pa = toPascals(inputs.yieldStrength, 'MPa');
     const Sy_MPa = Sy_Pa / 1e6;
-    const n = inputs.targetSafetyFactor ?? 2.0;
+    const n = inputs.targetSafetyFactor;
+    if (n === undefined || !Number.isFinite(n) || n <= 0 || !Number.isFinite(Sy_MPa) || Sy_MPa <= 0) {
+      warnings.push(
+        'INPUT_INCOMPLETE: allowable shear stress requires a valid yield strength and an explicit targetSafetyFactor; no default safety factor was substituted.'
+      );
+      return {
+        calculationType: 'torsionalStress',
+        name: 'Shaft Torsion (Shear Stress)',
+        model: 'Solid Circular Shaft in Pure Torsion',
+        formula: 'τ = 16T / (πd³)',
+        inputs: {
+          torque: inputs.torque,
+          diameter: inputs.diameter,
+          yieldStrength: inputs.yieldStrength,
+          targetSafetyFactor: inputs.targetSafetyFactor,
+        },
+        normalizedInputsSI: {
+          torqueNm: T_Nm,
+          diameterM: d_m,
+        },
+        result: {
+          polarMomentOfInertia: J_m4,
+          polarMomentOfInertiaMm4: J_mm4,
+          polarSectionModulus: Zp_m3,
+          polarSectionModulusMm3: Zp_mm3,
+          shearStressPa: tau_Pa,
+          shearStressMPa: tau_MPa,
+          angleOfTwistRad,
+          angleOfTwistDeg,
+          twistPerMeterDeg,
+          shearModulusGPa: inputs.shearModulusGPa,
+          shearModulusSource: inputs.shearModulusSource,
+        },
+        displayValue: formatEngineeringValue(tau_MPa, 1),
+        displayUnit: 'MPa',
+        assumptions: [
+          'Solid circular cross-section',
+          'Uniform diameter across assessed section',
+          'Homogeneous, isotropic material within elastic limit',
+          'No stress concentration (fillets or keyways assessed separately)',
+        ],
+        warnings,
+        disclaimer: 'Engineering calculation — Simplified model — Engineer review required.',
+        status: 'fail',
+      };
+    }
 
     // Allowable shear stress: τ_allow = Sy / (2·n)
     tau_allow_MPa = Sy_MPa / (2 * n);
@@ -137,6 +201,12 @@ export function calculateShaftTorsion(
       allowableShearStressMPa: tau_allow_MPa,
       minRequiredDiameterMm: d_min_mm,
       stressRatio,
+      allowableCriterion: tau_allow_MPa !== undefined ? 'Tresca' : undefined,
+      angleOfTwistRad,
+      angleOfTwistDeg,
+      twistPerMeterDeg,
+      shearModulusGPa: inputs.shearModulusGPa,
+      shearModulusSource: inputs.shearModulusSource,
     },
     displayValue: formatEngineeringValue(tau_MPa, 1),
     displayUnit: 'MPa',
@@ -175,8 +245,13 @@ export function calculateRequiredTorsionDiameter(
   if (!tau_allow_MPa && yieldStrength) {
     tau_allow_MPa = yieldStrength / (2 * safetyFactor);
   }
-  if (tau_allow_MPa <= 0) {
-    tau_allow_MPa = 50; // Fallback safe default
+  if (!Number.isFinite(tau_allow_MPa) || tau_allow_MPa <= 0) {
+    throw new Error(
+      'INPUT_INCOMPLETE: required torsion diameter needs an explicit allowableShearStress or a yieldStrength with safety factor; no default allowable stress was substituted.'
+    );
+  }
+  if (!Number.isFinite(T_Nm) || T_Nm < 0) {
+    throw new Error('INPUT_INVALID: torque must be a finite, non-negative value.');
   }
 
   const tau_allow_Pa = tau_allow_MPa * 1e6;

@@ -17,6 +17,7 @@ const { cadGenerationService } = await import('../services/cadGenerationService.
 const { AgentOrchestrator } = await import('../services/agent/agentOrchestrator.js');
 const { executeMvpShaftTool } = await import('../services/agent/mvpShaftTools.js');
 const { ensureTestOwnerSession, authHeaders } = await import('./testAuthHelper.js');
+const { ocpDescribeOptions } = await import('./ocpTestHelper.js');
 
 runMigrations();
 
@@ -26,6 +27,44 @@ function makeMockProvider(handler: (req: any, toolResults?: any[]) => any): any 
     getStatus: async () => ({ configured: true, available: true, model: 'gemini-3.5-flash-lite' }),
     generateTurn: async (req: any) => handler(req),
     continueWithToolResults: async (req: any, results: any[]) => handler(req, results),
+  };
+}
+
+function binaryStlMetrics(buffer: Buffer): { triangleCount: number; volumeMm3: number; dimensions: [number, number, number] } | null {
+  if (buffer.length < 84) return null;
+  const triangleCount = buffer.readUInt32LE(80);
+  if (triangleCount === 0 || buffer.length < 84 + triangleCount * 50) return null;
+  let volume6 = 0;
+  const mins = [Infinity, Infinity, Infinity];
+  const maxs = [-Infinity, -Infinity, -Infinity];
+  let offset = 84;
+  for (let i = 0; i < triangleCount; i++) {
+    const vertices: number[][] = [];
+    for (let v = 0; v < 3; v++) {
+      const vertex = [
+        buffer.readFloatLE(offset + 12 + v * 12),
+        buffer.readFloatLE(offset + 16 + v * 12),
+        buffer.readFloatLE(offset + 20 + v * 12),
+      ];
+      vertices.push(vertex);
+      for (let axis = 0; axis < 3; axis++) {
+        mins[axis] = Math.min(mins[axis], vertex[axis]);
+        maxs[axis] = Math.max(maxs[axis], vertex[axis]);
+      }
+    }
+    const [v0, v1, v2] = vertices;
+    const cross = [
+      v1[1] * v2[2] - v1[2] * v2[1],
+      v1[2] * v2[0] - v1[0] * v2[2],
+      v1[0] * v2[1] - v1[1] * v2[0],
+    ];
+    volume6 += v0[0] * cross[0] + v0[1] * cross[1] + v0[2] * cross[2];
+    offset += 50;
+  }
+  return {
+    triangleCount,
+    volumeMm3: Math.abs(volume6) / 6,
+    dimensions: [maxs[0] - mins[0], maxs[1] - mins[1], maxs[2] - mins[2]],
   };
 }
 
@@ -116,7 +155,7 @@ describe('Phase 7C: Real OpenCASCADE CAD Pipeline, Revisions, Staleness & Copilo
     } catch {}
   });
 
-  it('Test A: Generates real OpenCASCADE B-Rep solid shaft, verifies analytical volume & STEP download', async () => {
+  it('Test A: Generates real OpenCASCADE B-Rep solid shaft, verifies analytical volume & STEP/STL downloads', ocpDescribeOptions, async () => {
     const res = await fetch(`${BASE_URL}/api/projects/${projectId}/cad/generate`, {
       method: 'POST',
       headers: { ...authHeaders(tokenA), 'Content-Type': 'application/json' },
@@ -163,6 +202,28 @@ describe('Phase 7C: Real OpenCASCADE CAD Pipeline, Revisions, Staleness & Copilo
     const stepText = await stepRes.text();
     assert.ok(stepText.includes('ISO-10303-21;'), 'STEP file must contain ISO-10303-21 header');
     assert.ok(stepText.includes('END-ISO-10303-21;'), 'STEP file must contain END-ISO-10303-21 footer');
+
+    // Download STL and verify binary structure, checksum, volume, and bounds
+    assert.ok(model.stlDownloadUrl?.endsWith('/stl'));
+    assert.strictEqual(model.validationReport?.stlExport?.roundTripVerified, true);
+    const stlRes = await fetch(`${BASE_URL}/api/projects/${projectId}/cad-models/${rev1ModelId}/stl`, {
+      headers: authHeaders(tokenA),
+    });
+    assert.equal(stlRes.status, 200);
+    assert.equal(stlRes.headers.get('content-type'), 'model/stl');
+    assert.equal(stlRes.headers.get('x-content-checksum'), model.stlChecksum);
+    const stlBuffer = Buffer.from(await stlRes.arrayBuffer());
+    const stlMetrics = binaryStlMetrics(stlBuffer);
+    assert.ok(stlMetrics, 'STL must be a valid binary STL');
+    assert.equal(stlMetrics.triangleCount, model.validationReport.stlExport.triangleCount);
+    assert.equal(stlBuffer.length, 84 + 50 * stlMetrics.triangleCount);
+    assert.ok(
+      Math.abs(stlMetrics.volumeMm3 - expectedVol) / expectedVol < 0.02,
+      `Expected STL volume ~${expectedVol.toFixed(1)}, got ${stlMetrics.volumeMm3}`
+    );
+    assert.ok(Math.abs(stlMetrics.dimensions[0] - 300) < 0.15);
+    assert.ok(Math.abs(stlMetrics.dimensions[1] - 40) < 0.15);
+    assert.ok(Math.abs(stlMetrics.dimensions[2] - 40) < 0.15);
   });
 
   it('Test B: Enforces confirmation gate & rejects missing/invalid dimensions without inventing defaults', () => {
@@ -197,7 +258,7 @@ describe('Phase 7C: Real OpenCASCADE CAD Pipeline, Revisions, Staleness & Copilo
     assert.equal(unconfirmedRes.error?.code, 'CAD_GENERATION_NOT_CONFIRMED');
   });
 
-  it('Test C: Copilot generate_cad_model creates immutable CAD-REV-2 idempotently and marks prior analysis stale', async () => {
+  it('Test C: Copilot generate_cad_model creates immutable CAD-REV-2 idempotently and marks prior analysis stale', ocpDescribeOptions, async () => {
     // Ensure timestamp separation from earlier analysisRunId
     await new Promise((r) => setTimeout(r, 15));
 

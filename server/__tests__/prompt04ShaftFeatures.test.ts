@@ -5,6 +5,7 @@ import app from '../app.ts';
 import { resetDatabase } from '../db/client.js';
 import { validateShaftFeatureModel } from '../../src/engineering/cad/shaftFeatureModel.ts';
 import { authHeaders, ensureTestOwnerSession } from './testAuthHelper.ts';
+import { ocpDescribeOptions } from './ocpTestHelper.ts';
 
 describe('Prompt 04: Engineering-Driven Shaft Feature Modeling (Shoulders, Bearing Seats, DIN 6885-1 Keyways, ISO 286 Fits)', () => {
   let server: Server;
@@ -120,7 +121,7 @@ describe('Prompt 04: Engineering-Driven Shaft Feature Modeling (Shoulders, Beari
     assert.ok(ids.includes('KEYWAY_CONFLICTS_WITH_BEARING_SEAT'));
   });
 
-  it('generates, validates, persists, and exports STEP for a feature-enhanced shaft (bearing seats + fillet + DIN 6885-1 keyway)', async () => {
+  it('generates, validates, persists, and exports STEP/STL for a feature-enhanced shaft (bearing seats + fillet + DIN 6885-1 keyway)', ocpDescribeOptions, async () => {
     const owner = ensureTestOwnerSession();
     const nowIso = new Date().toISOString();
 
@@ -216,6 +217,8 @@ describe('Prompt 04: Engineering-Driven Shaft Feature Modeling (Shoulders, Beari
     assert.strictEqual(model.validationStatus, 'VALIDATED');
     assert.strictEqual(model.validationReport.solidCount, 1);
     assert.strictEqual(model.validationReport.stepExport.reimportVerified, true);
+    assert.strictEqual(model.validationReport.stlExport.roundTripVerified, true);
+    assert.ok(model.stlDownloadUrl?.endsWith('/stl'));
     assert.strictEqual(model.validationReport.featureResults.length, 3);
     assert.strictEqual(model.geometrySpec.sections[0].tolerance.designation, 'k6');
     assert.strictEqual(model.geometrySpec.sections[0].bearingRef.designation, '6208');
@@ -227,6 +230,15 @@ describe('Prompt 04: Engineering-Driven Shaft Feature Modeling (Shoulders, Beari
     assert.strictEqual(stepRes.status, 200);
     const stepBody = await stepRes.text();
     assert.ok(stepBody.includes('ISO-10303-21;'));
+
+    // STL download check (verified binary STL from the same B-rep solid)
+    const stlRes = await fetch(`${BASE_URL}/api/projects/proj-p4-feat/cad-models/${model.id}/stl`, {
+      headers: authHeaders(owner.token),
+    });
+    assert.strictEqual(stlRes.status, 200);
+    assert.strictEqual(stlRes.headers.get('X-Content-Checksum'), model.stlChecksum);
+    const stlBuffer = Buffer.from(await stlRes.arrayBuffer());
+    assert.strictEqual(stlBuffer.length, 84 + 50 * model.validationReport.stlExport.triangleCount);
 
     // Reject feature constraint violation (keyway crossing shoulder) -> 400 FEATURE_CONSTRAINT_VIOLATION
     const badGenRes = await fetch(`${BASE_URL}/api/projects/proj-p4-feat/cad/generate`, {

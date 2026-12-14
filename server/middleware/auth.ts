@@ -40,11 +40,11 @@ export function extractRequestToken(req: Request): string | null {
 
 /**
  * Resolves the authenticated principal for every API request:
- * - If a session token is provided, strictly verifies it against user_sessions (returns 401 if invalid/expired).
- * - If no token is provided:
- *   - In `enforced` auth mode (`REQUIRE_AUTH=true` or DB setting), rejects with 401.
- *   - In `local_workstation` mode, binds the request to the workstation default owner (`user-default-owner`),
- *     while STILL enforcing workspace & ownership authorization against projects outside `ws-default`.
+ * - If a session token is provided (Bearer header or httpOnly cookie),
+ *   strictly verifies it against user_sessions (401 if invalid/expired).
+ * - If no token is provided, the request proceeds unauthenticated and
+ *   requireAuth / authorizeProjectAccess reject it with 401.
+ * Auth mode is always enforced; there is no implicit default owner.
  */
 export async function resolveAuthContext(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {

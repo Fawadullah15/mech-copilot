@@ -8,6 +8,7 @@ import {
   type ToolExecutionContext,
 } from '../toolExecutionService.js';
 import { projectContextService } from '../projectContextService.js';
+import { verifyCopilotProse, buildRequirementsSummary } from '../copilotProseVerifier.js';
 import { ChatMessage } from '../../types/api.ts';
 import {
   LLMProviderError,
@@ -214,6 +215,8 @@ export async function processGeminiChat(
   // Multi-turn tool execution loop (supports up to 8 chained tool rounds)
   const toolsUsed: string[] = [];
   const toolExecutionLogs: ToolExecutionLogEntry[] = [];
+  const executedToolOutputs: any[] = [];
+  const executedToolInputs: any[] = [];
   const actions: any[] = [];
   let latestAction: any = null;
   let primaryEngineeringResult: any = null;
@@ -273,6 +276,10 @@ export async function processGeminiChat(
         });
         const toolDuration = Math.max(1, Date.now() - toolStart);
         const parsedResult = outcome.parsedResult;
+        if (parsedResult) {
+          executedToolOutputs.push(parsedResult);
+          executedToolInputs.push(call.args || {});
+        }
 
         toolExecutionLogs.push({
           tool: toolName,
@@ -396,6 +403,25 @@ export async function processGeminiChat(
       }
     }
 
+    // Deterministic prose verification: the model explains, tools calculate.
+    const proseVerification = verifyCopilotProse({
+      text: finalContent,
+      toolOutputs: executedToolOutputs,
+      toolInputs: executedToolInputs,
+      userMessage: [...messages].reverse().find((m) => m.role === 'user')?.content,
+      projectParameters: projectParams,
+    });
+    if (proseVerification.replacementText) {
+      finalContent = proseVerification.replacementText;
+    } else if (proseVerification.appendedNote) {
+      finalContent = `${finalContent}${proseVerification.appendedNote}`;
+    }
+    const requirements = buildRequirementsSummary({
+      projectParameters: projectParams,
+      toolInputs: executedToolInputs,
+      toolOutputs: executedToolOutputs,
+    });
+
     finishAgentExecution(agentExecutionId, 'completed', `Gemini completed with ${toolsUsed.length} tool call(s)`);
     return {
       message: {
@@ -408,8 +434,15 @@ export async function processGeminiChat(
       engineeringResult: primaryEngineeringResult || (latestAction ? { tool: latestAction.type, action: latestAction, outputs: latestAction } : null),
       action: latestAction,
       actions: actions.length > 0 ? actions : undefined,
+      requirements,
+      verificationSummary: proseVerification,
       provider: 'gemini',
-      providerStatus: toolsUsed.length > 0 ? 'Engineering Calculation Completed' : 'Gemini Connected',
+      providerStatus:
+        proseVerification.status === 'RESULT_UNVERIFIED'
+          ? 'Result Unverified — deterministic summary shown'
+          : toolsUsed.length > 0
+            ? 'Engineering Calculation Completed'
+            : 'Gemini Connected',
       model
     };
   } catch (err: any) {

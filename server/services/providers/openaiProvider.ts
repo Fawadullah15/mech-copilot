@@ -8,6 +8,7 @@ import {
   type ToolExecutionContext,
 } from '../toolExecutionService.js';
 import { projectContextService } from '../projectContextService.js';
+import { verifyCopilotProse, buildRequirementsSummary } from '../copilotProseVerifier.js';
 import { ChatMessage } from '../../types/api.ts';
 import {
   LLMProviderResult,
@@ -122,6 +123,8 @@ export async function processOpenAIChat(
 
   const toolsUsed: string[] = [];
   const toolExecutionLogs: ToolExecutionLogEntry[] = [];
+  const executedToolOutputs: any[] = [];
+  const executedToolInputs: any[] = [];
   const actions: any[] = [];
   let latestAction: any = undefined;
   let engineeringResult: any = undefined;
@@ -196,6 +199,13 @@ export async function processOpenAIChat(
           latestAction = outcome.parsedResult.action;
         }
 
+        if (outcome.parsedResult) {
+          executedToolOutputs.push(outcome.parsedResult);
+          try {
+            executedToolInputs.push(JSON.parse(toolCall.function.arguments || '{}'));
+          } catch {}
+        }
+
         if (outcome.executed && !outcome.parsedResult?.error) {
           try {
             const parsedArgs = JSON.parse(toolCall.function.arguments || '{}');
@@ -267,6 +277,24 @@ export async function processOpenAIChat(
       };
     }
 
+    const proseVerification = verifyCopilotProse({
+      text: finalText || '',
+      toolOutputs: executedToolOutputs,
+      toolInputs: executedToolInputs,
+      userMessage: [...messages].reverse().find((m: any) => m.role === 'user')?.content,
+      projectParameters: projectParams,
+    });
+    if (proseVerification.replacementText) {
+      finalText = proseVerification.replacementText;
+    } else if (proseVerification.appendedNote) {
+      finalText = `${finalText || ''}${proseVerification.appendedNote}`;
+    }
+    const requirements = buildRequirementsSummary({
+      projectParameters: projectParams,
+      toolInputs: executedToolInputs,
+      toolOutputs: executedToolOutputs,
+    });
+
     finishAgentExecution(agentExecutionId, 'completed', `OpenAI completed with ${toolsUsed.length} tool call(s)`);
     return {
       message: {
@@ -279,8 +307,15 @@ export async function processOpenAIChat(
       engineeringResult,
       action: latestAction,
       actions: actions.length > 0 ? actions : undefined,
+      requirements,
+      verificationSummary: proseVerification,
       provider: 'openai',
-      providerStatus: toolsUsed.length > 0 ? 'Engineering Calculation Completed' : 'OpenAI Connected',
+      providerStatus:
+        proseVerification.status === 'RESULT_UNVERIFIED'
+          ? 'Result Unverified — deterministic summary shown'
+          : toolsUsed.length > 0
+            ? 'Engineering Calculation Completed'
+            : 'OpenAI Connected',
       model,
     };
   } catch (err: any) {

@@ -68,12 +68,14 @@ export function evaluateEngineeringWarnings(
     targetSafetyFactor: params.safetyFactor,
     operatingTempC: params.temperature,
     criterion,
-    deflectionLimitRatio: params.deflectionLimitRatio
+    deflectionLimitRatio: params.deflectionLimitRatio,
+    shearModulusGPa: material.shearModulus && material.shearModulus > 0 ? material.shearModulus : undefined,
+    shearModulusSource: `materials catalog record ${material.id}`
   });
 
   const estFoS = analysis.combinedStress.result.factorOfSafety;
 
-  if (estFoS < params.safetyFactor) {
+  if (estFoS !== null && estFoS < params.safetyFactor) {
     warnings.push({
       id: 'warn-fos-low',
       severity: 'warning',

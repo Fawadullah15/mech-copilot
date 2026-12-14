@@ -504,6 +504,8 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
       const L = 320;
       const Sy = 655;
 
+      // Full explicit inputs: tensile strength, elastic modulus and target
+      // safety factor are required inputs, not defaults.
       const rawResult = executeEngineeringTool('run_complete_shaft_analysis', JSON.stringify({
         diameterMm: d,
         lengthMm: L,
@@ -511,6 +513,9 @@ describe('Prompt 09 Final Agentic Engineering System Acceptance Suite', () => {
         radialForceN: F,
         rpm: 1450,
         yieldStrengthMPa: Sy,
+        tensileStrengthMPa: 1020,
+        elasticModulusGPa: 205,
+        targetSafetyFactor: 2.0,
       }));
 
       const parsed = JSON.parse(rawResult);

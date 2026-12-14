@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { generateOcpFixtures, ocpDescribeOptions } from './ocpTestHelper.ts';
 import type { Server } from 'node:http';
 import app from '../app.ts';
 import { resetDatabase } from '../db/client.js';
@@ -11,7 +11,7 @@ import { cadIngestionService } from '../services/cadIngestionService.js';
 import { loginWithPassword, registerUser } from '../services/authService.js';
 import { authHeaders, ensureTestOwnerSession } from './testAuthHelper.ts';
 
-describe('Prompt 5: CAD Geometry Intelligence & Manufacturability Inspection Engine', () => {
+describe('Prompt 5: CAD Geometry Intelligence & Manufacturability Inspection Engine', ocpDescribeOptions, () => {
   let server: Server;
   const PORT = 3025;
   const BASE_URL = `http://localhost:${PORT}`;
@@ -19,10 +19,7 @@ describe('Prompt 5: CAD Geometry Intelligence & Manufacturability Inspection Eng
 
   before(async () => {
     fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mech-ocp-fixtures-'));
-    const venvPy = path.resolve(process.cwd(), 'server/workers/.venv/Scripts/python.exe');
-    const pyBin = fs.existsSync(venvPy) ? venvPy : 'python';
-    const scriptPath = path.resolve(process.cwd(), 'server/__tests__/fixtures/generateOcpFixtures.py');
-    execFileSync(pyBin, [scriptPath, fixtureDir], { windowsHide: true, stdio: 'pipe' });
+    generateOcpFixtures(fixtureDir);
 
     await new Promise<void>((resolve) => {
       server = app.listen(PORT, () => resolve());

@@ -66,48 +66,62 @@ export interface AnalysisRunRecord {
   parameters?: any[];
 }
 
+export interface AnalysisExecutionInput {
+  projectId: string;
+  componentId?: string | null;
+  componentRevision?: string | null;
+  projectVersionId?: string | null;
+  analysisType?: string;
+  calculationMethod?: string;
+  source?: string;
+  assumptions?: string[];
+  parameters?: Record<string, any>;
+  inputProvenance?: Record<string, ParameterProvenance>;
+  customResults?: Record<string, any>;
+  requestedBy?: string;
+}
+
+export interface ComputedAnalysisRun {
+  runId: string;
+  analysisType: string;
+  engineVersion: string;
+  computed: any;
+  params: Record<string, any>;
+  material: any;
+  materialSnapshot: Record<string, any>;
+  status: 'pass' | 'warning' | 'fail';
+  summary: string;
+  metricRows: Array<{
+    type: string;
+    value: string;
+    numeric: number | null;
+    unit: string;
+    verification: string;
+    details: Record<string, any>;
+  }>;
+  calcMethod: string;
+  source: string;
+  assumptions: string[];
+  startedAt: string;
+  completedAt: string;
+}
+
 export class AnalysisService {
   private get db(): DatabaseSync {
     return getDb();
   }
 
   /**
-   * Executes deterministic mechanical analysis (or saves caller-supplied module outputs)
-   * and persists an immutable historical snapshot of inputs, material properties, and results.
+   * Pure deterministic computation shared by the SQLite and Postgres
+   * persistence paths. Loads nothing and writes nothing: callers supply
+   * the project base parameters and a material resolver, then persist
+   * the returned immutable run payload in their own store.
    */
-  public executeAndSaveAnalysis(input: {
-    projectId: string;
-    componentId?: string | null;
-    componentRevision?: string | null;
-    projectVersionId?: string | null;
-    analysisType?: string;
-    calculationMethod?: string;
-    source?: string;
-    assumptions?: string[];
-    parameters?: Record<string, any>;
-    inputProvenance?: Record<string, ParameterProvenance>;
-    customResults?: Record<string, any>;
-    requestedBy?: string;
-  }): AnalysisRunRecord {
-    const project = this.db.prepare('SELECT * FROM projects WHERE id = ? AND deleted_at IS NULL;').get(input.projectId) as any;
-    if (!project) {
-      throw new Error('Project not found');
-    }
-
-    let resolvedComponentId: string | null = null;
-    let resolvedComponentRev: string | null = input.componentRevision || null;
-    if (input.componentId) {
-      const comp = this.db
-        .prepare('SELECT id, active_revision FROM project_components WHERE id = ? AND project_id = ? AND deleted_at IS NULL LIMIT 1;')
-        .get(input.componentId, input.projectId) as { id: string; active_revision?: string } | undefined;
-      if (!comp) {
-        throw new Error('Component does not belong to this project');
-      }
-      resolvedComponentId = comp.id;
-      if (!resolvedComponentRev) resolvedComponentRev = comp.active_revision || 'Rev A';
-    }
-
-    const baseParams = project.parameters ? JSON.parse(project.parameters) : {};
+  public computeAnalysisRun(
+    input: AnalysisExecutionInput,
+    baseParams: Record<string, any>,
+    resolveMaterial: (materialId: string) => any | null = (id) => resourceService.getMaterialById(id)
+  ): ComputedAnalysisRun {
     const rawParams: Record<string, any> = {
       ...baseParams,
       ...(input.parameters || {}),
@@ -145,7 +159,7 @@ export class AnalysisService {
       } as ShaftStaticInput;
 
       const staticResult = runSolidShaftStaticAnalysis(shaftInput, (matId: string): ShaftStaticMaterialInput | null => {
-        const dbMat = resourceService.getMaterialById(matId);
+        const dbMat = resolveMaterial(matId);
         if (!dbMat) return null;
         const hasSource = Boolean(dbMat.sourceCitation || dbMat.specification || dbMat.sourceId);
         const verified =
@@ -418,7 +432,7 @@ export class AnalysisService {
       }
 
       params = { ...validation.normalizedParameters };
-      material = resourceService.getMaterialById(params.materialId);
+      material = resolveMaterial(params.materialId);
       if (!material) {
         throw new EngineeringInputError(
           `INPUT_INCOMPLETE: Certified material '${params.materialId}' was not found in the materials catalog.`,
@@ -461,9 +475,16 @@ export class AnalysisService {
         operatingTempC: Number(params.temperature),
         criterion: effectiveCriterion,
         deflectionLimitRatio: Number(params.deflectionLimitRatio),
+        shearModulusGPa:
+          material.shearModulus !== undefined && material.shearModulus !== null && Number(material.shearModulus) > 0
+            ? Number(material.shearModulus)
+            : undefined,
+        shearModulusSource: `materials catalog record ${material.id}`,
       });
 
-      const fos = computed.combinedStress?.result?.factorOfSafety ?? computed.safetyFactor?.result?.factorOfSafety ?? 0;
+      const fos: number | null =
+        computed.combinedStress?.result?.factorOfSafety ?? computed.safetyFactor?.result?.factorOfSafety ?? null;
+      const twistDeg: number | null = computed.angleOfTwistDeg ?? null;
       const eqStress = computed.combinedStress?.result?.equivalentStressMPa ?? 0;
       const shearStress = computed.torsion?.result?.shearStressMPa ?? 0;
       const bendStress = computed.bending?.result?.bendingStressMPa ?? 0;
@@ -471,7 +492,7 @@ export class AnalysisService {
       const powerKW = computed.power?.result?.powerKW ?? 0;
 
       status = computed.overallStatus === 'fail' ? 'fail' : computed.overallStatus === 'warning' ? 'warning' : 'pass';
-      summary = `⌀${params.diameter}mm × ${params.length}mm (${material.name}) | σ_eq=${eqStress.toFixed(1)} MPa | FoS=${fos.toFixed(2)}x | δ=${deflectionMm.toFixed(3)} mm`;
+      summary = `PRELIMINARY ⌀${params.diameter}mm × ${params.length}mm (${material.name}) | σ_eq=${eqStress.toFixed(1)} MPa | FoS=${fos === null ? 'undefined (no load)' : fos.toFixed(2) + 'x'} | δ=${deflectionMm.toFixed(3)} mm${twistDeg === null ? '' : ` | φ=${twistDeg.toFixed(3)}°`}`;
 
       metricRows.push(
         {
@@ -479,17 +500,32 @@ export class AnalysisService {
           value: eqStress.toFixed(2),
           numeric: eqStress,
           unit: 'MPa',
-          verification: fos >= Number(params.safetyFactor) ? 'pass' : 'fail',
+          verification: fos === null ? 'warning' : fos >= Number(params.safetyFactor) ? 'pass' : 'fail',
           details: { criterion: effectiveCriterion },
         },
         {
           type: 'factor_of_safety',
-          value: fos.toFixed(2),
+          value: fos === null ? 'undefined (no load)' : fos.toFixed(2),
           numeric: fos,
           unit: 'x',
           verification: status,
           details: { target: Number(params.safetyFactor) },
         },
+        ...(twistDeg === null
+          ? []
+          : [
+              {
+                type: 'angle_of_twist',
+                value: twistDeg.toFixed(3),
+                numeric: twistDeg,
+                unit: 'deg',
+                verification: 'info',
+                details: {
+                  shearModulusGPa: Number(material.shearModulus),
+                  shearModulusSource: `materials catalog record ${material.id}`,
+                },
+              },
+            ]),
         {
           type: 'torsional_shear_stress',
           value: shearStress.toFixed(2),
@@ -541,8 +577,6 @@ export class AnalysisService {
     }
 
     const completedAt = new Date().toISOString();
-    const versionId = input.projectVersionId || project.current_version || 'v1.0';
-    const requestedBy = input.requestedBy || 'user-default-owner';
     const calcMethod =
       input.calculationMethod ||
       (analysisType === 'gear_rating'
@@ -590,6 +624,70 @@ export class AnalysisService {
           ...(material.wheel ? { wheel: material.wheel } : {}),
         }
       : { id: params.materialId };
+
+    return {
+      runId,
+      analysisType,
+      engineVersion,
+      computed,
+      params,
+      material,
+      materialSnapshot,
+      status,
+      summary,
+      metricRows,
+      calcMethod,
+      source,
+      assumptions,
+      startedAt,
+      completedAt,
+    };
+  }
+
+  /**
+   * Executes deterministic mechanical analysis (or saves caller-supplied module outputs)
+   * and persists an immutable historical snapshot of inputs, material properties, and results.
+   */
+  public executeAndSaveAnalysis(input: AnalysisExecutionInput): AnalysisRunRecord {
+    const project = this.db.prepare('SELECT * FROM projects WHERE id = ? AND deleted_at IS NULL;').get(input.projectId) as any;
+    if (!project) {
+      throw new Error('Project not found');
+    }
+
+    let resolvedComponentId: string | null = null;
+    let resolvedComponentRev: string | null = input.componentRevision || null;
+    if (input.componentId) {
+      const comp = this.db
+        .prepare('SELECT id, active_revision FROM project_components WHERE id = ? AND project_id = ? AND deleted_at IS NULL LIMIT 1;')
+        .get(input.componentId, input.projectId) as { id: string; active_revision?: string } | undefined;
+      if (!comp) {
+        throw new Error('Component does not belong to this project');
+      }
+      resolvedComponentId = comp.id;
+      if (!resolvedComponentRev) resolvedComponentRev = comp.active_revision || 'Rev A';
+    }
+
+    const baseParams = project.parameters ? JSON.parse(project.parameters) : {};
+
+    const computedRun = this.computeAnalysisRun(input, baseParams);
+    const {
+      runId,
+      analysisType,
+      engineVersion,
+      computed,
+      params,
+      materialSnapshot,
+      status,
+      summary,
+      metricRows,
+      calcMethod,
+      source,
+      assumptions,
+      startedAt,
+      completedAt,
+    } = computedRun;
+    const versionId = input.projectVersionId || project.current_version || 'v1.0';
+    const requestedBy = input.requestedBy || 'user-default-owner';
 
     runInTransaction(this.db, () => {
       this.db

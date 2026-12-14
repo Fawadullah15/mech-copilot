@@ -142,7 +142,8 @@ export interface DesignParameters {
 export interface AnalysisResult {
   vonMisesStress: number;     // MPa
   yieldStrength: number;      // MPa
-  factorOfSafety: number;
+  /** Null when no load is applied: FoS is undefined, never a sentinel. */
+  factorOfSafety: number | null;
   maxDeflection: number;      // mm
   torqueCapacity: number;     // Nm
   fatigueLife: number;        // cycles

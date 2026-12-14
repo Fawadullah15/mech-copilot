@@ -176,7 +176,7 @@ describe('Combined Stress: Von Mises vs Tresca Criteria', () => {
     // Theory requires Tresca equivalent stress >= Von Mises equivalent stress
     assert.ok(tresca.result.equivalentStressMPa >= vm.result.equivalentStressMPa);
     // Consequently FoS_vm >= FoS_tresca
-    assert.ok(vm.result.factorOfSafety >= tresca.result.factorOfSafety);
+    assert.ok((vm.result.factorOfSafety as number) >= (tresca.result.factorOfSafety as number));
   });
 
   it('rejects zero or negative yield strength with fail status', () => {
@@ -251,9 +251,9 @@ describe('Safety Factor Calculation', () => {
       targetSafetyFactor: 1.5
     });
 
-    assert.strictEqual(sf.result.factorOfSafety, 2.0);
+    assert.strictEqual((sf.result.factorOfSafety as number), 2.0);
     assert.strictEqual(sf.status, 'pass');
-    assert.ok(sf.result.marginPercent > 0);
+    assert.ok((sf.result.marginPercent as number) > 0);
   });
 });
 
@@ -299,7 +299,7 @@ describe('Composite Shaft Analysis & Copilot Tools', () => {
     assert.ok(deflTool.result.maxDeflectionMm > 0);
 
     const fosTool = calculateFactorOfSafetyTool({ strengthMPa: 415, appliedStressMPa: 120, targetSafetyFactor: 2.0 });
-    assert.ok(fosTool.result.factorOfSafety > 0);
+    assert.ok((fosTool.result.factorOfSafety as number) > 0);
 
     const fullTool = runFullShaftAnalysis({
       torqueNm: 420,
@@ -332,7 +332,7 @@ describe('Composite Shaft Analysis & Copilot Tools', () => {
     });
 
     const vm45 = state45.combinedStress.result.equivalentStressMPa;
-    const fos45 = state45.combinedStress.result.factorOfSafety;
+    const fos45 = (state45.combinedStress.result.factorOfSafety as number);
 
     // Expected: sigma_vm = 117.7 MPa, FoS = 5.56
     assert.ok(Math.abs(vm45 - 117.74) < 0.2, `d=45mm vm expected ~117.7, got ${vm45}`);
@@ -354,7 +354,7 @@ describe('Composite Shaft Analysis & Copilot Tools', () => {
     });
 
     const vm50 = state50.combinedStress.result.equivalentStressMPa;
-    const fos50 = state50.combinedStress.result.factorOfSafety;
+    const fos50 = (state50.combinedStress.result.factorOfSafety as number);
 
     // Expected: sigma_vm = 85.8 MPa, FoS = 7.63
     assert.ok(Math.abs(vm50 - 85.84) < 0.2, `d=50mm vm expected ~85.8, got ${vm50}`);

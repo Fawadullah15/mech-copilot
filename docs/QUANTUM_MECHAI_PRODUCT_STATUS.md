@@ -1,5 +1,8 @@
 # Quantum MechAI — Product Feature & Engineering Traceability Audit
 
+> **Superseded (2026-12-14):** Status claims in this document predate the Phase 1 audit and fixes on `mvp/industrial-pilot`. For current, evidence-backed status see `docs/MVP_AUDIT.md`, `docs/MVP_ACCEPTANCE_CRITERIA.md`, and `docs/TECHNICAL_ARCHITECTURE.md`. Test totals and "fully operational" claims below should not be quoted.
+
+
 **Audit Date:** 2026-12-02 (Updated Post-Prompt 19 Final Verification & Release Readiness)  
 **Repository:** `c:\Users\Pc\.gemini\antigravity\scratch\mech-copilot`  
 **Active Persistence Database:** `C:\Users\Pc\AppData\Local\MechanicalCopilotData\database\mechanical_copilot.db` (Migrations `001`–`021`, `136` tables, `PRAGMA integrity_check = ok`, `PRAGMA foreign_key_check = []`)

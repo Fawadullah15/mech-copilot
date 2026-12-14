@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { generateOcpFixtures, ocpAvailability, ocpDescribeOptions } from './ocpTestHelper.ts';
 import type { Server } from 'node:http';
 import app from '../app.ts';
 import { resetDatabase } from '../db/client.js';
@@ -25,10 +25,9 @@ describe('Prompt 7: CNC Manufacturing Process Planning & Optimization Engine', (
 
   before(async () => {
     fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mech-plan-fixtures-'));
-    const venvPy = path.resolve(process.cwd(), 'server/workers/.venv/Scripts/python.exe');
-    const pyBin = fs.existsSync(venvPy) ? venvPy : 'python';
-    const scriptPath = path.resolve(process.cwd(), 'server/__tests__/fixtures/generateOcpFixtures.py');
-    execFileSync(pyBin, [scriptPath, fixtureDir], { windowsHide: true, stdio: 'pipe' });
+    if (ocpAvailability.available) {
+      generateOcpFixtures(fixtureDir);
+    }
 
     await new Promise<void>((resolve) => {
       server = app.listen(PORT, () => resolve());
@@ -180,7 +179,7 @@ describe('Prompt 7: CNC Manufacturing Process Planning & Optimization Engine', (
     assert.ok(badSeq.violations.some((v) => v.code === 'ROUGHING_AFTER_FINISHING'));
   });
 
-  it('generates adaptive turning & milling process plans with machine/tool rankings, cutting params, batch time, and optimizations', async () => {
+  it('generates adaptive turning & milling process plans with machine/tool rankings, cutting params, batch time, and optimizations', ocpDescribeOptions, async () => {
     const { engineer, projectId } = await setupProjectAndTeam();
     const shaftFile = await uploadAndAnalyze(projectId, engineer.token, 'stepped_shaft.step');
     const plateFile = await uploadAndAnalyze(projectId, engineer.token, 'machined_plate.step');
@@ -264,7 +263,7 @@ describe('Prompt 7: CNC Manufacturing Process Planning & Optimization Engine', (
     assert.match(mdText, /machined_plate\.step/);
   });
 
-  it('enforces missing material reporting, Copilot tool integration, and strict RBAC', async () => {
+  it('enforces missing material reporting, Copilot tool integration, and strict RBAC', ocpDescribeOptions, async () => {
     const { engineer, viewer, outsider, projectId } = await setupProjectAndTeam();
     const plateFile = await uploadAndAnalyze(projectId, engineer.token, 'machined_plate.step');
 

@@ -162,12 +162,13 @@ describe('Design Constraints & Decision Support Tests', () => {
     );
 
     // But yield reserve / factor of safety must reflect the higher strength
+    assert.ok(eval4140.factorOfSafety !== null && eval1045.factorOfSafety !== null && eval4340.factorOfSafety !== null, 'FoS must be defined under load');
     assert.ok(
-      eval4140.factorOfSafety > eval1045.factorOfSafety,
+      (eval4140.factorOfSafety as number) > (eval1045.factorOfSafety as number),
       '4140 must have higher FoS than 1045'
     );
     assert.ok(
-      eval4340.factorOfSafety > eval4140.factorOfSafety,
+      (eval4340.factorOfSafety as number) > (eval4140.factorOfSafety as number),
       '4340 must have higher FoS than 4140'
     );
 

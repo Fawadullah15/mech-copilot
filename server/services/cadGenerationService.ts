@@ -60,6 +60,8 @@ export interface CadModelRecord {
   fileId: string;
   tessellationFileId: string;
   checksum: string;
+  stlFileId: string | null;
+  stlChecksum: string | null;
   validationStatus: 'VALIDATED' | 'FAILED' | 'PENDING';
   validationReport: Record<string, any>;
   kernelVersion: string;
@@ -70,6 +72,7 @@ export interface CadModelRecord {
   createdAt: string;
   updatedAt: string;
   stepDownloadUrl: string;
+  stlDownloadUrl: string | null;
   warnings?: string[];
   tessellationPayload?: any;
 }
@@ -149,6 +152,8 @@ export class CadGenerationService {
       fileId: row.file_id || '',
       tessellationFileId: row.tessellation_file_id || '',
       checksum: row.checksum || '',
+      stlFileId: row.stl_file_id || validationReport.stlFileId || null,
+      stlChecksum: row.stl_checksum || validationReport.stlChecksum || validationReport.stlExport?.checksum || null,
       validationStatus: (row.validation_status || 'PENDING') as 'VALIDATED' | 'FAILED' | 'PENDING',
       validationReport,
       kernelVersion: row.kernel_version || 'OCP',
@@ -159,6 +164,10 @@ export class CadGenerationService {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       stepDownloadUrl: `/api/projects/${row.project_id}/cad-models/${row.id}/step`,
+      stlDownloadUrl:
+        row.stl_file_id || validationReport.stlFileId
+          ? `/api/projects/${row.project_id}/cad-models/${row.id}/stl`
+          : null,
     };
   }
 
@@ -203,6 +212,26 @@ export class CadGenerationService {
       }
     }
 
+    return this.prepareGeometrySpec(input, project, run);
+  }
+
+  /**
+   * Validates a shaft geometry specification against an already-loaded
+   * project and (optional) analysis run. Shared by the SQLite path and
+   * the Postgres path, which load project/run from their own stores.
+   */
+  public prepareGeometrySpec(
+    input: {
+      projectId: string;
+      analysisRunId?: string | null;
+      componentId?: string | null;
+      geometrySpec?: Partial<ShaftGeometrySpecification>;
+      requestedBy?: string;
+    },
+    project: any,
+    run: any | null
+  ) {
+    const analysisRunId = input.analysisRunId?.trim() || null;
     const spec = input.geometrySpec;
     if (!spec || spec.geometryType !== 'solid_shaft' || (spec.unit && spec.unit !== 'mm')) {
       throw new CadGenerationError(
@@ -321,11 +350,13 @@ export class CadGenerationService {
     return { project, run, analysisRunId, validatedSections, normalizedSpec, warnings };
   }
 
-  private persistValidatedOcpOutput(
-    prepared: ReturnType<CadGenerationService['validateAndPrepareGeneration']>,
-    ocpResult: OcpShaftGenerationResponse,
-    input: { projectId: string; componentId?: string | null; requestedBy?: string }
-  ): CadModelRecord {
+
+  /**
+   * Validates an OpenCASCADE generation result and builds the STEP, STL,
+   * and viewer-mesh artifact buffers plus the validation report. Throws
+   * CadGenerationError when the kernel result is not fully validated.
+   */
+  public buildValidatedCadArtifacts(ocpResult: OcpShaftGenerationResponse) {
     if (!ocpResult.available) {
       throw new CadGenerationError(
         'CAD_KERNEL_UNAVAILABLE',
@@ -334,16 +365,23 @@ export class CadGenerationService {
       );
     }
 
-    if (!ocpResult.ok || ocpResult.validationStatus !== 'VALIDATED' || !ocpResult.stepBase64 || !ocpResult.tessellation) {
+    if (
+      !ocpResult.ok ||
+      ocpResult.validationStatus !== 'VALIDATED' ||
+      !ocpResult.stepBase64 ||
+      !ocpResult.stlBase64 ||
+      !ocpResult.stlExport?.roundTripVerified ||
+      !ocpResult.tessellation
+    ) {
       throw new CadGenerationError(
         'CAD_GEOMETRY_INVALID',
         422,
-        ocpResult.error || 'OpenCASCADE B-Rep validation or STEP export failed.'
+        ocpResult.error || 'OpenCASCADE B-Rep validation, STEP export, or STL export failed.'
       );
     }
 
-    const { project, run, analysisRunId, normalizedSpec, warnings } = prepared;
     const stepBuffer = Buffer.from(ocpResult.stepBase64, 'base64');
+    const stlBuffer = Buffer.from(ocpResult.stlBase64, 'base64');
     const viewerPayload = {
       kind: 'mesh',
       units: 'mm',
@@ -353,8 +391,6 @@ export class CadGenerationService {
     };
     const meshBuffer = Buffer.from(JSON.stringify(viewerPayload), 'utf8');
 
-    const now = new Date().toISOString();
-    const modelId = `cad-${randomUUID().slice(0, 12)}`;
     const validationReport = {
       isValidBrep: ocpResult.isValidBrep,
       validityIssues: ocpResult.validityIssues || [],
@@ -374,6 +410,7 @@ export class CadGenerationService {
       sectionCount: ocpResult.sectionCount,
       featureResults: ocpResult.featureResults || [],
       stepExport: ocpResult.stepExport,
+      stlExport: ocpResult.stlExport,
       tessellation: {
         linearDeflectionMm: ocpResult.tessellation.linearDeflectionMm,
         angularDeflectionRad: ocpResult.tessellation.angularDeflectionRad,
@@ -381,6 +418,28 @@ export class CadGenerationService {
       },
     };
 
+    return { stepBuffer, stlBuffer, meshBuffer, viewerPayload, validationReport };
+  }
+
+  private persistValidatedOcpOutput(
+    prepared: ReturnType<CadGenerationService['validateAndPrepareGeneration']>,
+    ocpResult: OcpShaftGenerationResponse,
+    input: { projectId: string; componentId?: string | null; requestedBy?: string }
+  ): CadModelRecord {
+    if (!ocpResult.available) {
+      throw new CadGenerationError(
+        'CAD_KERNEL_UNAVAILABLE',
+        503,
+        ocpResult.reason || 'OpenCASCADE (OCP) kernel is unavailable in this environment.'
+      );
+    }
+
+    const { project, run, analysisRunId, normalizedSpec, warnings } = prepared;
+    const { stepBuffer, stlBuffer, meshBuffer, viewerPayload, validationReport } =
+      this.buildValidatedCadArtifacts(ocpResult);
+
+    const now = new Date().toISOString();
+    const modelId = `cad-${randomUUID().slice(0, 12)}`;
     let createdRecord!: CadModelRecord;
 
     runInTransaction(this.db, () => {
@@ -402,6 +461,20 @@ export class CadGenerationService {
         skipAudit: true,
       });
 
+      const stlFile = fileStorageService.storeProjectFile({
+        projectId: input.projectId,
+        componentId: input.componentId || run?.componentId || null,
+        componentRevision: run?.componentRevision || null,
+        category: 'cad',
+        originalFilename: `shaft-${input.projectId}-${revisionCode}.stl`,
+        buffer: stlBuffer,
+        mimeTypeOverride: 'model/stl',
+        uploadedBy: input.requestedBy || 'system',
+        skipAudit: true,
+      });
+      (validationReport as any).stlFileId = stlFile.id;
+      (validationReport as any).stlChecksum = stlFile.checksum;
+
       const meshFile = fileStorageService.storeProjectFile({
         projectId: input.projectId,
         componentId: input.componentId || run?.componentId || null,
@@ -419,10 +492,10 @@ export class CadGenerationService {
           `INSERT INTO cad_models (
             id, project_id, project_version_id, component_id, analysis_run_id,
             revision_code, model_format, geometry_type, geometry_spec,
-            file_id, tessellation_file_id, checksum,
+            file_id, tessellation_file_id, checksum, stl_file_id, stl_checksum,
             validation_status, validation_report, kernel_version,
             volume_mm3, bounding_box, status, created_by, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, 'STEP', 'solid_shaft', ?, ?, ?, ?, 'VALIDATED', ?, ?, ?, ?, 'ACTIVE', ?, ?, ?);`
+          ) VALUES (?, ?, ?, ?, ?, ?, 'STEP', 'solid_shaft', ?, ?, ?, ?, ?, ?, 'VALIDATED', ?, ?, ?, ?, 'ACTIVE', ?, ?, ?);`
         )
         .run(
           modelId,
@@ -435,6 +508,8 @@ export class CadGenerationService {
           stepFile.id,
           meshFile.id,
           stepFile.checksum,
+          stlFile.id,
+          stlFile.checksum,
           JSON.stringify(validationReport),
           ocpResult.kernelVersion || 'OCP',
           ocpResult.volumeMm3 ?? null,
@@ -457,6 +532,9 @@ export class CadGenerationService {
           volumeMm3: ocpResult.volumeMm3,
           stepFileId: stepFile.id,
           checksum: stepFile.checksum,
+          stlFileId: stlFile.id,
+          stlChecksum: stlFile.checksum,
+          stlTriangleCount: ocpResult.stlExport?.triangleCount ?? null,
         },
       });
 
@@ -553,6 +631,21 @@ export class CadGenerationService {
       throw new CadGenerationError('CAD_MODEL_NOT_FOUND', 404, 'CAD model or STEP artifact not found.');
     }
     return fileStorageService.readVerifiedFile(model.fileId);
+  }
+
+  public getCadModelStlFile(projectId: string, modelId: string) {
+    const model = this.getCadModelById(projectId, modelId, false);
+    if (!model) {
+      throw new CadGenerationError('CAD_MODEL_NOT_FOUND', 404, 'CAD model not found.');
+    }
+    if (!model.stlFileId) {
+      throw new CadGenerationError(
+        'STL_ARTIFACT_NOT_FOUND',
+        404,
+        'STL artifact not found for this CAD model. Regenerate the CAD model to create a verified STL export.'
+      );
+    }
+    return fileStorageService.readVerifiedFile(model.stlFileId);
   }
 }
 

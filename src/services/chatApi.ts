@@ -227,6 +227,9 @@ export interface MvpCopilotTurnResponse {
     volumeMm3: number;
     boundingBox: Record<string, any>;
     stepDownloadUrl: string;
+    stlDownloadUrl?: string | null;
+    stlFileId?: string | null;
+    stlChecksum?: string | null;
     warnings?: string[];
     alreadyGenerated?: boolean;
   } | null;

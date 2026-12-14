@@ -87,9 +87,29 @@ export async function pgWithTransaction<T>(fn: (client: PoolClient) => Promise<T
   }
 }
 
+export async function getPgSchemaVersion(): Promise<number> {
+  if (!isPostgresEnabled()) return 0;
+  await ensurePgSchema();
+  const rows = await getPgPool().query<{ version: number }>(
+    'SELECT COALESCE(MAX(version), 0) AS version FROM pg_schema_migrations;'
+  );
+  return Number(rows.rows[0]?.version || 0);
+}
+
 async function initializePgSchema(): Promise<void> {
   const pool = getPgPool();
 
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS pg_schema_migrations (
+      version INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      applied_at TEXT NOT NULL
+    );
+  `);
+  const applied = await pool.query<{ version: number }>('SELECT version FROM pg_schema_migrations;');
+  const appliedVersions = new Set(applied.rows.map((r) => Number(r.version)));
+
+  if (!appliedVersions.has(1)) {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
@@ -444,4 +464,96 @@ async function initializePgSchema(): Promise<void> {
       UNIQUE(scope, idempotency_key)
     );
   `);
+    await pool.query(
+      'INSERT INTO pg_schema_migrations (version, name, applied_at) VALUES (1, $1, $2) ON CONFLICT (version) DO NOTHING;',
+      ['001_initial_pg_schema', new Date().toISOString()]
+    );
+  }
+
+  if (!appliedVersions.has(2)) {
+    // Core-workflow parity with the SQLite schema (migrations 025 + 029):
+    // analysis component/method/source columns, CAD validation + STL
+    // columns, file component columns, and engineering_parameters.
+    await pool.query(`
+      ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS component_id TEXT;
+      ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS component_revision TEXT;
+      ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS calculation_method TEXT;
+      ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'deterministic_engine';
+      ALTER TABLE analysis_runs ADD COLUMN IF NOT EXISTS assumptions_json TEXT NOT NULL DEFAULT '[]';
+
+      ALTER TABLE analysis_results ADD COLUMN IF NOT EXISTS result_type TEXT;
+      ALTER TABLE analysis_results ADD COLUMN IF NOT EXISTS result_value TEXT;
+      ALTER TABLE analysis_results ADD COLUMN IF NOT EXISTS numeric_value DOUBLE PRECISION;
+      ALTER TABLE analysis_results ADD COLUMN IF NOT EXISTS verification_status TEXT NOT NULL DEFAULT 'info';
+      ALTER TABLE analysis_results ADD COLUMN IF NOT EXISTS result_details TEXT NOT NULL DEFAULT '{}';
+      ALTER TABLE analysis_results ADD COLUMN IF NOT EXISTS created_at TEXT;
+      ALTER TABLE analysis_results ALTER COLUMN metric_name DROP NOT NULL;
+      ALTER TABLE analysis_results ALTER COLUMN metric_value DROP NOT NULL;
+
+      CREATE TABLE IF NOT EXISTS engineering_parameters (
+        id TEXT PRIMARY KEY,
+        analysis_run_id TEXT NOT NULL REFERENCES analysis_runs(id) ON DELETE CASCADE,
+        parameter_name TEXT NOT NULL,
+        parameter_value TEXT NOT NULL,
+        unit TEXT NOT NULL DEFAULT '',
+        parameter_category TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_pg_engineering_params_run ON engineering_parameters(analysis_run_id);
+
+      ALTER TABLE files ADD COLUMN IF NOT EXISTS component_id TEXT;
+      ALTER TABLE files ADD COLUMN IF NOT EXISTS component_revision TEXT;
+      ALTER TABLE files ADD COLUMN IF NOT EXISTS updated_at TEXT;
+
+      ALTER TABLE cad_models ADD COLUMN IF NOT EXISTS component_id TEXT;
+      ALTER TABLE cad_models ADD COLUMN IF NOT EXISTS analysis_run_id TEXT;
+      ALTER TABLE cad_models ADD COLUMN IF NOT EXISTS revision_code TEXT NOT NULL DEFAULT 'CAD-REV-1';
+      ALTER TABLE cad_models ADD COLUMN IF NOT EXISTS geometry_type TEXT NOT NULL DEFAULT 'solid_shaft';
+      ALTER TABLE cad_models ADD COLUMN IF NOT EXISTS tessellation_file_id TEXT;
+      ALTER TABLE cad_models ADD COLUMN IF NOT EXISTS stl_file_id TEXT;
+      ALTER TABLE cad_models ADD COLUMN IF NOT EXISTS stl_checksum TEXT;
+      ALTER TABLE cad_models ADD COLUMN IF NOT EXISTS validation_status TEXT NOT NULL DEFAULT 'PENDING';
+      ALTER TABLE cad_models ADD COLUMN IF NOT EXISTS validation_report TEXT NOT NULL DEFAULT '{}';
+      ALTER TABLE cad_models ADD COLUMN IF NOT EXISTS kernel_version TEXT;
+      ALTER TABLE cad_models ADD COLUMN IF NOT EXISTS volume_mm3 DOUBLE PRECISION;
+      ALTER TABLE cad_models ADD COLUMN IF NOT EXISTS bounding_box TEXT NOT NULL DEFAULT '{}';
+      ALTER TABLE cad_models ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'ACTIVE';
+      ALTER TABLE cad_models ADD COLUMN IF NOT EXISTS created_by TEXT;
+      CREATE INDEX IF NOT EXISTS idx_pg_cad_models_stl_file ON cad_models(stl_file_id);
+
+      ALTER TABLE design_versions ADD COLUMN IF NOT EXISTS parameters TEXT NOT NULL DEFAULT '{}';
+      ALTER TABLE design_versions ADD COLUMN IF NOT EXISTS material_id TEXT;
+      ALTER TABLE design_versions ADD COLUMN IF NOT EXISTS material_name TEXT;
+      ALTER TABLE design_versions ADD COLUMN IF NOT EXISTS factor_of_safety DOUBLE PRECISION;
+      ALTER TABLE design_versions ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pass';
+      ALTER TABLE design_versions ADD COLUMN IF NOT EXISTS calculation_summary TEXT;
+      ALTER TABLE design_versions ADD COLUMN IF NOT EXISTS calculation_engine_version TEXT NOT NULL DEFAULT '0.1.0';
+
+      ALTER TABLE project_components ADD COLUMN IF NOT EXISTS component_code TEXT;
+      ALTER TABLE project_components ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT '';
+      ALTER TABLE project_components ADD COLUMN IF NOT EXISTS active_revision TEXT NOT NULL DEFAULT 'Rev A';
+      ALTER TABLE project_components ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
+      ALTER TABLE project_components ADD COLUMN IF NOT EXISTS deleted_at TEXT;
+
+      CREATE TABLE IF NOT EXISTS component_revisions (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        component_id TEXT NOT NULL REFERENCES project_components(id) ON DELETE CASCADE,
+        revision_code TEXT NOT NULL,
+        revision_status TEXT NOT NULL DEFAULT 'DRAFT' CHECK(revision_status IN ('DRAFT', 'RELEASED', 'OBSOLETE')),
+        parameters_json TEXT NOT NULL DEFAULT '{}',
+        geometry_data_json TEXT NOT NULL DEFAULT '{}',
+        material_id TEXT,
+        notes TEXT NOT NULL DEFAULT '',
+        created_by TEXT NOT NULL DEFAULT 'user-default-owner',
+        created_at TEXT NOT NULL,
+        UNIQUE(component_id, revision_code)
+      );
+      CREATE INDEX IF NOT EXISTS idx_pg_comp_revisions_comp ON component_revisions(component_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_pg_comp_revisions_proj ON component_revisions(project_id, created_at DESC);
+    `);
+    await pool.query(
+      'INSERT INTO pg_schema_migrations (version, name, applied_at) VALUES (2, $1, $2) ON CONFLICT (version) DO NOTHING;',
+      ['002_core_workflow_parity', new Date().toISOString()]
+    );
+  }
 }

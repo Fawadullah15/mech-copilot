@@ -5,8 +5,9 @@ import app from '../app.ts';
 import { db, resetDatabase } from '../db/client.js';
 import { executeGuardedTool } from '../services/toolExecutionService.js';
 import { authHeaders, ensureTestOwnerSession } from './testAuthHelper.ts';
+import { ocpDescribeOptions } from './ocpTestHelper.ts';
 
-describe('Prompt 03: Parametric OpenCASCADE CAD Generation, B-Rep Validation & STEP Export', () => {
+describe('Prompt 03: Parametric OpenCASCADE CAD Generation, B-Rep Validation & STEP/STL Export', ocpDescribeOptions, () => {
   let server: Server;
   const PORT = 3031;
   const BASE_URL = `http://localhost:${PORT}`;
@@ -161,6 +162,19 @@ describe('Prompt 03: Parametric OpenCASCADE CAD Generation, B-Rep Validation & S
     assert.strictEqual(stepRes.headers.get('X-Content-Checksum'), rev1.checksum);
     const stepText = await stepRes.text();
     assert.ok(stepText.includes('ISO-10303-21;'), 'STEP file must contain ISO-10303-21 header');
+
+    // 9b. Retrieve verified binary STL via authenticated endpoint
+    assert.ok(rev1.stlDownloadUrl?.endsWith('/stl'));
+    assert.strictEqual(rev1.validationReport.stlExport.roundTripVerified, true);
+    const stlRes = await fetch(`${BASE_URL}/api/projects/proj-cad-gen/cad-models/${rev1.id}/stl`, {
+      headers: authHeaders(owner.token),
+    });
+    assert.strictEqual(stlRes.status, 200);
+    assert.strictEqual(stlRes.headers.get('Content-Type'), 'model/stl');
+    assert.strictEqual(stlRes.headers.get('X-Content-Checksum'), rev1.stlChecksum);
+    const stlBuffer = Buffer.from(await stlRes.arrayBuffer());
+    assert.strictEqual(stlBuffer.length, rev1.validationReport.stlExport.byteLength);
+    assert.strictEqual(stlBuffer.length, 84 + 50 * rev1.validationReport.stlExport.triangleCount);
 
     // 10. Failed engineering calculation blocks CAD generation
     const failAnlRes = await fetch(`${BASE_URL}/api/projects/proj-cad-gen/analyses`, {

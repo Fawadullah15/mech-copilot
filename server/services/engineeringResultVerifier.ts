@@ -85,6 +85,40 @@ export class EngineeringResultVerifier {
       };
     }
 
+    // Honest missing-input outcomes carry an explanatory `error` string but are
+    // not execution failures: the tool ran and refused to fabricate inputs.
+    const earlyStatusUpper = String(
+      output.verificationStatus || output.status || output.code || output.overallStatus || ''
+    ).toUpperCase();
+    if (
+      earlyStatusUpper === 'INPUT_INCOMPLETE' ||
+      earlyStatusUpper === 'INSUFFICIENT_DATA' ||
+      earlyStatusUpper === 'UNCONFIGURED'
+    ) {
+      const earlyMissing = [
+        ...(Array.isArray(output.missingInputs) ? output.missingInputs.map((x: any) => String(x)) : []),
+        ...(Array.isArray(output.missingFields) ? output.missingFields.map((x: any) => String(x)) : []),
+      ];
+      return {
+        toolName,
+        verificationStatus: 'INPUT_INCOMPLETE',
+        executionSucceeded: true,
+        engineeringValid: false,
+        unitConsistencyChecked: true,
+        persistenceConfirmed: false,
+        passedChecks: ['tool_execution_returned_structured_payload'],
+        warnings: output.error ? [String(output.error)] : warnings,
+        errors,
+        missingInputs:
+          earlyMissing.length > 0
+            ? earlyMissing
+            : [output.reason || output.error || 'Required engineering inputs are missing.'],
+        unsupportedConditions,
+        sourceReferences,
+        verifiedAt,
+      };
+    }
+
     if (output.error) {
       errors.push(String(output.error));
       return {

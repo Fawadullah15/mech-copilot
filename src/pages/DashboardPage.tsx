@@ -102,9 +102,9 @@ export default function DashboardPage() {
     const stressStatus: 'pass' | 'warning' | 'critical' =
       res.vonMisesStress <= allowableStress ? 'pass' : res.vonMisesStress <= yieldStrength ? 'warning' : 'critical';
 
-    const fosRatioPct = Math.round(Math.max(0, Math.min(100, (res.factorOfSafety / Math.max(0.1, designParams.safetyFactor)) * 100)));
+    const fosRatioPct = res.factorOfSafety === null ? 0 : Math.round(Math.max(0, Math.min(100, (res.factorOfSafety / Math.max(0.1, designParams.safetyFactor)) * 100)));
     const fosStatus: 'pass' | 'warning' | 'critical' =
-      res.factorOfSafety >= designParams.safetyFactor ? 'pass' : res.factorOfSafety >= 1.0 ? 'warning' : 'critical';
+      res.factorOfSafety === null ? 'warning' : res.factorOfSafety >= designParams.safetyFactor ? 'pass' : res.factorOfSafety >= 1.0 ? 'warning' : 'critical';
 
     const deflLimit = designParams.length / (designParams.deflectionLimitRatio || 1000);
     const deflPct = Math.round(Math.max(0, Math.min(100, (1 - res.maxDeflection / (deflLimit * 1.5)) * 100)));
@@ -139,7 +139,7 @@ export default function DashboardPage() {
         score: fosRatioPct,
         status: fosStatus,
         badge: fosStatus,
-        label: `${res.factorOfSafety.toFixed(2)}x vs ${designParams.safetyFactor.toFixed(1)}x target`,
+        label: res.factorOfSafety === null ? 'undefined (no load)' : `${res.factorOfSafety.toFixed(2)}x vs ${designParams.safetyFactor.toFixed(1)}x target`,
       },
       {
         name: 'Shaft Deflection',

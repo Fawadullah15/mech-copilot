@@ -5,6 +5,7 @@ import {
   fetchProjectCadModelsApi,
   fetchCadModelByIdApi,
   downloadCadModelStepApi,
+  downloadCadModelStlApi,
 } from '../cadModelsApi.ts';
 
 describe('Frontend Parametric CAD Models API Client Tests', () => {
@@ -56,6 +57,13 @@ describe('Frontend Parametric CAD Models API Client Tests', () => {
         });
       }
 
+      if (url.endsWith('/cad-models/cad-1/stl')) {
+        return new Response('solid shaft\nendsolid shaft', {
+          status: 200,
+          headers: { 'Content-Type': 'model/stl', 'X-Content-Checksum': 'def456' },
+        });
+      }
+
       return new Response(JSON.stringify({ error: 'Not found' }), { status: 404 });
     }) as typeof fetch;
 
@@ -88,6 +96,10 @@ describe('Frontend Parametric CAD Models API Client Tests', () => {
     const step = await downloadCadModelStepApi('proj-1', 'cad-1', 'shaft.step');
     assert.strictEqual(step.checksum, 'abc123');
     assert.ok((await step.blob.text()).includes('ISO-10303-21;'));
-    assert.strictEqual(calls.length, 5);
+
+    const stl = await downloadCadModelStlApi('proj-1', 'cad-1', 'shaft.stl');
+    assert.strictEqual(stl.checksum, 'def456');
+    assert.ok((await stl.blob.text()).includes('solid shaft'));
+    assert.strictEqual(calls.length, 6);
   });
 });

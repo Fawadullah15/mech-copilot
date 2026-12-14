@@ -152,6 +152,24 @@ export class ReportService {
       throw new ReportNotFoundError(`Analysis run '${analysisRunId}' does not belong to project '${projectId}'.`);
     }
 
+    return this.compileProjectReportFromSnapshot(project, run);
+  }
+
+  /**
+   * Compiles a report from already-loaded project + analysis-run snapshot
+   * objects. Shared by the SQLite path (compileProjectReport) and the
+   * Postgres path, which loads the same snapshots from PG tables.
+   * `versions` supplies design-version rows ({ version }) when the caller
+   * cannot use the SQLite version service.
+   */
+  public compileProjectReportFromSnapshot(
+    project: any,
+    run: any,
+    providedVersions?: Array<{ version: string }>
+  ): EngineeringReportData {
+    const projectId = project.id;
+    const analysisRunId = run.id;
+    const versions = providedVersions ?? getVersionsByProjectId(projectId);
     const inputs = run.inputsSnapshot || {};
     const matSnap = run.materialSnapshot || {};
     const resSnap = run.resultsSnapshot || {};
@@ -161,10 +179,10 @@ export class ReportService {
     }
 
     if (run.analysisType === 'gear_rating') {
-      return this.compileGearRatingReport(project, run);
+      return this.compileGearRatingReport(project, run, versions);
     }
     if (run.analysisType === 'shaft_static_design') {
-      return this.compileShaftStaticReport(project, run);
+      return this.compileShaftStaticReport(project, run, versions);
     }
 
     const matYield = Number(matSnap.yieldStrength);
@@ -183,12 +201,18 @@ export class ReportService {
     const torsionalStressMPa = Number(resSnap.torsion?.result?.shearStressMPa ?? resSnap.shearStress ?? 0);
     const bendingStressMPa = Number(resSnap.bending?.result?.bendingStressMPa ?? resSnap.bendingStress ?? 0);
     const equivalentStressMPa = Number(resSnap.combinedStress?.result?.equivalentStressMPa ?? resSnap.equivalentStress ?? 0);
-    const factorOfSafety = Number(
+    const rawFactorOfSafety =
       resSnap.combinedStress?.result?.factorOfSafety ??
       resSnap.safetyFactor?.result?.factorOfSafety ??
-      resSnap.factorOfSafety ??
-      0
-    );
+      resSnap.factorOfSafety;
+    const factorOfSafety: number | null =
+      typeof rawFactorOfSafety === 'number' && Number.isFinite(rawFactorOfSafety) ? rawFactorOfSafety : null;
+    const rawAngleOfTwistDeg = resSnap.angleOfTwistDeg ?? resSnap.torsion?.result?.angleOfTwistDeg;
+    const angleOfTwistDeg: number | null =
+      typeof rawAngleOfTwistDeg === 'number' && Number.isFinite(rawAngleOfTwistDeg) ? rawAngleOfTwistDeg : null;
+    const rawShearModulusGPa = resSnap.torsion?.result?.shearModulusGPa;
+    const shearModulusGPa: number | null =
+      typeof rawShearModulusGPa === 'number' && Number.isFinite(rawShearModulusGPa) ? rawShearModulusGPa : null;
     const maxDeflectionMm = Number(resSnap.deflection?.result?.maxDeflectionMm ?? resSnap.maxDeflection ?? 0);
     const allowableDeflectionMm = Number(
       resSnap.deflection?.result?.allowableDeflectionMm ??
@@ -251,7 +275,6 @@ export class ReportService {
     const verificationReport = runDesignVerification(inputs as any, materialForVerification, verificationAnalysis);
 
     // 5. Revision & history
-    const versions = getVersionsByProjectId(projectId);
     const latestVersion = run.projectVersionId || (versions.length > 0 ? versions[0].version : 'REV-A');
 
     const now = new Date().toISOString();
@@ -269,7 +292,7 @@ export class ReportService {
         operatingConditions: `Continuous operation at ${inputs.rpm ?? 'N/A'} RPM with ${inputs.torque ?? 'N/A'} N*m torque and ${inputs.force ?? 'N/A'} N transverse radial load.`,
         materialSummary: `${matName} (${matSnap.specification || matSnap.designation || 'Not recorded'}) with Sy = ${Number.isFinite(matYield) ? matYield : 'N/A'} MPa, Su = ${Number.isFinite(matTensile) ? matTensile : 'N/A'} MPa`,
         mainDimensions: `Total Length L = ${geom.totalLength} mm, Main Journal Dia = ${geom.mainDia} mm, Bearings Dia = ${geom.journalDia} mm`,
-        outcome: `${recordedCriterion} equivalent stress of ${equivalentStressMPa.toFixed(1)} MPa yields FoS of ${factorOfSafety.toFixed(2)}x (Target: ${Number(inputs.safetyFactor || 0).toFixed(1)}x). Run Status: ${run.status.toUpperCase()}.`,
+        outcome: `${recordedCriterion} equivalent stress of ${equivalentStressMPa.toFixed(1)} MPa yields FoS of ${factorOfSafety === null ? 'undefined (no load)' : factorOfSafety.toFixed(2) + 'x'} (Target: ${Number(inputs.safetyFactor || 0).toFixed(1)}x). Run Status: ${run.status.toUpperCase()}.`,
         warnings: run.status === 'fail'
           ? ['Factor of safety is below target threshold. Consider diameter increment.']
           : [],
@@ -307,6 +330,8 @@ export class ReportService {
         bendingStressMPa,
         equivalentStressMPa,
         factorOfSafety,
+        angleOfTwistDeg,
+        shearModulusGPa,
         maxDeflectionMm,
         allowableDeflectionMm,
         deflectionStatus,
@@ -330,13 +355,13 @@ export class ReportService {
         sheetSize: 'A3 (ISO 5457)',
         scale: layout.scaleLabel,
         projection: 'First Angle (ISO)',
-        views: ['Front Elevation', 'Top Plan', 'Section A-A', 'Isometric Reference'],
+        views: ['Front Elevation (schematic)', 'Section A-A'],
         dimensionCount: dimensions.length,
       },
       conclusion: {
         summary:
           verificationReport.overallStatus === 'Passed'
-            ? `The shaft design fulfills static verification criteria under persisted analysis run ${run.id}. Factor of safety (${factorOfSafety.toFixed(2)}x) satisfies design specification (${Number(inputs.safetyFactor || 0).toFixed(1)}x).`
+            ? `The shaft design fulfills static verification criteria under persisted analysis run ${run.id}. Factor of safety (${factorOfSafety === null ? 'undefined (no load)' : factorOfSafety.toFixed(2) + 'x'}) satisfies design specification (${Number(inputs.safetyFactor || 0).toFixed(1)}x).`
             : `Design verification status is '${verificationReport.overallStatus}' for persisted analysis run ${run.id}. Review verification checks before manufacturing release.`,
         limitations: [
           ...(run.assumptions || []),
@@ -363,11 +388,12 @@ export class ReportService {
     return report;
   }
 
+
   /**
    * Compiles an authoritative ISO 6336 gear rating report strictly from a persisted
    * analysis_runs snapshot without recomputing any calculations.
    */
-  private compileGearRatingReport(project: any, run: any): EngineeringReportData {
+  private compileGearRatingReport(project: any, run: any, providedVersions?: Array<{ version: string }>): EngineeringReportData {
     const inputs = run.inputsSnapshot || {};
     const matSnap = run.materialSnapshot || {};
     const resSnap = run.resultsSnapshot || {};
@@ -380,7 +406,7 @@ export class ReportService {
     const cp = resSnap.contact?.pinion || {};
     const cw = resSnap.contact?.wheel || {};
 
-    const versions = getVersionsByProjectId(project.id);
+    const versions = providedVersions ?? getVersionsByProjectId(project.id);
     const latestVersion = run.projectVersionId || (versions.length > 0 ? versions[0].version : 'REV-A');
     const now = new Date().toISOString();
     const dateStr = now.split('T')[0];
@@ -516,7 +542,7 @@ export class ReportService {
     };
   }
 
-  private compileShaftStaticReport(project: any, run: any): EngineeringReportData & { shaftStaticPayload?: any } {
+  private compileShaftStaticReport(project: any, run: any, providedVersions?: Array<{ version: string }>): EngineeringReportData & { shaftStaticPayload?: any } {
     const resSnap = run.resultsSnapshot || {};
     const matSnap = run.materialSnapshot || {};
     const norm = resSnap.normalizedInputs || {};
@@ -524,7 +550,7 @@ export class ReportService {
     const sf = resSnap.safetyFactor || {};
     const powerRel = resSnap.powerRelationship || null;
     const geom = resSnap.geometry || null;
-    const versions = getVersionsByProjectId(project.id);
+    const versions = providedVersions ?? getVersionsByProjectId(project.id);
     const latestVersion = run.projectVersionId || versions[0]?.version || project.currentVersion || 'v1.0';
     const now = new Date().toISOString();
     const dateStr = now.split('T')[0];
@@ -737,7 +763,7 @@ export class ReportService {
 
     // Ensure calculations produced finite engineering numbers before persisting an artifact
     if (
-      !Number.isFinite(reportData.calculations.factorOfSafety) ||
+      (reportData.calculations.factorOfSafety !== null && !Number.isFinite(reportData.calculations.factorOfSafety)) ||
       !Number.isFinite(reportData.calculations.equivalentStressMPa) ||
       !Number.isFinite(reportData.calculations.maxDeflectionMm)
     ) {

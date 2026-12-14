@@ -153,6 +153,20 @@ export default function CopilotActionCard({
             >
               <Download size={11} /> STEP
             </button>
+            {generatedCadModel.stlDownloadUrl && (
+              <button
+                type="button"
+                onClick={() =>
+                  downloadSavedReportFile(
+                    generatedCadModel.stlDownloadUrl!,
+                    `shaft-${generatedCadModel.revisionCode}.stl`
+                  )
+                }
+                className="px-2 py-1 rounded bg-white dark:bg-[#0F172A] border border-[#3B82F6]/40 flex items-center gap-1"
+              >
+                <Download size={11} /> STL
+              </button>
+            )}
             <button
               type="button"
               onClick={onNavigateCadWorkspace}

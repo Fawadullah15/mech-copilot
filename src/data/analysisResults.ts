@@ -80,7 +80,9 @@ export function computeAnalysis(params: DesignParameters): AnalysisResult {
     targetSafetyFactor: params.safetyFactor,
     operatingTempC: params.temperature,
     criterion: params.criterion || 'Von Mises',
-    deflectionLimitRatio: params.deflectionLimitRatio
+    deflectionLimitRatio: params.deflectionLimitRatio,
+    shearModulusGPa: mat.shearModulus && mat.shearModulus > 0 ? mat.shearModulus : undefined,
+    shearModulusSource: `materials catalog record ${mat.id}`
   });
 
   const eqStress = fullAnalysis.combinedStress.result.equivalentStressMPa;
@@ -137,7 +139,7 @@ export function computeAnalysis(params: DesignParameters): AnalysisResult {
     criterion: fullAnalysis.combinedStress.result.criterion,
     minRequiredDiameterMm: fullAnalysis.minRequiredDiameterMm,
     yieldStrength: mat.yieldStrength,
-    factorOfSafety: Math.round(factorOfSafety * 100) / 100,
+    factorOfSafety: factorOfSafety === null ? null : Math.round(factorOfSafety * 100) / 100,
     maxDeflection: Math.round(maxDeflection * 1000) / 1000,
     torqueCapacity: Math.round(torqueCapacity),
     fatigueLife: Math.round(fatigueLife),

@@ -81,10 +81,10 @@ export function evaluateMaterialSuitability(
     Math.pow(bendingStressMPa, 2) + 3 * Math.pow(shearStressMPa, 2)
   );
 
-  const factorOfSafety =
+  const factorOfSafety: number | null =
     vonMisesStressMPa > 1e-4
       ? material.yieldStrength / vonMisesStressMPa
-      : 999;
+      : null;
 
   // 3. Flexural Deflection & Bearing Slope
   const E_Pa = material.elasticModulus * 1e9;
@@ -113,7 +113,7 @@ export function evaluateMaterialSuitability(
   const allowableStressMPa = material.yieldStrength / targetSafetyFactor;
   const stressUtil = allowableStressMPa > 0 ? vonMisesStressMPa / allowableStressMPa : 1;
   let stressStatus: 'pass' | 'warning' | 'fail' = 'pass';
-  let stressMsg = `Von Mises stress (${vonMisesStressMPa.toFixed(1)} MPa) satisfies allowable limit (${allowableStressMPa.toFixed(1)} MPa, FoS: ${factorOfSafety.toFixed(2)} ≥ ${targetSafetyFactor.toFixed(1)}).`;
+  let stressMsg = `Von Mises stress (${vonMisesStressMPa.toFixed(1)} MPa) satisfies allowable limit (${allowableStressMPa.toFixed(1)} MPa, FoS: ${factorOfSafety === null ? 'undefined (no load)' : factorOfSafety.toFixed(2)} ≥ ${targetSafetyFactor.toFixed(1)}).`;
   let stressRemedy: string | undefined;
 
   if (vonMisesStressMPa > material.yieldStrength) {
@@ -122,7 +122,7 @@ export function evaluateMaterialSuitability(
     stressRemedy = `Increase diameter to at least ${(d_mm * Math.cbrt(vonMisesStressMPa / allowableStressMPa)).toFixed(1)} mm or upgrade to higher-yield alloy.`;
   } else if (vonMisesStressMPa > allowableStressMPa) {
     stressStatus = 'warning';
-    stressMsg = `Stress (${vonMisesStressMPa.toFixed(1)} MPa) exceeds allowable design limit (${allowableStressMPa.toFixed(1)} MPa). Factor of safety (${factorOfSafety.toFixed(2)}) is below design target (${targetSafetyFactor.toFixed(1)}).`;
+    stressMsg = `Stress (${vonMisesStressMPa.toFixed(1)} MPa) exceeds allowable design limit (${allowableStressMPa.toFixed(1)} MPa). Factor of safety (${factorOfSafety === null ? 'undefined (no load)' : factorOfSafety.toFixed(2)}) is below design target (${targetSafetyFactor.toFixed(1)}).`;
     stressRemedy = `Increase shaft diameter by ~${(((Math.cbrt(stressUtil) - 1) * 100)).toFixed(0)}% to reach target FoS.`;
   }
 
@@ -311,7 +311,7 @@ export function evaluateMaterialSuitability(
     else if (c.status === 'warning') score -= 10;
   }
   // Penalize overdesign (FoS > 8 in weight-sensitive systems)
-  if (factorOfSafety > 8 && factorOfSafety < 990) {
+  if (factorOfSafety !== null && factorOfSafety > 8) {
     score -= 5;
   }
   // Reward good specific strength
@@ -328,7 +328,7 @@ export function evaluateMaterialSuitability(
   // 8. Recommendation Summary & Trade-off Insight
   let recommendationSummary = '';
   if (overallStatus === 'pass') {
-    recommendationSummary = `Verified suitable. Satisfies all yield, rigidity, torsional, thermal, and alignment limits with ${factorOfSafety.toFixed(2)} FoS.`;
+    recommendationSummary = `Verified suitable. Satisfies all yield, rigidity, torsional, thermal, and alignment limits with ${factorOfSafety === null ? 'undefined (no load)' : factorOfSafety.toFixed(2)} FoS.`;
   } else if (overallStatus === 'warning') {
     recommendationSummary = `Conditional suitability. Governing limitation is ${governingConstraint.name.toLowerCase()} (${governingConstraint.message}).`;
   } else {

@@ -1,0 +1,814 @@
+import { randomUUID } from 'node:crypto';
+import { pgExecute, pgQuery, pgQueryOne, pgWithTransaction } from '../db/pgClient.js';
+import { getProjectByIdPg, getProjectVersionsPg } from './projectPgService.js';
+import {
+  analysisService,
+  type AnalysisExecutionInput,
+  type AnalysisRunRecord,
+} from './analysisService.js';
+import { SHAFT_STATIC_SOLVER_VERSION } from '../../src/engineering/shaftStatic/index.ts';
+import { materials as systemMaterials } from '../../src/data/materials.ts';
+import {
+  cadGenerationService,
+  CadGenerationError,
+  type CadModelRecord,
+  type ShaftGeometrySpecification,
+} from './cadGenerationService.js';
+import { generateShaftViaOcpWorker } from './cadProcessors/ocpBridge.js';
+import { storePgArtifact, readPgArtifact } from './pgArtifactStorage.js';
+import {
+  reportService,
+  ReportInputError,
+  ReportNotFoundError,
+  type SavedReportRecord,
+} from './reportService.js';
+import { pdfService } from './pdfService.js';
+
+/**
+ * Postgres core-workflow persistence slice.
+ *
+ * In Postgres mode the project -> analysis -> CAD -> report workflow reads
+ * and writes Postgres tables and durable artifact storage (Vercel Blob in
+ * production). Deterministic computation is shared with the SQLite path
+ * (analysisService.computeAnalysisRun, cadGenerationService geometry
+ * preparation, reportService snapshot compilation); only persistence
+ * differs, so results are identical across backends.
+ */
+
+function parseJsonSafe<T>(raw: unknown, fallback: T): T {
+  if (raw === null || raw === undefined) return fallback;
+  if (typeof raw !== 'string') return raw as T;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Materials (static catalog first, then PG custom materials)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function staticMaterialById(id: string): any | null {
+  const m = systemMaterials.find((x: any) => x.id === id);
+  if (!m) return null;
+  return {
+    id: m.id,
+    name: m.name,
+    category: m.category,
+    designation: m.designation,
+    condition: m.condition,
+    specification: m.specification,
+    yieldStrength: m.yieldStrength,
+    tensileStrength: m.tensileStrength,
+    elasticModulus: m.elasticModulus,
+    density: m.density,
+    poissonsRatio: m.poissonsRatio,
+    shearModulus: m.shearModulus ?? null,
+    verificationStatus: m.verificationStatus || 'unverified',
+    sourceCitation: m.sourceCitation || null,
+    sourceOrganization: null,
+    sourceId: null,
+  };
+}
+
+async function pgMaterialById(id: string): Promise<any | null> {
+  const row = await pgQueryOne('SELECT * FROM materials_catalog WHERE id = $1 LIMIT 1;', [id]).catch(() => null);
+  if (!row) return null;
+  const props = parseJsonSafe<Record<string, any>>(row.properties_json, {});
+  const elasticRaw = Number(row.elastic_modulus);
+  return {
+    id: row.id,
+    name: row.name,
+    category: row.category,
+    designation: row.designation || props.designation || null,
+    condition: row.condition || props.condition || null,
+    specification: row.specification || props.specification || null,
+    yieldStrength: Number(row.yield_strength),
+    tensileStrength: Number(row.tensile_strength),
+    // PG seed stores elastic modulus in MPa; the engine expects GPa.
+    elasticModulus: elasticRaw > 1000 ? elasticRaw / 1000 : elasticRaw,
+    density: Number(row.density),
+    poissonsRatio: row.poissons_ratio !== null && row.poissons_ratio !== undefined ? Number(row.poissons_ratio) : props.poissonsRatio ?? null,
+    shearModulus: props.shearModulus ?? null,
+    verificationStatus: row.verification_status || props.verificationStatus || 'unverified',
+    sourceCitation: props.sourceCitation || row.specification || null,
+    sourceOrganization: props.sourceOrganization || null,
+    sourceId: row.source_id || null,
+  };
+}
+
+async function buildPgMaterialResolver(input: AnalysisExecutionInput, baseParams: Record<string, any>) {
+  const candidateIds = new Set<string>();
+  const collect = (v: any) => {
+    if (typeof v === 'string' && v.trim()) candidateIds.add(v.trim());
+  };
+  collect(input.parameters?.materialId);
+  collect(baseParams.materialId);
+  collect((input.parameters as any)?.material?.materialId);
+  collect((input.parameters as any)?.material?.id);
+
+  const resolved = new Map<string, any>();
+  for (const id of candidateIds) {
+    const mat = staticMaterialById(id) || (await pgMaterialById(id));
+    if (mat) resolved.set(id, mat);
+  }
+  return (materialId: string) => resolved.get(materialId) || staticMaterialById(materialId);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Analyses
+// ─────────────────────────────────────────────────────────────────────────────
+
+function mapPgRunRow(r: any, metrics: any[] = [], parameters: any[] = []): AnalysisRunRecord {
+  const staleReasons: string[] = [];
+  if (Number(r.is_outdated) === 1) staleReasons.push('PROJECT_INPUTS_UPDATED');
+  const engineVer = r.calculation_engine_version || '2.4.0';
+  if (r.analysis_type === 'shaft_static_design' && engineVer !== SHAFT_STATIC_SOLVER_VERSION) {
+    staleReasons.push('SOLVER_VERSION_CHANGED');
+  }
+  return {
+    id: r.id,
+    projectId: r.project_id,
+    componentId: r.component_id || null,
+    componentRevision: r.component_revision || null,
+    projectVersionId: r.project_version_id || null,
+    analysisType: r.analysis_type,
+    calculationEngineVersion: engineVer,
+    calculationMethod: r.calculation_method || null,
+    source: r.source || 'deterministic_engine',
+    assumptions: parseJsonSafe(r.assumptions_json, []),
+    materialSnapshot: parseJsonSafe(r.material_snapshot, {}),
+    inputsSnapshot: parseJsonSafe(r.inputs_snapshot, {}),
+    resultsSnapshot: parseJsonSafe(r.results_snapshot, {}),
+    status: r.status,
+    isOutdated: staleReasons.length > 0,
+    isStale: staleReasons.length > 0,
+    staleReasons,
+    overallSummary: r.overall_summary || null,
+    startedAt: r.started_at,
+    completedAt: r.completed_at || null,
+    requestedBy: r.requested_by || null,
+    metrics,
+    parameters,
+  } as AnalysisRunRecord;
+}
+
+export async function getAnalysisRunByIdPg(runId: string): Promise<AnalysisRunRecord | null> {
+  const row = await pgQueryOne('SELECT * FROM analysis_runs WHERE id = $1 LIMIT 1;', [runId]);
+  if (!row) return null;
+  const metricRows = await pgQuery('SELECT * FROM analysis_results WHERE analysis_run_id = $1;', [runId]);
+  const metrics = metricRows.map((m: any) => ({
+    id: m.id,
+    resultType: m.result_type || m.metric_name,
+    resultValue: m.result_value || m.metric_value,
+    numericValue: m.numeric_value !== null && m.numeric_value !== undefined ? Number(m.numeric_value) : null,
+    unit: m.unit,
+    verificationStatus: m.verification_status || m.status || 'info',
+    resultDetails: parseJsonSafe(m.result_details, {}),
+  }));
+  const paramRows = await pgQuery('SELECT * FROM engineering_parameters WHERE analysis_run_id = $1;', [runId]);
+  const parameters = paramRows.map((p: any) => ({
+    parameterName: p.parameter_name,
+    parameterValue: parseJsonSafe(p.parameter_value, null),
+    unit: p.unit,
+    parameterCategory: p.parameter_category,
+  }));
+  return mapPgRunRow(row, metrics, parameters);
+}
+
+export async function executeAndSaveAnalysisPg(input: AnalysisExecutionInput): Promise<AnalysisRunRecord> {
+  const project = await getProjectByIdPg(input.projectId);
+  if (!project) throw new Error('Project not found');
+
+  let resolvedComponentId: string | null = null;
+  let resolvedComponentRev: string | null = input.componentRevision || null;
+  if (input.componentId) {
+    const comp = await pgQueryOne(
+      'SELECT id, active_revision FROM project_components WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL LIMIT 1;',
+      [input.componentId, input.projectId]
+    );
+    if (!comp) throw new Error('Component does not belong to this project');
+    resolvedComponentId = comp.id;
+    if (!resolvedComponentRev) resolvedComponentRev = comp.active_revision || 'Rev A';
+  }
+
+  const baseParams = project.parameters || {};
+  const resolveMaterial = await buildPgMaterialResolver(input, baseParams);
+  const run = analysisService.computeAnalysisRun(input, baseParams, resolveMaterial);
+  const versionId = input.projectVersionId || project.currentVersion || 'v1.0';
+  const requestedBy = input.requestedBy || 'user-default-owner';
+
+  const paramCats: Record<string, { cat: string; unit: string }> = {
+    diameter: { cat: 'geometry', unit: 'mm' },
+    length: { cat: 'geometry', unit: 'mm' },
+    torque: { cat: 'loading', unit: 'N·m' },
+    force: { cat: 'loading', unit: 'N' },
+    rpm: { cat: 'loading', unit: 'RPM' },
+    safetyFactor: { cat: 'criteria', unit: 'x' },
+    temperature: { cat: 'operating', unit: '°C' },
+    criterion: { cat: 'criteria', unit: '' },
+    materialId: { cat: 'material', unit: '' },
+  };
+
+  await pgWithTransaction(async (client) => {
+    await client.query(
+      `INSERT INTO analysis_runs (
+         id, project_id, component_id, component_revision, project_version_id, analysis_type,
+         calculation_engine_version, calculation_method, source, assumptions_json,
+         material_snapshot, inputs_snapshot, results_snapshot, status, is_outdated,
+         overall_summary, started_at, completed_at, requested_by
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 0, $15, $16, $17, $18);`,
+      [
+        run.runId,
+        input.projectId,
+        resolvedComponentId,
+        resolvedComponentRev,
+        versionId,
+        run.analysisType,
+        run.engineVersion,
+        run.calcMethod,
+        run.source,
+        JSON.stringify(run.assumptions),
+        JSON.stringify(run.materialSnapshot),
+        JSON.stringify(run.params),
+        JSON.stringify(run.computed),
+        run.status,
+        run.summary,
+        run.startedAt,
+        run.completedAt,
+        requestedBy,
+      ]
+    );
+
+    for (const m of run.metricRows) {
+      await client.query(
+        `INSERT INTO analysis_results (
+           id, analysis_run_id, metric_name, metric_value, result_type, result_value,
+           numeric_value, unit, status, verification_status, result_details, summary, created_at
+         ) VALUES ($1, $2, $3, $4, $3, $4, $5, $6, $7, $7, $8, $9, $10);`,
+        [
+          `ares-${randomUUID().slice(0, 12)}`,
+          run.runId,
+          m.type,
+          m.value,
+          m.numeric,
+          m.unit,
+          m.verification,
+          JSON.stringify(m.details),
+          null,
+          run.completedAt,
+        ]
+      );
+    }
+
+    for (const [k, v] of Object.entries(run.params)) {
+      if (v === undefined) continue;
+      const meta = paramCats[k] || { cat: 'general', unit: '' };
+      await client.query(
+        `INSERT INTO engineering_parameters (id, analysis_run_id, parameter_name, parameter_value, unit, parameter_category)
+         VALUES ($1, $2, $3, $4, $5, $6);`,
+        [`epar-${randomUUID().slice(0, 12)}`, run.runId, k, JSON.stringify(v) ?? 'null', meta.unit, meta.cat]
+      );
+    }
+
+    await client.query(
+      `INSERT INTO audit_logs (id, user_id, project_id, action_type, entity_type, entity_id, action_summary, metadata_json, timestamp, source)
+       VALUES ($1, $2, $3, 'analysis_executed', 'analysis_run', $4, $5, $6, $7, 'api');`,
+      [
+        `aud-${randomUUID()}`,
+        requestedBy,
+        input.projectId,
+        run.runId,
+        `Executed ${run.analysisType} analysis (${run.status.toUpperCase()}): ${run.summary}`,
+        JSON.stringify({ analysisType: run.analysisType, status: run.status }),
+        run.completedAt,
+      ]
+    );
+  });
+
+  const saved = await getAnalysisRunByIdPg(run.runId);
+  if (!saved) throw new Error('Analysis run was not persisted');
+  return saved;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CAD models
+// ─────────────────────────────────────────────────────────────────────────────
+
+function mapPgCadRow(row: any): CadModelRecord {
+  const geometrySpec = parseJsonSafe(row.geometry_spec, {
+    geometryType: 'solid_shaft',
+    unit: 'mm',
+    sections: [],
+    sourceAnalysisRunId: row.analysis_run_id || '',
+  });
+  const validationReport = parseJsonSafe<Record<string, any>>(row.validation_report, {});
+  const boundingBox = parseJsonSafe<Record<string, any>>(row.bounding_box, {});
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    componentId: row.component_id || null,
+    analysisRunId: row.analysis_run_id || '',
+    projectVersionId: row.project_version_id || null,
+    revisionCode: row.revision_code || 'CAD-REV-1',
+    modelFormat: 'STEP',
+    geometryType: 'solid_shaft',
+    geometrySpec: geometrySpec as ShaftGeometrySpecification,
+    fileId: row.file_id || '',
+    tessellationFileId: row.tessellation_file_id || '',
+    checksum: row.checksum || '',
+    stlFileId: row.stl_file_id || validationReport.stlFileId || null,
+    stlChecksum: row.stl_checksum || validationReport.stlChecksum || null,
+    validationStatus: (row.validation_status || 'PENDING') as CadModelRecord['validationStatus'],
+    validationReport,
+    kernelVersion: row.kernel_version || 'OCP',
+    volumeMm3: Number(row.volume_mm3) || 0,
+    boundingBox,
+    status: row.status || 'ACTIVE',
+    createdBy: row.created_by || null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    stepDownloadUrl: `/api/projects/${row.project_id}/cad-models/${row.id}/step`,
+    stlDownloadUrl: row.stl_file_id || validationReport.stlFileId ? `/api/projects/${row.project_id}/cad-models/${row.id}/stl` : null,
+  };
+}
+
+export async function listCadModelsPg(projectId: string): Promise<CadModelRecord[]> {
+  const rows = await pgQuery('SELECT * FROM cad_models WHERE project_id = $1 ORDER BY created_at DESC;', [projectId]);
+  return rows.map(mapPgCadRow);
+}
+
+export async function getCadModelPg(
+  projectId: string,
+  modelId: string,
+  includeTessellation = true
+): Promise<CadModelRecord | null> {
+  const row = await pgQueryOne('SELECT * FROM cad_models WHERE id = $1 AND project_id = $2 LIMIT 1;', [modelId, projectId]);
+  if (!row) return null;
+  const mapped = mapPgCadRow(row);
+  if (includeTessellation && mapped.tessellationFileId) {
+    try {
+      const { buffer } = await readPgArtifact(mapped.tessellationFileId);
+      mapped.tessellationPayload = JSON.parse(buffer.toString('utf8'));
+    } catch {
+      mapped.tessellationPayload = null;
+    }
+  }
+  return mapped;
+}
+
+export async function generateShaftCadModelPg(input: {
+  projectId: string;
+  analysisRunId?: string | null;
+  componentId?: string | null;
+  geometrySpec?: Partial<ShaftGeometrySpecification>;
+  requestedBy?: string;
+}): Promise<CadModelRecord> {
+  const project = await getProjectByIdPg(input.projectId);
+  if (!project) {
+    throw new CadGenerationError('PROJECT_NOT_FOUND', 404, `Project '${input.projectId}' not found.`);
+  }
+
+  const analysisRunId = input.analysisRunId?.trim() || null;
+  let run: AnalysisRunRecord | null = null;
+  if (analysisRunId) {
+    run = await getAnalysisRunByIdPg(analysisRunId);
+    if (!run || run.projectId !== input.projectId) {
+      throw new CadGenerationError(
+        'ANALYSIS_RUN_NOT_FOUND',
+        404,
+        `Analysis run '${analysisRunId}' was not found for project '${input.projectId}'.`
+      );
+    }
+    if (run.status === 'fail' || run.status === 'error') {
+      throw new CadGenerationError(
+        'CALCULATION_FAILED',
+        400,
+        `Cannot generate authoritative CAD model from failed analysis run '${analysisRunId}' (status: ${run.status}). Revise design parameters and re-run analysis first.`
+      );
+    }
+    if (!run.inputsSnapshot || !run.resultsSnapshot || Object.keys(run.resultsSnapshot).length === 0) {
+      throw new CadGenerationError(
+        'INPUT_INCOMPLETE',
+        400,
+        `Analysis run '${analysisRunId}' does not contain complete persisted calculation snapshots.`
+      );
+    }
+  }
+
+  const prepared = cadGenerationService.prepareGeometrySpec(input, project, run);
+
+  let ocpResult;
+  try {
+    ocpResult = await generateShaftViaOcpWorker({
+      geometryType: 'solid_shaft',
+      unit: 'mm',
+      sections: prepared.validatedSections,
+      features: prepared.normalizedSpec.features || [],
+    });
+  } catch (err: any) {
+    throw new CadGenerationError('CAD_KERNEL_EXECUTION_ERROR', 500, err?.message || 'OpenCASCADE geometry worker failed to execute.');
+  }
+
+  const { stepBuffer, stlBuffer, meshBuffer, viewerPayload, validationReport } =
+    cadGenerationService.buildValidatedCadArtifacts(ocpResult);
+
+  const countRow = await pgQueryOne<{ c: string }>('SELECT COUNT(*)::text AS c FROM cad_models WHERE project_id = $1;', [
+    input.projectId,
+  ]);
+  const revisionCode = `CAD-REV-${Number(countRow?.c || 0) + 1}`;
+  const modelId = `cad-${randomUUID().slice(0, 12)}`;
+  const now = new Date().toISOString();
+  const uploadedBy = input.requestedBy || 'system';
+
+  const stepFile = await storePgArtifact({
+    projectId: input.projectId,
+    componentId: input.componentId || run?.componentId || null,
+    componentRevision: run?.componentRevision || null,
+    category: 'cad',
+    originalFilename: `shaft-${input.projectId}-${revisionCode}.step`,
+    buffer: stepBuffer,
+    mimeType: 'application/step',
+    uploadedBy,
+  });
+  const stlFile = await storePgArtifact({
+    projectId: input.projectId,
+    componentId: input.componentId || run?.componentId || null,
+    componentRevision: run?.componentRevision || null,
+    category: 'cad',
+    originalFilename: `shaft-${input.projectId}-${revisionCode}.stl`,
+    buffer: stlBuffer,
+    mimeType: 'model/stl',
+    uploadedBy,
+  });
+  (validationReport as any).stlFileId = stlFile.id;
+  (validationReport as any).stlChecksum = stlFile.checksum;
+  const meshFile = await storePgArtifact({
+    projectId: input.projectId,
+    componentId: input.componentId || run?.componentId || null,
+    componentRevision: run?.componentRevision || null,
+    category: 'cad',
+    originalFilename: `shaft-${input.projectId}-${revisionCode}.mesh.json`,
+    buffer: meshBuffer,
+    mimeType: 'application/json',
+    uploadedBy,
+  });
+
+  await pgWithTransaction(async (client) => {
+    await client.query(
+      `INSERT INTO cad_models (
+         id, project_id, project_version_id, component_id, analysis_run_id,
+         revision_code, model_format, geometry_type, geometry_spec,
+         file_id, tessellation_file_id, checksum, stl_file_id, stl_checksum,
+         validation_status, validation_report, kernel_version,
+         volume_mm3, bounding_box, status, created_by, created_at, updated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, 'STEP', 'solid_shaft', $7, $8, $9, $10, $11, $12, 'VALIDATED', $13, $14, $15, $16, 'ACTIVE', $17, $18, $18);`,
+      [
+        modelId,
+        input.projectId,
+        run?.projectVersionId || project.currentVersion || 'v1.0',
+        input.componentId || run?.componentId || null,
+        analysisRunId,
+        revisionCode,
+        JSON.stringify(prepared.normalizedSpec),
+        stepFile.id,
+        meshFile.id,
+        stepFile.checksum,
+        stlFile.id,
+        stlFile.checksum,
+        JSON.stringify(validationReport),
+        ocpResult.kernelVersion || 'OCP',
+        ocpResult.volumeMm3 ?? null,
+        JSON.stringify(ocpResult.boundingBox || {}),
+        uploadedBy,
+        now,
+      ]
+    );
+    await client.query(
+      `INSERT INTO audit_logs (id, user_id, project_id, action_type, entity_type, entity_id, action_summary, metadata_json, timestamp, source)
+       VALUES ($1, $2, $3, 'cad.model_generated', 'cad_model', $4, $5, $6, $7, 'api');`,
+      [
+        `aud-${randomUUID()}`,
+        uploadedBy,
+        input.projectId,
+        modelId,
+        `Generated OpenCASCADE B-Rep shaft model ${revisionCode} (V=${ocpResult.volumeMm3} mm³) from analysis ${analysisRunId}`,
+        JSON.stringify({
+          analysisRunId,
+          revisionCode,
+          volumeMm3: ocpResult.volumeMm3,
+          stepFileId: stepFile.id,
+          checksum: stepFile.checksum,
+          stlFileId: stlFile.id,
+          stlChecksum: stlFile.checksum,
+          stlTriangleCount: ocpResult.stlExport?.triangleCount ?? null,
+        }),
+        now,
+      ]
+    );
+  });
+
+  const created = await getCadModelPg(input.projectId, modelId, false);
+  if (!created) throw new Error('CAD model was not persisted');
+  return { ...created, warnings: prepared.warnings, tessellationPayload: viewerPayload };
+}
+
+export async function getCadModelStepFilePg(projectId: string, modelId: string) {
+  const model = await getCadModelPg(projectId, modelId, false);
+  if (!model || !model.fileId) {
+    throw new CadGenerationError('CAD_MODEL_NOT_FOUND', 404, 'CAD model or STEP artifact not found.');
+  }
+  return readPgArtifact(model.fileId);
+}
+
+export async function getCadModelStlFilePg(projectId: string, modelId: string) {
+  const model = await getCadModelPg(projectId, modelId, false);
+  if (!model) {
+    throw new CadGenerationError('CAD_MODEL_NOT_FOUND', 404, 'CAD model not found.');
+  }
+  if (!model.stlFileId) {
+    throw new CadGenerationError(
+      'STL_ARTIFACT_NOT_FOUND',
+      404,
+      'STL artifact not found for this CAD model. Regenerate the CAD model to create a verified STL export.'
+    );
+  }
+  return readPgArtifact(model.stlFileId);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Reports
+// ─────────────────────────────────────────────────────────────────────────────
+
+function mapPgReportRow(row: any): SavedReportRecord {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    analysisRunId: row.analysis_run_id || null,
+    projectVersionId: row.project_version_id || null,
+    reportName: row.report_name,
+    reportType: row.report_type,
+    reportNumber: row.report_number,
+    version: Number(row.version) || 1,
+    fileId: row.file_id || null,
+    jsonFileId: row.json_file_id || null,
+    checksum: row.checksum || null,
+    generationStatus: row.generation_status || 'completed',
+    aiAssisted: Number(row.ai_assisted) === 1,
+    generatedBy: row.generated_by || 'system',
+    generatedAt: row.generated_at,
+    downloadUrl: `/api/projects/${row.project_id}/reports/${row.id}/download`,
+    resultsSnapshot: parseJsonSafe(row.results_snapshot, {}),
+  };
+}
+
+export async function getReportByIdPg(reportId: string): Promise<SavedReportRecord | null> {
+  const row = await pgQueryOne('SELECT * FROM reports WHERE id = $1 LIMIT 1;', [reportId]);
+  return row ? mapPgReportRow(row) : null;
+}
+
+export async function generateReportPg(
+  projectId: string,
+  options: { analysisRunId?: string; generatedBy?: string; aiAssisted?: boolean } = {}
+) {
+  const project = await getProjectByIdPg(projectId);
+  if (!project) throw new ReportNotFoundError(`Project '${projectId}' not found.`);
+  const analysisRunId = options.analysisRunId?.trim();
+  if (!analysisRunId) {
+    throw new ReportInputError('Explicit analysisRunId is required to compile an authoritative engineering report.');
+  }
+  const run = await getAnalysisRunByIdPg(analysisRunId);
+  if (!run) throw new ReportNotFoundError(`Analysis run '${analysisRunId}' not found.`);
+  if (run.projectId !== projectId) {
+    throw new ReportNotFoundError(`Analysis run '${analysisRunId}' does not belong to project '${projectId}'.`);
+  }
+
+  const versions = await getProjectVersionsPg(projectId);
+  const reportData = reportService.compileProjectReportFromSnapshot(project, run, versions);
+
+  if (
+    (reportData.calculations.factorOfSafety !== null && !Number.isFinite(reportData.calculations.factorOfSafety)) ||
+    !Number.isFinite(reportData.calculations.equivalentStressMPa) ||
+    !Number.isFinite(reportData.calculations.maxDeflectionMm)
+  ) {
+    throw new Error('Engineering calculations did not yield finite results; report generation aborted.');
+  }
+
+  const generatedBy = options.generatedBy || 'user-default-owner';
+  const now = new Date().toISOString();
+  const reportId = `rpt-${randomUUID().slice(0, 12)}`;
+  const { buffer: pdfBuffer } = pdfService.generateReportPdfBuffer(reportData);
+  const jsonBuffer = Buffer.from(JSON.stringify({ reportId, reportGeneratedAt: now, ...reportData }, null, 2), 'utf8');
+  const pdfFilename = `Engineering-Report-${reportData.projectId}-${reportData.revision}.pdf`;
+  const jsonFilename = `Engineering-Report-${reportData.projectId}-${reportData.revision}.json`;
+
+  const pdfFile = await storePgArtifact({
+    projectId,
+    category: 'reports',
+    originalFilename: pdfFilename,
+    buffer: pdfBuffer,
+    mimeType: 'application/pdf',
+    uploadedBy: generatedBy,
+  });
+  const jsonFile = await storePgArtifact({
+    projectId,
+    category: 'reports',
+    originalFilename: jsonFilename,
+    buffer: jsonBuffer,
+    mimeType: 'application/json',
+    uploadedBy: generatedBy,
+  });
+
+  const verRow = await pgQueryOne<{ m: string }>('SELECT COALESCE(MAX(version), 0)::text AS m FROM reports WHERE project_id = $1;', [
+    projectId,
+  ]);
+  const nextVersion = Number(verRow?.m || 0) + 1;
+  const reportNumber = `RPT-${projectId.replace(/^proj-/, '').slice(0, 8).toUpperCase()}-V${nextVersion}`;
+  const reportType = options.aiAssisted ? 'AI_ASSISTED' : 'PDF_ENGINEERING';
+
+  await pgWithTransaction(async (client) => {
+    await client.query(
+      `INSERT INTO reports (
+         id, project_id, analysis_run_id, project_version_id, report_name, report_type,
+         report_number, version, file_id, json_file_id,
+         inputs_snapshot, material_snapshot, results_snapshot, standards_snapshot,
+         calculation_engine_version, generation_status, ai_assisted, checksum, generated_by, generated_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'completed', $16, $17, $18, $19);`,
+      [
+        reportId,
+        projectId,
+        reportData.traceability.analysisRunId || null,
+        reportData.revision,
+        `${reportData.projectName} - Engineering Design Report (v${nextVersion})`,
+        reportType,
+        reportNumber,
+        nextVersion,
+        pdfFile.id,
+        jsonFile.id,
+        JSON.stringify(reportData.designRequirements),
+        JSON.stringify(reportData.material),
+        JSON.stringify({
+          ...reportData.calculations,
+          overallStatus: reportData.verification.overallStatus,
+          passedCount: reportData.verification.passedCount,
+          failedCount: reportData.verification.failedCount,
+          traceability: reportData.traceability,
+        }),
+        JSON.stringify(reportData.verification.checks.map((c) => c.standardReference)),
+        reportData.traceability.solverVersion || '2.4.0',
+        options.aiAssisted ? 1 : 0,
+        pdfFile.checksum,
+        generatedBy,
+        now,
+      ]
+    );
+    await client.query(
+      `INSERT INTO audit_logs (id, user_id, project_id, action_type, entity_type, entity_id, action_summary, metadata_json, timestamp, source)
+       VALUES ($1, $2, $3, 'report_generated', 'report', $4, $5, $6, $7, 'api');`,
+      [
+        `aud-${randomUUID()}`,
+        generatedBy,
+        projectId,
+        reportId,
+        `Generated engineering PDF report ${reportNumber} (${reportData.verification.overallStatus})`,
+        JSON.stringify({
+          reportId,
+          fileId: pdfFile.id,
+          checksum: pdfFile.checksum,
+          factorOfSafety: reportData.calculations.factorOfSafety,
+        }),
+        now,
+      ]
+    );
+  });
+
+  const savedReport = await getReportByIdPg(reportId);
+  if (!savedReport) throw new Error('Report was not persisted');
+  return {
+    reportId,
+    report: savedReport,
+    reportData,
+    jsonDocumentId: jsonFile.id,
+    pdfDocumentId: pdfFile.id,
+    pdfFileId: pdfFile.id,
+    jsonFileId: jsonFile.id,
+    pdfFilePath: pdfFile.storagePath,
+    pdfDownloadUrl: savedReport.downloadUrl,
+    reportDownloadUrl: savedReport.downloadUrl,
+  };
+}
+
+export async function readReportArtifactPg(projectId: string, reportId: string, format: string) {
+  const report = await getReportByIdPg(reportId);
+  const targetFileId = format === 'json' ? report?.jsonFileId : report?.fileId;
+  if (!report || report.projectId !== projectId || !targetFileId) return null;
+  const { file, buffer } = await readPgArtifact(targetFileId);
+  return { report, file, buffer };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Project history dossier (Postgres)
+// ─────────────────────────────────────────────────────────────────────────────
+
+export async function getProjectHistoryPg(projectId: string) {
+  const project = await getProjectByIdPg(projectId, true);
+  if (!project) return null;
+
+  const { getProjectComponentsPg, listComponentRevisionsPg, getProjectReportsPg, getProjectConversationsPg } =
+    await import('./projectPgService.js');
+  const components = await getProjectComponentsPg(projectId);
+  const componentRevisions: any[] = [];
+  for (const c of components) {
+    const revs = await listComponentRevisionsPg(projectId, c.id);
+    componentRevisions.push(...revs);
+  }
+  const designVersions = await getProjectVersionsPg(projectId);
+  const filesRaw = await pgQuery('SELECT * FROM files WHERE project_id = $1 AND deleted_at IS NULL ORDER BY created_at DESC;', [projectId]);
+  const files = filesRaw.map((f: any) => ({
+    id: f.id,
+    projectId: f.project_id,
+    componentId: f.component_id || null,
+    componentRevision: f.component_revision || null,
+    originalFilename: f.original_filename,
+    storedFilename: f.stored_filename,
+    fileType: f.file_type,
+    mimeType: f.mime_type,
+    fileSize: Number(f.file_size) || 0,
+    storagePath: f.storage_path,
+    checksum: f.checksum,
+    category: f.category,
+    formatCategory: f.category,
+    processingStatus: 'stored',
+    uploadedBy: f.uploaded_by,
+    createdAt: f.created_at,
+  }));
+  const runRows = await pgQuery('SELECT * FROM analysis_runs WHERE project_id = $1 ORDER BY started_at DESC;', [projectId]);
+  const { mapPgAnalysisRow } = await import('./projectPgService.js');
+  const analysisRuns = runRows.map(mapPgAnalysisRow);
+  const reports = await getProjectReportsPg(projectId);
+  const conversationsRaw = await getProjectConversationsPg(projectId);
+  const conversations = conversationsRaw.map((c: any) => ({
+    id: c.id,
+    title: c.title,
+    userId: c.userId || null,
+    activeComponentId: null,
+    componentRevision: null,
+    lastAgentExecutionId: null,
+    createdAt: c.createdAt,
+    updatedAt: c.updatedAt || c.createdAt,
+    messageCount: c.messageCount ?? 0,
+  }));
+  const auditRows = await pgQuery(
+    'SELECT * FROM audit_logs WHERE project_id = $1 ORDER BY timestamp DESC LIMIT 100;',
+    [projectId]
+  );
+  const auditLogs = auditRows.map((a: any) => ({
+    id: a.id,
+    userId: a.user_id,
+    projectId: a.project_id,
+    actionType: a.action_type,
+    entityType: a.entity_type,
+    entityId: a.entity_id,
+    actionSummary: a.action_summary,
+    metadata: parseJsonSafe(a.metadata_json, {}),
+    timestamp: a.timestamp,
+    source: a.source,
+  }));
+
+  return {
+    project,
+    components,
+    componentRevisions,
+    designVersions,
+    files,
+    analysisRuns,
+    dfmInspections: [],
+    camInspections: [],
+    processPlans: [],
+    simulations: [],
+    reports,
+    conversations,
+    agentExecutions: [],
+    agenticWorkflows: [],
+    approvals: [],
+    auditLogs,
+    summaryCounts: {
+      components: components.length,
+      componentRevisions: componentRevisions.length,
+      designVersions: designVersions.length,
+      files: files.length,
+      analysisRuns: analysisRuns.length,
+      dfmInspections: 0,
+      camInspections: 0,
+      processPlans: 0,
+      simulations: 0,
+      reports: reports.length,
+      conversations: conversations.length,
+      agentExecutions: 0,
+      agenticWorkflows: 0,
+      approvals: 0,
+      auditLogs: auditLogs.length,
+    },
+  };
+}

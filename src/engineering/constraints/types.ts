@@ -31,7 +31,7 @@ export interface MaterialSuitabilityEvaluation {
   centerDeflectionMm: number;
   bearingSlopeRad: number;
   vonMisesStressMPa: number;
-  factorOfSafety: number;
+  factorOfSafety: number | null;
   relativeWeightVsBaselinePercent: number; // relative to active material (%)
   governingConstraint: ConstraintResult;
   allConstraints: ConstraintResult[];

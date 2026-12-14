@@ -40,6 +40,7 @@ import {
   fetchProjectCadModelsApi,
   fetchCadModelByIdApi,
   downloadCadModelStepApi,
+  downloadCadModelStlApi,
   type CadModelDTO,
 } from '../services/cadModelsApi';
 import { EngineeringDrawingWorkspace } from '../components/drawing/EngineeringDrawingWorkspace';
@@ -147,6 +148,7 @@ export default function DesignWorkspacePage() {
   const [activeCadModel, setActiveCadModel] = useState<CadModelDTO | null>(null);
   const [isGeneratingCad, setIsGeneratingCad] = useState(false);
   const [isExportingStep, setIsExportingStep] = useState(false);
+  const [isExportingStl, setIsExportingStl] = useState(false);
   const [cadError, setCadError] = useState<string | null>(null);
   const [selectedFeatureId, setSelectedFeatureId] = useState<string | null>(null);
 
@@ -241,6 +243,27 @@ export default function DesignWorkspacePage() {
       setCadError(err?.message || 'STEP export failed.');
     } finally {
       setIsExportingStep(false);
+    }
+  }, [activeProject?.id, activeCadModel]);
+
+  const handleExportStl = useCallback(async () => {
+    if (!activeProject?.id || !activeCadModel) return;
+    if (!activeCadModel.stlDownloadUrl && !activeCadModel.stlFileId) {
+      setCadError('STL export is not available for this CAD revision. Regenerate the CAD model to create a verified STL export.');
+      return;
+    }
+    setIsExportingStl(true);
+    setCadError(null);
+    try {
+      await downloadCadModelStlApi(
+        activeProject.id,
+        activeCadModel.id,
+        `shaft-${activeProject.id}-${activeCadModel.revisionCode}.stl`
+                    );
+    } catch (err: any) {
+      setCadError(err?.message || 'STL export failed.');
+    } finally {
+      setIsExportingStl(false);
     }
   }, [activeProject?.id, activeCadModel]);
 
@@ -531,6 +554,16 @@ export default function DesignWorkspacePage() {
                     >
                       {isExportingStep ? <Loader2 size={11} className="animate-spin" /> : <Download size={11} />}
                       <span>Export STEP</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExportStl}
+                      disabled={isExportingStl || (!activeCadModel.stlDownloadUrl && !activeCadModel.stlFileId)}
+                      title={!activeCadModel.stlDownloadUrl && !activeCadModel.stlFileId ? 'Regenerate this CAD model to create a verified STL export' : 'Download verified binary STL (mm)'}
+                      className="px-2.5 py-1 rounded-[5px] bg-white hover:bg-[#F1F5F9] dark:bg-[#101A2B] dark:hover:bg-[#1E293B] text-[#0F172A] dark:text-[#F0F4FA] border border-[#CBD5E1] dark:border-[#334155] font-semibold flex items-center gap-1 shrink-0 disabled:opacity-50"
+                    >
+                      {isExportingStl ? <Loader2 size={11} className="animate-spin" /> : <Download size={11} />}
+                      <span>Export STL</span>
                     </button>
                   </div>
                 )}
@@ -849,7 +882,7 @@ export default function DesignWorkspacePage() {
                     </div>
                     <div className="flex justify-between">
                       <span className="text-[#64748B]">Actual FoS:</span>
-                      <strong className={statusColor}>{fos.toFixed(2)}×</strong>
+                      <strong className={statusColor}>{fos === null ? 'n/a (no load)' : `${fos.toFixed(2)}×`}</strong>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-[#64748B]">Deflection:</span>
@@ -984,7 +1017,7 @@ export default function DesignWorkspacePage() {
             title={
               !latestValidAnalysis
                 ? 'Run a valid analysis first to generate OpenCASCADE CAD geometry'
-                : 'Generate validated B-Rep solid shaft & STEP export via OpenCASCADE'
+                : 'Generate validated B-Rep solid shaft with STEP & STL exports via OpenCASCADE'
             }
           >
             {isGeneratingCad ? (
@@ -1102,7 +1135,7 @@ export default function DesignWorkspacePage() {
                       strokeWidth="5"
                       strokeDasharray={2 * Math.PI * 22}
                       strokeDashoffset={
-                        2 * Math.PI * 22 * (1 - Math.min(fos / Math.max(designParams.safetyFactor * 2, 1), 1))
+                        2 * Math.PI * 22 * (1 - Math.min((fos ?? 0) / Math.max(designParams.safetyFactor * 2, 1), 1))
                       }
                       strokeLinecap="round"
                     />
@@ -1110,11 +1143,11 @@ export default function DesignWorkspacePage() {
                   <div className="absolute inset-0 flex items-center justify-center px-1">
                     <span
                       className={`font-bold font-mono tabular-nums ${statusColor} ${
-                        fos >= 100 ? 'text-[10px]' : fos >= 10 ? 'text-[12px]' : 'text-[13px]'
+                        (fos ?? 0) >= 100 ? 'text-[10px]' : (fos ?? 0) >= 10 ? 'text-[12px]' : 'text-[13px]'
                       }`}
-                      title={hasInvalidInputs ? 'Invalid inputs' : `Factor of Safety: ${fos.toFixed(2)}×`}
+                      title={hasInvalidInputs ? 'Invalid inputs' : fos === null ? 'Factor of Safety: undefined (no load)' : `Factor of Safety: ${fos.toFixed(2)}×`}
                     >
-                      {hasInvalidInputs ? '—' : fos > 999 ? '999+' : fos >= 100 ? fos.toFixed(0) : fos.toFixed(2)}
+                      {hasInvalidInputs || fos === null ? '—' : fos >= 100 ? fos.toFixed(0) : fos.toFixed(2)}
                     </span>
                   </div>
                 </div>
@@ -1581,7 +1614,7 @@ export default function DesignWorkspacePage() {
                     Engineering Verification Summary — {statusText}
                   </h4>
                   <p className="text-[11px] text-[#64748B]">
-                    {activeProject?.name || 'Active Design'}: FoS {fos.toFixed(2)}× · σeq {equivalentStress.toFixed(1)} MPa · δ {deflectionCalc.result.maxDeflectionMm.toFixed(3)} mm
+                    {activeProject?.name || 'Active Design'}: FoS {fos === null ? 'n/a (no load)' : `${fos.toFixed(2)}×`} · σeq {equivalentStress.toFixed(1)} MPa · δ {deflectionCalc.result.maxDeflectionMm.toFixed(3)} mm
                   </p>
                 </div>
               </div>

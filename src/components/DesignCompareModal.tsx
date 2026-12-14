@@ -94,10 +94,10 @@ export default function DesignCompareModal() {
   const weightB = altMaterial.density * volB;
 
   const weightDeltaPercent = weightA > 0 ? (((weightB - weightA) / weightA) * 100).toFixed(1) : '0.0';
-  const fosDelta = (
-    analysisB.combinedStress.result.factorOfSafety -
-    analysisA.combinedStress.result.factorOfSafety
-  ).toFixed(2);
+  const fosA = analysisA.combinedStress.result.factorOfSafety;
+  const fosB = analysisB.combinedStress.result.factorOfSafety;
+  const fmtFoS = (v: number | null) => (v === null ? 'n/a (no load)' : `${v.toFixed(2)}x`);
+  const fosDelta = fosA === null || fosB === null ? 'n/a' : (fosB - fosA).toFixed(2);
 
   const handleApplyConfigB = () => {
     setDesignParams({
@@ -147,7 +147,7 @@ export default function DesignCompareModal() {
                 Config A (Working Model)
               </span>
               <Badge variant={analysisA.overallStatus === 'fail' ? 'critical' : analysisA.overallStatus}>
-                FoS {analysisA.combinedStress.result.factorOfSafety.toFixed(2)}x
+                FoS {fmtFoS(fosA)}
               </Badge>
             </div>
             <div className="text-sm font-mono font-bold text-[#172033] dark:text-white mb-0.5 tabular-nums">
@@ -165,7 +165,7 @@ export default function DesignCompareModal() {
                 Config B (Candidate)
               </span>
               <Badge variant={analysisB.overallStatus === 'fail' ? 'critical' : analysisB.overallStatus}>
-                FoS {analysisB.combinedStress.result.factorOfSafety.toFixed(2)}x
+                FoS {fmtFoS(fosB)}
               </Badge>
             </div>
 
@@ -296,10 +296,10 @@ export default function DesignCompareModal() {
               <tr>
                 <td className="py-2 px-3 text-[#172033] dark:text-white font-medium">Factor of Safety (FoS)</td>
                 <td className="py-2 px-3 font-bold text-[#172033] dark:text-white">
-                  {analysisA.combinedStress.result.factorOfSafety.toFixed(2)}x
+                  {fmtFoS(fosA)}
                 </td>
                 <td className="py-2 px-3 font-bold text-[#2563EB]">
-                  {analysisB.combinedStress.result.factorOfSafety.toFixed(2)}x
+                  {fmtFoS(fosB)}
                 </td>
                 <td className="py-2 px-3 font-bold text-[#64748B] dark:text-[#94A3B8]">
                   {Number(fosDelta) > 0 ? `+${fosDelta}` : fosDelta}x

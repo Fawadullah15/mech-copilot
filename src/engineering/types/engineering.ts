@@ -40,6 +40,12 @@ export interface TorsionCalculationInputs {
   diameter: ValueWithUnit<LengthUnit> | number; // default mm if number
   yieldStrength?: ValueWithUnit<StressUnit> | number; // default MPa if number
   targetSafetyFactor?: number;
+  /** Shaft length for angle-of-twist evaluation. Twist is only computed when both length and shear modulus are explicitly provided. */
+  lengthMm?: number;
+  /** Shear modulus G in GPa, from the selected material record or explicit user input. Never defaulted. */
+  shearModulusGPa?: number;
+  /** Provenance label for the shear modulus value (e.g. material catalog id). */
+  shearModulusSource?: string;
 }
 
 export interface TorsionResultData {
@@ -52,6 +58,13 @@ export interface TorsionResultData {
   allowableShearStressMPa?: number; // MPa
   minRequiredDiameterMm?: number; // mm
   stressRatio?: number;
+  /** Yield criterion behind allowableShearStressMPa: Tresca, tau_allow = Sy / (2n). */
+  allowableCriterion?: 'Tresca';
+  angleOfTwistRad?: number;
+  angleOfTwistDeg?: number;
+  twistPerMeterDeg?: number;
+  shearModulusGPa?: number;
+  shearModulusSource?: string;
 }
 
 export interface BendingCalculationInputs {
@@ -59,7 +72,17 @@ export interface BendingCalculationInputs {
   force?: ValueWithUnit<ForceUnit> | number; // N (if computing from central point load)
   length?: ValueWithUnit<LengthUnit> | number; // mm (if computing from central point load)
   diameter: ValueWithUnit<LengthUnit> | number; // mm
+  /**
+   * Legacy field. When targetSafetyFactor is also provided this value is the
+   * material yield strength Sy and the allowable stress is Sy / n. When no
+   * targetSafetyFactor is provided it is treated as the allowable stress
+   * directly (deprecated; prefer yieldStrength + targetSafetyFactor).
+   */
   allowableYieldStrength?: ValueWithUnit<StressUnit> | number; // MPa
+  /** Material yield strength Sy in MPa. Allowable stress = Sy / targetSafetyFactor. */
+  yieldStrength?: ValueWithUnit<StressUnit> | number; // MPa
+  /** Required factor of safety against yield. Required for a pass/fail bending verdict. */
+  targetSafetyFactor?: number;
 }
 
 export interface BendingResultData {
@@ -90,8 +113,9 @@ export interface CombinedStressResultData {
   maxShearStressMPa: number;
   equivalentStressMPa: number;
   allowableStressMPa: number;
-  factorOfSafety: number;
-  marginPercent: number;
+  /** Null when equivalent stress is zero: FoS is undefined for an unloaded shaft, never a sentinel number. */
+  factorOfSafety: number | null;
+  marginPercent: number | null;
 }
 
 export interface SafetyFactorInputs {
@@ -102,9 +126,10 @@ export interface SafetyFactorInputs {
 }
 
 export interface SafetyFactorResultData {
-  factorOfSafety: number;
+  /** Null when applied stress is zero or inputs are invalid: FoS is undefined, never a sentinel number. */
+  factorOfSafety: number | null;
   targetFactorOfSafety: number;
-  marginPercent: number;
+  marginPercent: number | null;
   allowableStressMPa: number;
   appliedStressMPa: number;
   type: 'yield' | 'fatigue';
@@ -154,6 +179,9 @@ export interface CompositeShaftAnalysisInputs {
   operatingTempC: number;
   criterion?: YieldCriterion;
   deflectionLimitRatio?: number;
+  /** Shear modulus G in GPa from the selected material. Angle of twist is omitted (with a warning) when absent. */
+  shearModulusGPa?: number;
+  shearModulusSource?: string;
 }
 
 export interface CompositeShaftAnalysisResult {
@@ -171,6 +199,10 @@ export interface CompositeShaftAnalysisResult {
   deflectionGovernedDiameterMm?: number;
   governingConstraint?: 'torsion_stress' | 'combined_stress' | 'deflection_stiffness';
   bisectionIterations?: number;
+  /** Angle of twist over the shaft length, when a shear modulus was explicitly provided. */
+  angleOfTwistDeg?: number | null;
+  /** Composite results are preliminary static checks until every validation requirement passes. */
+  validationStatus: 'PRELIMINARY';
 }
 
 export interface SolveMinimumDiameterInputs {

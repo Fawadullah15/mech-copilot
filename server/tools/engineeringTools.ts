@@ -162,11 +162,11 @@ export const retrieveProjectReportsSchema = z.object({
 export const createShaftSchema = z.object({
   diameterMm: z.number().positive().describe('Shaft diameter in millimeters (10 - 500 mm)'),
   lengthMm: z.number().positive().describe('Shaft length in millimeters (50 - 3000 mm)'),
-  materialId: z.string().optional().default('aisi-4140').describe('Assigned material identifier'),
-  torqueNm: z.number().nonnegative().optional().default(500).describe('Applied torque in N·m'),
-  radialForceN: z.number().nonnegative().optional().default(2500).describe('Transverse radial force in N'),
-  rpm: z.number().nonnegative().optional().default(1450).describe('Rotational speed in RPM'),
-  safetyFactor: z.number().positive().optional().default(2.0).describe('Required factor of safety'),
+  materialId: z.string().optional().describe('Assigned material identifier (required for analysis; never defaulted)'),
+  torqueNm: z.number().nonnegative().optional().describe('Applied torque in N·m (never defaulted)'),
+  radialForceN: z.number().nonnegative().optional().describe('Transverse radial force in N (never defaulted)'),
+  rpm: z.number().nonnegative().optional().describe('Rotational speed in RPM (never defaulted)'),
+  safetyFactor: z.number().positive().optional().describe('Required factor of safety (never defaulted)'),
 });
 
 export const updateShaftSchema = z.object({
@@ -232,7 +232,7 @@ export const calculateCombinedStressSchema = z.object({
 export const calculateFactorOfSafetySchema = z.object({
   equivalentStressMPa: z.number().positive().describe('Equivalent stress in MPa (von Mises or Tresca)'),
   yieldStrengthMPa: z.number().positive().describe('Material tensile yield strength Sy in MPa'),
-  targetSafetyFactor: z.number().positive().optional().default(2.0).describe('Required design safety factor'),
+  targetSafetyFactor: z.number().positive().optional().describe('Required design safety factor (required for a pass/fail verdict; never defaulted)'),
 });
 
 export const calculateRequiredDiameterSchema = z.object({
@@ -242,7 +242,7 @@ export const calculateRequiredDiameterSchema = z.object({
   bendingMomentNm: z.number().optional().describe('Peak bending moment in N·m (optional)'),
   allowableShearStressMPa: z.number().optional().describe('Allowable shear stress in MPa'),
   yieldStrengthMPa: z.number().optional().describe('Material yield strength in MPa'),
-  safetyFactor: z.number().default(2.0).describe('Target factor of safety (default 2.0)'),
+  safetyFactor: z.number().positive().optional().describe('Target factor of safety (required when sizing from yield strength; never defaulted)'),
   criterion: z.enum(['Tresca', 'Von Mises']).optional().default('Von Mises').describe('Failure criterion'),
   elasticModulusGPa: z.number().optional().describe('Material elastic modulus in GPa'),
   deflectionLimitRatio: z.number().optional().describe('Deflection limit ratio (default 1000)'),
@@ -252,7 +252,7 @@ export const calculateDeflectionSchema = z.object({
   radialForceN: z.number().nonnegative().describe('Transverse radial load in N'),
   lengthMm: z.number().positive().describe('Shaft span length in mm'),
   diameterMm: z.number().positive().describe('Shaft diameter in mm'),
-  elasticModulusGPa: z.number().positive().optional().default(205).describe('Material elastic modulus in GPa'),
+  elasticModulusGPa: z.number().positive().optional().describe('Material elastic modulus in GPa (required, or resolved from the project material; never defaulted to steel)'),
   deflectionLimitRatio: z.number().positive().optional().default(1000).describe('Allowable deflection ratio L/R (default 1000)'),
 });
 
@@ -358,21 +358,23 @@ export const runFullShaftAnalysisSchema = z.object({
   operatingTempC: z.number().describe('Operating temperature in Celsius'),
   criterion: z.enum(['Tresca', 'Von Mises']).optional().default('Von Mises'),
   deflectionLimitRatio: z.number().optional().default(1000),
+  shearModulusGPa: z.number().positive().optional().describe('Material shear modulus G in GPa for angle of twist (never defaulted)'),
+  shearModulusSource: z.string().optional().describe('Provenance label for the shear modulus value'),
 });
 
 const shaftConfigSchema = z.object({
   name: z.string().default('Configuration'),
   materialId: z.string().optional(),
   torqueNm: z.number(),
-  radialForceN: z.number().default(0),
+  radialForceN: z.number().nonnegative().optional(),
   diameterMm: z.number(),
   lengthMm: z.number(),
-  rpm: z.number().default(1450),
+  rpm: z.number().positive().optional(),
   yieldStrengthMPa: z.number().positive().optional(),
   tensileStrengthMPa: z.number().positive().optional(),
   elasticModulusGPa: z.number().positive().optional(),
   densityKgM3: z.number().positive().optional(),
-  targetSafetyFactor: z.number().default(2.0),
+  targetSafetyFactor: z.number().positive().optional(),
   criterion: z.enum(['Tresca', 'Von Mises']).optional().default('Von Mises'),
 });
 
@@ -556,7 +558,7 @@ export const calculateShaftDeflectionSchema = z.object({
   radialForceN: z.number().nonnegative().describe('Transverse radial point load in N'),
   lengthMm: z.number().positive().describe('Shaft span length between bearing supports in mm'),
   diameterMm: z.number().positive().describe('Solid circular shaft diameter in mm'),
-  elasticModulusGPa: z.number().positive().optional().default(205).describe('Material Young\'s modulus in GPa'),
+  elasticModulusGPa: z.number().positive().optional().describe('Material Young\'s modulus in GPa (required, or resolved from the project material; never defaulted to steel)'),
   deflectionLimitRatio: z.number().positive().optional().default(1000).describe('Allowable deflection ratio L/R (default 1000)'),
 });
 
@@ -564,6 +566,7 @@ export const calculateFailureCriteriaSchema = z.object({
   normalStressMPa: z.number().nonnegative().optional().describe('Bending normal stress in MPa'),
   shearStressMPa: z.number().nonnegative().optional().describe('Torsional shear stress in MPa'),
   yieldStrengthMPa: z.number().positive().describe('Material tensile yield strength Sy in MPa'),
+  targetSafetyFactor: z.number().positive().optional().describe('Required factor of safety for a PASS/FAIL verdict (never defaulted)'),
   torqueNm: z.number().optional().describe('Applied torque in N·m'),
   radialForceN: z.number().optional().describe('Radial bending force in N'),
   diameterMm: z.number().optional().describe('Shaft diameter in mm'),
@@ -593,7 +596,7 @@ export const validateDesignResultsSchema = z.object({
   maxDeflectionMm: z.number().optional().describe('Maximum shaft deflection in mm'),
   lengthMm: z.number().optional().describe('Shaft span length in mm'),
   safetyFactor: z.number().optional().describe('Achieved factor of safety'),
-  targetSafetyFactor: z.number().optional().default(2.0).describe('Required factor of safety'),
+  targetSafetyFactor: z.number().positive().optional().describe('Required factor of safety (required for a verdict; never defaulted)'),
 });
 
 // ============================================================================
@@ -2968,6 +2971,29 @@ export function getToolMetadata(toolName: string): ToolMetadata {
   };
 }
 
+/**
+ * Structured INPUT_INCOMPLETE result: engineering tools must name missing
+ * inputs instead of substituting invented defaults.
+ */
+export function toolInputIncomplete(tool: string, missingInputs: string[], detail?: string): string {
+  return JSON.stringify(
+    {
+      success: false,
+      code: 'INPUT_INCOMPLETE',
+      status: 'INPUT_INCOMPLETE',
+      tool,
+      missingInputs,
+      // Always name the missing fields in the message itself so callers
+      // (and the copilot) can state exactly what is needed.
+      error: detail
+        ? `${detail} Missing required inputs: ${missingInputs.join(', ')}.`
+        : `Missing required engineering inputs: ${missingInputs.join(', ')}. No default values were substituted. Provide the missing inputs or assign them on the active project.`,
+    },
+    null,
+    2
+  );
+}
+
 export function executeEngineeringTool(name: string, rawArgs: string, context?: any): string {
   const startTime = Date.now();
   console.log(`[Tool Execution Engine] Executing: ${name}`);
@@ -3001,14 +3027,15 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         const yieldStrength = parsed.yieldStrengthMPa ?? projMat?.yieldStrength;
         const elasticModulusGPa = parsed.elasticModulusGPa ?? projMat?.elasticModulus;
 
-        if (!yieldStrength || !elasticModulusGPa) {
-          return JSON.stringify({
-            success: false,
-            error: 'yieldStrengthMPa (or an assigned project material with valid mechanical properties) is required for combined shaft sizing.',
-          }, null, 2);
+        const missingSizing: string[] = [];
+        if (!yieldStrength) missingSizing.push('yieldStrengthMPa (or an assigned project material)');
+        if (!elasticModulusGPa) missingSizing.push('elasticModulusGPa (or an assigned project material)');
+        if (parsed.safetyFactor === undefined) missingSizing.push('safetyFactor');
+        if (missingSizing.length > 0) {
+          return toolInputIncomplete(name, missingSizing, 'Combined shaft sizing requires yield strength, elastic modulus, and an explicit target safety factor. No defaults were substituted.');
         }
 
-        const targetFoS = parsed.safetyFactor || 2.0;
+        const targetFoS = parsed.safetyFactor as number;
         const sizingResult = solveMinimumShaftDiameterCombined({
           torqueNm: parsed.torqueNm,
           radialForceN: parsed.radialForceN,
@@ -3044,12 +3071,18 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         }, null, 2);
       }
 
+      if (parsed.allowableShearStressMPa === undefined && parsed.yieldStrengthMPa === undefined) {
+        return toolInputIncomplete(name, ['allowableShearStressMPa or yieldStrengthMPa'], 'Torsion sizing requires an explicit allowable shear stress or a material yield strength. No default allowable stress was substituted.');
+      }
+      if (parsed.allowableShearStressMPa === undefined && parsed.safetyFactor === undefined) {
+        return toolInputIncomplete(name, ['safetyFactor'], 'Torsion sizing from yield strength requires an explicit target safety factor.');
+      }
       const result = calculateRequiredTorsionDiameter(
         parsed.torqueNm,
         'N·m',
         parsed.allowableShearStressMPa,
         parsed.yieldStrengthMPa,
-        parsed.safetyFactor
+        parsed.safetyFactor ?? 2.0
       );
 
       return JSON.stringify({
@@ -3179,9 +3212,12 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'calculate_factor_of_safety') {
       const parsed = calculateFactorOfSafetySchema.parse(args);
+      if (parsed.targetSafetyFactor === undefined) {
+        return toolInputIncomplete(name, ['targetSafetyFactor'], 'A factor-of-safety verdict requires an explicit target safety factor. No default target was substituted.');
+      }
       const fos = parsed.yieldStrengthMPa / parsed.equivalentStressMPa;
-      const target = parsed.targetSafetyFactor || 2.0;
-      const marginPct = ((parsed.yieldStrengthMPa - parsed.equivalentStressMPa) / parsed.equivalentStressMPa) * 100;
+      const target = parsed.targetSafetyFactor;
+      const marginPct = ((fos - target) / target) * 100;
       const status = fos >= target ? 'pass' : fos >= 1.0 ? 'warning' : 'fail';
 
       return JSON.stringify({
@@ -3206,7 +3242,20 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const d = parsed.diameterMm;
       const L = parsed.lengthMm;
       const F = parsed.radialForceN;
-      const E = (parsed.elasticModulusGPa || 205) * 1000;
+      let elasticModulusGPa = parsed.elasticModulusGPa;
+      let elasticModulusSource = 'explicit tool input';
+      if (elasticModulusGPa === undefined) {
+        const proj = context?.projectId ? getProjectById(context.projectId) : null;
+        const projMat = proj?.parameters?.materialId ? resolveEngineeringMaterial(proj.parameters.materialId) : null;
+        if (projMat?.elasticModulus) {
+          elasticModulusGPa = projMat.elasticModulus;
+          elasticModulusSource = `project material ${projMat.id}`;
+        }
+      }
+      if (elasticModulusGPa === undefined) {
+        return toolInputIncomplete(name, ['elasticModulusGPa'], 'Deflection requires the material elastic modulus. It is never defaulted to a steel value; provide elasticModulusGPa or assign a material to the active project.');
+      }
+      const E = elasticModulusGPa * 1000;
       const I = (Math.PI * Math.pow(d, 4)) / 64;
 
       const deltaMm = (F * Math.pow(L, 3)) / (48 * E * I);
@@ -3219,6 +3268,8 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         success: true,
         tool: name,
         permission: meta.permission,
+        elasticModulusGPa,
+        elasticModulusSource,
         centerlineDeflectionMm: Math.round(deltaMm * 1000) / 1000,
         supportSlopeRad: Math.round(thetaRad * 10000) / 10000,
         maxAllowableDeflectionMm: Math.round(maxAllowableMm * 1000) / 1000,
@@ -3234,35 +3285,53 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'validate_design') {
       const parsed = validateDesignSchema.parse(args);
-      let targetProj = parsed.projectId ? getProjectById(parsed.projectId) : null;
-      if (!targetProj) {
-        const all = listScopedProjects();
-        if (all.length > 0) targetProj = all[all.length - 1];
-      }
+      const targetProj = parsed.projectId
+        ? getProjectById(parsed.projectId)
+        : context?.projectId
+          ? getProjectById(context.projectId)
+          : null;
+      const projParams: any = targetProj?.parameters || {};
 
       const params = {
-        diameter: parsed.diameterMm ?? targetProj?.parameters.diameter ?? 45,
-        length: parsed.lengthMm ?? targetProj?.parameters.length ?? 320,
-        torque: parsed.torqueNm ?? targetProj?.parameters.torque ?? 500,
-        force: parsed.radialForceN ?? targetProj?.parameters.force ?? 2500,
-        rpm: parsed.rpm ?? targetProj?.parameters.rpm ?? 1450,
-        safetyFactor: parsed.safetyFactor ?? targetProj?.parameters.safetyFactor ?? 2.0,
-        materialId: parsed.materialId ?? targetProj?.parameters.materialId ?? 'aisi-4140',
-        temperature: targetProj?.parameters.temperature ?? 20,
+        diameter: parsed.diameterMm ?? projParams.diameter,
+        length: parsed.lengthMm ?? projParams.length,
+        torque: parsed.torqueNm ?? projParams.torque,
+        force: parsed.radialForceN ?? projParams.force,
+        rpm: parsed.rpm ?? projParams.rpm,
+        safetyFactor: parsed.safetyFactor ?? projParams.safetyFactor,
+        materialId: parsed.materialId ?? projParams.materialId,
+        temperature: projParams.temperature ?? 20,
       };
 
-      const mat = materials.find((m) => m.id === params.materialId) || materials[0];
+      const missingDesign: string[] = [];
+      if (params.diameter === undefined) missingDesign.push('diameterMm');
+      if (params.length === undefined) missingDesign.push('lengthMm');
+      if (params.torque === undefined) missingDesign.push('torqueNm');
+      if (params.force === undefined) missingDesign.push('radialForceN');
+      if (params.rpm === undefined) missingDesign.push('rpm');
+      if (params.safetyFactor === undefined) missingDesign.push('safetyFactor');
+      if (!params.materialId) missingDesign.push('materialId');
+      if (missingDesign.length > 0) {
+        return toolInputIncomplete(name, missingDesign, 'Design validation requires complete shaft inputs from the tool call or the active project. No baseline shaft case was substituted.');
+      }
+
+      const mat = resolveEngineeringMaterial(params.materialId);
+      if (!mat) {
+        return toolInputIncomplete(name, ['materialId'], `Material '${params.materialId}' was not found in the materials catalog.`);
+      }
       const analysisRes = calculateFullShaftAnalysis({
-        torqueNm: params.torque,
-        radialForceN: params.force,
-        diameterMm: params.diameter,
-        lengthMm: params.length,
-        rpm: params.rpm,
+        torqueNm: Number(params.torque),
+        radialForceN: Number(params.force),
+        diameterMm: Number(params.diameter),
+        lengthMm: Number(params.length),
+        rpm: Number(params.rpm),
         yieldStrengthMPa: mat.yieldStrength,
         tensileStrengthMPa: mat.tensileStrength,
         elasticModulusGPa: mat.elasticModulus,
-        targetSafetyFactor: params.safetyFactor,
-        operatingTempC: params.temperature,
+        targetSafetyFactor: Number(params.safetyFactor),
+        operatingTempC: Number(params.temperature),
+        shearModulusGPa: mat.shearModulus && mat.shearModulus > 0 ? mat.shearModulus : undefined,
+        shearModulusSource: `materials catalog record ${mat.id}`,
       });
 
       const report = runDesignVerification(params, mat, {
@@ -3310,16 +3379,26 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         operatingTempC: parsed.operatingTempC,
         criterion: (parsed.criterion as YieldCriterion) || 'Von Mises',
         deflectionLimitRatio: parsed.deflectionLimitRatio || 1000,
+        shearModulusGPa: parsed.shearModulusGPa,
+        shearModulusSource: parsed.shearModulusSource,
       });
+
+      const methodAssumptions: string[] = [];
+      if (args.criterion === undefined) methodAssumptions.push('Yield criterion defaulted to Von Mises (method choice, not an engineering input).');
+      if (args.deflectionLimitRatio === undefined) methodAssumptions.push('Deflection limit ratio defaulted to L/1000 (method choice).');
+      if (parsed.shearModulusGPa === undefined) methodAssumptions.push('Angle of twist not computed: shear modulus not provided.');
 
       return JSON.stringify({
         success: true,
         tool: name,
         permission: meta.permission,
+        validationStatus: analysis.validationStatus,
+        assumptions: methodAssumptions,
+        angleOfTwistDeg: analysis.angleOfTwistDeg,
         overallStatus: analysis.overallStatus,
         equivalentStressMPa: Math.round(analysis.combinedStress.result.equivalentStressMPa * 10) / 10,
-        actualFactorOfSafety: Math.round(analysis.combinedStress.result.factorOfSafety * 100) / 100,
-        safetyFactor: Math.round(analysis.combinedStress.result.factorOfSafety * 100) / 100,
+        actualFactorOfSafety: analysis.combinedStress.result.factorOfSafety === null ? null : Math.round(analysis.combinedStress.result.factorOfSafety * 100) / 100,
+        safetyFactor: analysis.combinedStress.result.factorOfSafety === null ? null : Math.round(analysis.combinedStress.result.factorOfSafety * 100) / 100,
         requiredFactorOfSafety: parsed.targetSafetyFactor,
         torsionalStressMPa: Math.round(analysis.torsion.result.shearStressMPa * 10) / 10,
         bendingStressMPa: Math.round(analysis.bending.result.bendingStressMPa * 10) / 10,
@@ -3648,9 +3727,9 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         parameters: proj.parameters,
         materialId: mat.id,
         materialName: mat.name,
-        factorOfSafety: analysis.combinedStress.result.factorOfSafety,
+        factorOfSafety: analysis.combinedStress.result.factorOfSafety ?? 0,
         status: analysis.overallStatus === 'pass' ? 'pass' : 'fail',
-        calculationSummary: `⌀${proj.parameters.diameter}mm, FoS=${analysis.combinedStress.result.factorOfSafety.toFixed(2)}x (${analysis.overallStatus.toUpperCase()})`,
+        calculationSummary: `⌀${proj.parameters.diameter}mm, FoS=${analysis.combinedStress.result.factorOfSafety === null ? 'undefined (no load)' : analysis.combinedStress.result.factorOfSafety.toFixed(2) + 'x'} (${analysis.overallStatus.toUpperCase()})`,
       });
 
       return JSON.stringify({
@@ -3707,8 +3786,15 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'create_shaft' || name === 'update_shaft' || name === 'update_shaft_dimensions') {
       const parsed: any = args;
-      const d = parsed.diameterMm || 45;
-      const L = parsed.lengthMm || 320;
+      const proj = parsed.projectId ? getProjectById(parsed.projectId) : context?.projectId ? getProjectById(context.projectId) : null;
+      const d = parsed.diameterMm ?? proj?.parameters?.diameter;
+      const L = parsed.lengthMm ?? proj?.parameters?.length;
+      const missingDims: string[] = [];
+      if (d === undefined) missingDims.push('diameterMm');
+      if (L === undefined) missingDims.push('lengthMm');
+      if (missingDims.length > 0) {
+        return toolInputIncomplete(name, missingDims, 'Shaft dimensions must be provided explicitly or exist on the active project. No default dimensions were substituted.');
+      }
       const geom = computeShaftGeometryModel({ diameter: d, length: L } as any);
 
       return JSON.stringify({
@@ -3735,19 +3821,19 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const parsed = getShaftGeometrySchema.parse(args);
       let d = parsed.diameterMm;
       let L = parsed.lengthMm;
-      if (!d || !L) {
-        let p = parsed.projectId ? getProjectById(parsed.projectId) : null;
-        if (!p) {
-          const all = listScopedProjects();
-          if (all.length > 0) p = all[all.length - 1];
-        }
+      if (d === undefined || L === undefined) {
+        const p = parsed.projectId ? getProjectById(parsed.projectId) : context?.projectId ? getProjectById(context.projectId) : null;
         if (p) {
-          d = d || p.parameters.diameter || 45;
-          L = L || p.parameters.length || 320;
+          d = d ?? p.parameters.diameter;
+          L = L ?? p.parameters.length;
         }
       }
-      d = d || 45;
-      L = L || 320;
+      const missingGeom: string[] = [];
+      if (d === undefined) missingGeom.push('diameterMm');
+      if (L === undefined) missingGeom.push('lengthMm');
+      if (missingGeom.length > 0) {
+        return toolInputIncomplete(name, missingGeom, 'Shaft geometry requires explicit dimensions or an active project with stored dimensions. No default geometry was substituted.');
+      }
 
       const geom = computeShaftGeometryModel({ diameter: d, length: L } as any);
       return JSON.stringify({
@@ -3763,17 +3849,9 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'add_shaft_section') {
       const parsed = addShaftSectionSchema.parse(args);
-      let targetProj = parsed.projectId || context?.projectId ? getProjectById(parsed.projectId || context?.projectId || '') : null;
+      const targetProj = parsed.projectId || context?.projectId ? getProjectById(parsed.projectId || context?.projectId || '') : null;
       if (!targetProj) {
-        const all = listScopedProjects();
-        if (all.length > 0) targetProj = all[all.length - 1];
-      }
-      if (!targetProj) {
-        return JSON.stringify({
-          success: false,
-          tool: name,
-          error: 'No active project found in database to add shaft section.',
-        }, null, 2);
+        return toolInputIncomplete(name, ['projectId'], 'Adding a shaft section requires an active project. No project was substituted.');
       }
 
       const added = componentService.addShaftSectionComponent(targetProj.id, {
@@ -4147,28 +4225,23 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     // ------------------------------------------------------------------------
     if (name === 'run_design_verification') {
       const parsed = runDesignVerificationSchema.parse(args);
-      let targetId = parsed.projectId;
-      let proj = targetId ? getProjectById(targetId) : null;
+      const targetId = parsed.projectId || context?.projectId;
+      const proj = targetId ? getProjectById(targetId) : null;
       if (!proj) {
-        const all = listScopedProjects();
-        if (all.length > 0) {
-          proj = all[all.length - 1];
-          targetId = proj.id;
-        }
+        return toolInputIncomplete(name, ['projectId'], 'Design verification requires an active project with stored design parameters. No baseline project or shaft case was substituted.');
       }
-      const params = {
-        materialId: 'aisi-4140',
-        diameter: 45,
-        length: 320,
-        torque: 500,
-        force: 2500,
-        rpm: 1450,
-        safetyFactor: 2.0,
-        temperature: 60,
-        criterion: 'Von Mises',
-        ...(proj?.parameters || {}),
-      };
-      const mat = resolveEngineeringMaterial(params.materialId || 'aisi-4140');
+      const params: any = { ...(proj.parameters || {}) };
+      const validation = validateEngineeringInputsForMethod('shaft_structural', params);
+      if (!validation.valid) {
+        const missing = [
+          ...validation.missingParameters.map((i) => i.parameter),
+          ...validation.invalidParameters.map((i) => i.parameter),
+        ].filter(Boolean);
+        return toolInputIncomplete(name, missing.length > 0 ? missing : ['complete shaft design parameters'], 'The active project does not contain complete shaft design parameters for verification.');
+      }
+      params.temperature = params.temperature ?? 20;
+      params.criterion = params.criterion ?? 'Von Mises';
+      const mat = resolveEngineeringMaterial(params.materialId);
       if (!mat) {
         return JSON.stringify({
           success: false,
@@ -4185,15 +4258,17 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         yieldStrengthMPa: mat.yieldStrength,
         tensileStrengthMPa: mat.tensileStrength,
         elasticModulusGPa: mat.elasticModulus,
-        targetSafetyFactor: params.safetyFactor || 2.0,
-        operatingTempC: params.temperature || 60,
-        criterion: (params.criterion as any) || 'Von Mises',
+        targetSafetyFactor: params.safetyFactor,
+        operatingTempC: params.temperature,
+        criterion: params.criterion as any,
+        shearModulusGPa: mat.shearModulus && mat.shearModulus > 0 ? mat.shearModulus : undefined,
+        shearModulusSource: `materials catalog record ${mat.id}`,
       });
       const verificationAnalysis = toVerificationAnalysisResult(
         analysis,
         mat.yieldStrength,
         params.diameter,
-        params.safetyFactor || 2.0
+        params.safetyFactor
       );
       const verReport = runDesignVerification(params as any, mat, verificationAnalysis);
 
@@ -4360,31 +4435,48 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
     if (name === 'compare_shaft_designs') {
       const parsed = compareShaftDesignsSchema.parse(args);
 
+      const missingForConfig = (cfg: typeof parsed.designA): string[] => {
+        const missing: string[] = [];
+        const mat = cfg.materialId ? resolveEngineeringMaterial(cfg.materialId) : null;
+        if (cfg.radialForceN === undefined) missing.push(`${cfg.name}.radialForceN`);
+        if (cfg.rpm === undefined) missing.push(`${cfg.name}.rpm`);
+        if (cfg.targetSafetyFactor === undefined) missing.push(`${cfg.name}.targetSafetyFactor`);
+        if (cfg.materialId && !mat) missing.push(`${cfg.name}.materialId (unknown material)`);
+        if ((cfg.yieldStrengthMPa ?? mat?.yieldStrength) === undefined) missing.push(`${cfg.name}.yieldStrengthMPa or materialId`);
+        if ((cfg.tensileStrengthMPa ?? mat?.tensileStrength) === undefined) missing.push(`${cfg.name}.tensileStrengthMPa or materialId`);
+        if ((cfg.elasticModulusGPa ?? mat?.elasticModulus) === undefined) missing.push(`${cfg.name}.elasticModulusGPa or materialId`);
+        if ((cfg.densityKgM3 ?? mat?.density) === undefined) missing.push(`${cfg.name}.densityKgM3 or materialId`);
+        return missing;
+      };
+      const missingCompare = [...missingForConfig(parsed.designA), ...missingForConfig(parsed.designB)];
+      if (missingCompare.length > 0) {
+        return toolInputIncomplete(name, missingCompare, 'Design comparison requires complete inputs for both configurations. No material properties, loads, speeds, or safety factors were invented.');
+      }
+
       const evaluateConfig = (cfg: typeof parsed.designA) => {
         const mat = cfg.materialId ? resolveEngineeringMaterial(cfg.materialId) : null;
-        if (cfg.materialId && !mat) {
-          throw new Error(`Unknown materialId '${cfg.materialId}' in design comparison.`);
-        }
         const yieldStrengthMPa = cfg.yieldStrengthMPa ?? mat?.yieldStrength;
-        const tensileStrengthMPa = cfg.tensileStrengthMPa ?? mat?.tensileStrength ?? (yieldStrengthMPa ? yieldStrengthMPa * 1.35 : undefined);
-        const elasticModulusGPa = cfg.elasticModulusGPa ?? mat?.elasticModulus ?? 205;
-        const densityKgM3 = cfg.densityKgM3 ?? mat?.density ?? 7850;
-        if (!yieldStrengthMPa || !tensileStrengthMPa) {
-          throw new Error(`Design '${cfg.name}' requires either yieldStrengthMPa or a valid materialId.`);
+        const tensileStrengthMPa = cfg.tensileStrengthMPa ?? mat?.tensileStrength;
+        const elasticModulusGPa = cfg.elasticModulusGPa ?? mat?.elasticModulus;
+        const densityKgM3 = cfg.densityKgM3 ?? mat?.density;
+        if (!yieldStrengthMPa || !tensileStrengthMPa || !elasticModulusGPa || !densityKgM3) {
+          throw new Error(`Design '${cfg.name}' is missing required material properties.`);
         }
 
         const analysis = calculateFullShaftAnalysis({
           torqueNm: cfg.torqueNm,
-          radialForceN: cfg.radialForceN,
+          radialForceN: cfg.radialForceN as number,
           diameterMm: cfg.diameterMm,
           lengthMm: cfg.lengthMm,
-          rpm: cfg.rpm,
+          rpm: cfg.rpm as number,
           yieldStrengthMPa,
           tensileStrengthMPa,
           elasticModulusGPa,
-          targetSafetyFactor: cfg.targetSafetyFactor,
+          targetSafetyFactor: cfg.targetSafetyFactor as number,
           operatingTempC: 20,
           criterion: cfg.criterion,
+          shearModulusGPa: mat?.shearModulus && mat.shearModulus > 0 ? mat.shearModulus : undefined,
+          shearModulusSource: mat ? `materials catalog record ${mat.id}` : undefined,
         });
         const volumeM3 = Math.PI * Math.pow(cfg.diameterMm / 2000, 2) * (cfg.lengthMm / 1000);
         const massKg = Math.round(volumeM3 * densityKgM3 * 1000) / 1000;
@@ -4405,7 +4497,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
 
       const evalA = evaluateConfig(parsed.designA);
       const evalB = evaluateConfig(parsed.designB);
-      const fosDelta = Math.round((evalB.factorOfSafety - evalA.factorOfSafety) * 100) / 100;
+      const fosDelta = evalA.factorOfSafety === null || evalB.factorOfSafety === null ? null : Math.round((evalB.factorOfSafety - evalA.factorOfSafety) * 100) / 100;
       const stressDelta = Math.round((evalB.equivalentStressMPa - evalA.equivalentStressMPa) * 100) / 100;
       const massDelta = Math.round((evalB.massKg - evalA.massKg) * 1000) / 1000;
       const deflectionDelta = Math.round((evalB.maxDeflectionMm - evalA.maxDeflectionMm) * 10000) / 10000;
@@ -4414,7 +4506,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       if (evalB.overallStatus === 'pass' && evalA.overallStatus !== 'pass') {
         recommendedDesign = evalB.name;
       } else if (evalB.overallStatus === evalA.overallStatus) {
-        recommendedDesign = evalB.massKg < evalA.massKg ? evalB.name : evalB.factorOfSafety > evalA.factorOfSafety ? evalB.name : evalA.name;
+        recommendedDesign = evalB.massKg < evalA.massKg ? evalB.name : (evalB.factorOfSafety ?? 0) > (evalA.factorOfSafety ?? 0) ? evalB.name : evalA.name;
       }
 
       return JSON.stringify({
@@ -4437,14 +4529,10 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
 
     // Helper to resolve target project
     const resolveTargetProject = (overrideId?: string) => {
-      let targetId = overrideId || args.projectId || context?.projectId;
-      if (!targetId) {
-        const all = getAllProjects({
-          workspaceIds: context?.workspaceIds,
-          userId: context?.userId,
-        });
-        if (all.length > 0) targetId = all[all.length - 1].id;
-      }
+      // Project-specific work requires an explicit project (argument or
+      // conversation context). The most recent project is never substituted:
+      // no project, no project-specific engineering work.
+      const targetId = overrideId || args.projectId || context?.projectId;
       if (!targetId) return null;
       return getProjectById(targetId);
     };
@@ -4554,7 +4642,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         },
         safetyFactor: analysis.safetyFactor.result.factorOfSafety,
         maxDeflectionMm: analysis.deflection.result.maxDeflectionMm,
-        passFail: (analysis.safetyFactor.result.factorOfSafety >= analysis.safetyFactor.result.targetFactorOfSafety) ? 'PASS' : 'FAIL',
+        passFail: analysis.safetyFactor.result.factorOfSafety === null ? 'UNVERIFIED_NO_LOAD' : (analysis.safetyFactor.result.factorOfSafety >= analysis.safetyFactor.result.targetFactorOfSafety) ? 'PASS' : 'FAIL',
         governingConstraint: analysis.governingConstraint || 'combined_stress',
         overallStatus: analysis.overallStatus.toUpperCase(),
       }, null, 2);
@@ -5082,6 +5170,9 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
           stepExportStatus: 'COMPLETED',
           stepDownloadUrl: model.stepDownloadUrl,
           checksum: model.checksum,
+          stlExportStatus: model.stlDownloadUrl ? 'COMPLETED' : 'NOT_AVAILABLE',
+          stlDownloadUrl: model.stlDownloadUrl,
+          stlChecksum: model.stlChecksum,
           volumeMm3: model.volumeMm3,
           boundingBox: model.boundingBox,
           warnings: model.warnings || [],
@@ -5091,6 +5182,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
             cadModelId: model.id,
             revisionCode: model.revisionCode,
             stepDownloadUrl: model.stepDownloadUrl,
+            stlDownloadUrl: model.stlDownloadUrl,
           },
           message: `OpenCASCADE parametric shaft CAD model ${model.revisionCode} generated and B-Rep validated (${model.volumeMm3.toFixed(1)} mm³).`,
         }, null, 2);
@@ -5287,7 +5379,20 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
 
     if (name === 'calculate_shaft_deflection') {
       const parsed = calculateShaftDeflectionSchema.parse(args);
-      const E_Pa = (parsed.elasticModulusGPa || 205) * 1e9;
+      let elasticModulusGPa = parsed.elasticModulusGPa;
+      let elasticModulusSource = 'explicit tool input';
+      if (elasticModulusGPa === undefined) {
+        const proj = context?.projectId ? getProjectById(context.projectId) : null;
+        const projMat = proj?.parameters?.materialId ? resolveEngineeringMaterial(proj.parameters.materialId) : null;
+        if (projMat?.elasticModulus) {
+          elasticModulusGPa = projMat.elasticModulus;
+          elasticModulusSource = `project material ${projMat.id}`;
+        }
+      }
+      if (elasticModulusGPa === undefined) {
+        return toolInputIncomplete(name, ['elasticModulusGPa'], 'Deflection requires the material elastic modulus. It is never defaulted to a steel value; provide elasticModulusGPa or assign a material to the active project.');
+      }
+      const E_Pa = elasticModulusGPa * 1e9;
       const d_m = parsed.diameterMm / 1000;
       const L_m = parsed.lengthMm / 1000;
       const I_m4 = (Math.PI * Math.pow(d_m, 4)) / 64;
@@ -5305,7 +5410,8 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         radialForceN: parsed.radialForceN,
         lengthMm: parsed.lengthMm,
         diameterMm: parsed.diameterMm,
-        elasticModulusGPa: parsed.elasticModulusGPa || 205,
+        elasticModulusGPa,
+        elasticModulusSource,
         maxDeflectionMm: Math.round(deltaMax_mm * 1000) / 1000,
         allowableDeflectionMm: Math.round(allowableDeflection_mm * 1000) / 1000,
         slopeAtSupportsRad: Math.round(slopeRad * 100000) / 100000,
@@ -5329,8 +5435,18 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const vonMises = Math.sqrt(Math.pow(sigmaB, 2) + 3 * Math.pow(tau, 2));
       const tresca = Math.sqrt(Math.pow(sigmaB, 2) + 4 * Math.pow(tau, 2));
       const Sy = parsed.yieldStrengthMPa;
-      const fosVm = vonMises > 0 ? Sy / vonMises : Infinity;
-      const fosTr = tresca > 0 ? Sy / tresca : Infinity;
+      const fosVm: number | null = vonMises > 0 ? Sy / vonMises : null;
+      const fosTr: number | null = tresca > 0 ? Sy / tresca : null;
+      const governingFoS: number | null = fosVm === null || fosTr === null ? null : Math.min(fosVm, fosTr);
+      const target = parsed.targetSafetyFactor;
+      const status =
+        governingFoS === null
+          ? 'UNVERIFIED_NO_LOAD'
+          : target === undefined
+            ? 'REPORTED'
+            : governingFoS >= target
+              ? 'PASS'
+              : 'FAIL';
 
       return JSON.stringify({
         success: true,
@@ -5341,30 +5457,53 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         yieldStrengthMPa: Sy,
         vonMisesStressMPa: Math.round(vonMises * 100) / 100,
         trescaStressMPa: Math.round(tresca * 100) / 100,
-        vonMisesFoS: Math.round(fosVm * 100) / 100,
-        trescaFoS: Math.round(fosTr * 100) / 100,
+        vonMisesFoS: fosVm === null ? null : Math.round(fosVm * 100) / 100,
+        trescaFoS: fosTr === null ? null : Math.round(fosTr * 100) / 100,
         governingCriterion: 'Tresca (Maximum Shear Stress Theory - Conservative)',
-        governingFoS: Math.round(Math.min(fosVm, fosTr) * 100) / 100,
-        status: Math.min(fosVm, fosTr) >= 2.0 ? 'PASS' : 'FAIL',
+        governingFoS: governingFoS === null ? null : Math.round(governingFoS * 100) / 100,
+        targetSafetyFactor: target ?? null,
+        status,
+        statusNote:
+          target === undefined
+            ? 'No PASS/FAIL verdict: provide targetSafetyFactor for a verdict. FoS values are reported only.'
+            : governingFoS === null
+              ? 'No applied load: factor of safety is undefined.'
+              : undefined,
       }, null, 2);
     }
 
     if (name === 'run_complete_shaft_analysis') {
       const parsed = runCompleteShaftAnalysisSchema.parse(args);
       const p = resolveTargetProject(parsed.projectId);
-      const params = p?.parameters || {};
-      const d = parsed.diameterMm || params.diameter || 45;
-      const L = parsed.lengthMm || params.length || 320;
-      const T = parsed.torqueNm !== undefined ? parsed.torqueNm : (params.torque !== undefined ? params.torque : 500);
-      const F = parsed.radialForceN !== undefined ? parsed.radialForceN : (params.force !== undefined ? params.force : 12000);
-      const rpm = parsed.rpm || params.rpm || 1450;
-      const matId = parsed.materialId || params.materialId || 'aisi-4140';
-      const mat = materials.find((m) => m.id === matId) || materials[0];
-      const Sy = parsed.yieldStrengthMPa || mat.yieldStrength;
-      const Sut = parsed.tensileStrengthMPa || mat.tensileStrength;
-      const E = parsed.elasticModulusGPa || mat.elasticModulus;
-      const targetFoS = parsed.targetSafetyFactor || params.safetyFactor || 2.0;
-      const criterion = parsed.criterion || params.criterion || 'Von Mises';
+      const params: any = p?.parameters || {};
+      const d = parsed.diameterMm ?? params.diameter;
+      const L = parsed.lengthMm ?? params.length;
+      const T = parsed.torqueNm ?? params.torque;
+      const F = parsed.radialForceN ?? params.force;
+      const rpm = parsed.rpm ?? params.rpm;
+      const matId = parsed.materialId ?? params.materialId;
+      const mat = matId ? resolveEngineeringMaterial(matId) : null;
+      const Sy = parsed.yieldStrengthMPa ?? mat?.yieldStrength;
+      const Sut = parsed.tensileStrengthMPa ?? mat?.tensileStrength;
+      const E = parsed.elasticModulusGPa ?? mat?.elasticModulus;
+      const targetFoS = parsed.targetSafetyFactor ?? params.safetyFactor;
+      const criterion = parsed.criterion ?? params.criterion ?? 'Von Mises';
+      const operatingTempC = params.temperature ?? 20;
+
+      const missingComplete: string[] = [];
+      if (d === undefined) missingComplete.push('diameterMm');
+      if (L === undefined) missingComplete.push('lengthMm');
+      if (T === undefined) missingComplete.push('torqueNm');
+      if (F === undefined) missingComplete.push('radialForceN');
+      if (rpm === undefined) missingComplete.push('rpm');
+      if (matId && !mat) missingComplete.push('materialId (unknown material)');
+      if (Sy === undefined) missingComplete.push('yieldStrengthMPa or materialId');
+      if (Sut === undefined) missingComplete.push('tensileStrengthMPa or materialId');
+      if (E === undefined) missingComplete.push('elasticModulusGPa or materialId');
+      if (targetFoS === undefined) missingComplete.push('targetSafetyFactor');
+      if (missingComplete.length > 0) {
+        return toolInputIncomplete(name, missingComplete, 'Complete shaft analysis requires full inputs from the tool call or the active project. No baseline shaft case, material, or safety factor was substituted.');
+      }
 
       const analysis = calculateFullShaftAnalysis({
         torqueNm: T,
@@ -5376,9 +5515,11 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         tensileStrengthMPa: Sut,
         elasticModulusGPa: E,
         targetSafetyFactor: targetFoS,
-        operatingTempC: 60,
+        operatingTempC,
         criterion: criterion as YieldCriterion,
         deflectionLimitRatio: parsed.deflectionLimitRatio || 1000,
+        shearModulusGPa: mat?.shearModulus && mat.shearModulus > 0 ? mat.shearModulus : undefined,
+        shearModulusSource: mat ? `materials catalog record ${mat.id}` : undefined,
       });
 
       let savedRunId: string | null = null;
@@ -5399,9 +5540,9 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
               torque: T,
               force: F,
               rpm,
-              materialId: mat.id,
+              materialId: mat?.id ?? matId,
               safetyFactor: targetFoS,
-              temperature: 60,
+              temperature: operatingTempC,
               criterion,
             },
             requestedBy: context?.userId || 'copilot-agent',
@@ -5417,6 +5558,8 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         analysisRunId: savedRunId,
         permission: meta.permission,
         status: analysis.overallStatus.toUpperCase(),
+        validationStatus: analysis.validationStatus,
+        angleOfTwistDeg: analysis.angleOfTwistDeg,
         summary: analysis.summary,
         torsionalShearMPa: analysis.torsion.result.shearStressMPa,
         bendingStressMPa: analysis.bending.result.bendingStressMPa,
@@ -5425,7 +5568,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         allowableDeflectionMm: analysis.deflection.result.allowableDeflectionMm,
         transmittedPowerKw: analysis.power.result.powerKW,
         safetyFactor: analysis.safetyFactor.result.factorOfSafety,
-        isCompliant: analysis.safetyFactor.result.factorOfSafety >= analysis.safetyFactor.result.targetFactorOfSafety,
+        isCompliant: analysis.safetyFactor.result.factorOfSafety !== null && analysis.safetyFactor.result.factorOfSafety >= analysis.safetyFactor.result.targetFactorOfSafety,
         governingConstraint: analysis.governingConstraint || 'combined_stress',
         action: {
           type: 'analysis_completed',
@@ -5439,7 +5582,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const p = resolveTargetProject(parsed.projectId);
       const projMat = p?.parameters?.materialId ? resolveEngineeringMaterial(p.parameters.materialId) : null;
       const Sy = parsed.yieldStrengthMPa ?? projMat?.yieldStrength;
-      const targetFoS = parsed.targetSafetyFactor ?? p?.parameters?.safetyFactor ?? 2.0;
+      const targetFoS = parsed.targetSafetyFactor ?? p?.parameters?.safetyFactor;
       const sigmaEquiv = parsed.equivalentStressMPa;
       const L = parsed.lengthMm ?? p?.parameters?.length;
       const maxDeflection = parsed.maxDeflectionMm;
@@ -5449,6 +5592,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       if (sigmaEquiv === undefined || !Number.isFinite(sigmaEquiv) || sigmaEquiv < 0) missingInputs.push('equivalentStressMPa');
       if (maxDeflection === undefined || !Number.isFinite(maxDeflection) || maxDeflection < 0) missingInputs.push('maxDeflectionMm');
       if (L === undefined || !Number.isFinite(L) || L <= 0) missingInputs.push('lengthMm');
+      if (targetFoS === undefined || !Number.isFinite(targetFoS) || targetFoS <= 0) missingInputs.push('targetSafetyFactor');
 
       if (missingInputs.length > 0) {
         return JSON.stringify({
@@ -5466,11 +5610,12 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
       const validSigma = sigmaEquiv as number;
       const validMaxDefl = maxDeflection as number;
       const validL = L as number;
-      const achievedFoS = parsed.safetyFactor ?? (validSigma > 0 ? validSy / validSigma : Infinity);
+      const validTargetFoS = targetFoS as number;
+      const achievedFoS: number | null = parsed.safetyFactor ?? (validSigma > 0 ? validSy / validSigma : null);
       const allowableDeflection = validL / 1000;
 
-      const stressPass = validSigma <= validSy / targetFoS;
-      const fosPass = achievedFoS >= targetFoS;
+      const stressPass = validSigma <= validSy / validTargetFoS;
+      const fosPass = achievedFoS !== null && achievedFoS >= validTargetFoS;
       const deflectionPass = validMaxDefl <= allowableDeflection;
       const allPass = stressPass && fosPass && deflectionPass;
 
@@ -5478,17 +5623,17 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
         success: true,
         tool: name,
         permission: meta.permission,
-        overallStatus: allPass ? 'PASS' : 'FAIL',
+        overallStatus: achievedFoS === null ? 'UNVERIFIED_NO_LOAD' : allPass ? 'PASS' : 'FAIL',
         checks: {
           stressCompliance: {
             status: stressPass ? 'PASS' : 'FAIL',
             equivalentStressMPa: Math.round(validSigma * 100) / 100,
-            allowableStressMPa: Math.round((validSy / targetFoS) * 100) / 100,
+            allowableStressMPa: Math.round((validSy / validTargetFoS) * 100) / 100,
           },
           safetyFactorCompliance: {
             status: fosPass ? 'PASS' : 'FAIL',
-            achievedFoS: Number.isFinite(achievedFoS) ? Math.round(achievedFoS * 100) / 100 : null,
-            requiredFoS: targetFoS,
+            achievedFoS: achievedFoS === null ? null : Math.round(achievedFoS * 100) / 100,
+            requiredFoS: validTargetFoS,
           },
           deflectionCompliance: {
             status: deflectionPass ? 'PASS' : 'FAIL',
@@ -5496,7 +5641,7 @@ export function executeEngineeringTool(name: string, rawArgs: string, context?: 
             allowableDeflectionMm: Math.round(allowableDeflection * 1000) / 1000,
           },
         },
-        remediationAdvice: allPass ? 'Design meets all engineering stress and stiffness requirements.' : 'Increase outer shaft diameter to reduce peak stresses and flexural deflection.',
+        remediationAdvice: achievedFoS === null ? 'No applied load: factor of safety is undefined; run a loaded analysis before claiming compliance.' : allPass ? 'Design meets all engineering stress and stiffness requirements.' : 'Increase outer shaft diameter to reduce peak stresses and flexural deflection.',
       }, null, 2);
     }
 

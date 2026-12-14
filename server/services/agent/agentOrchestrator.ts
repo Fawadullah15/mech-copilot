@@ -9,6 +9,7 @@ import { redactSecrets } from '../../utils/security.js';
 import { createLLMProvider } from '../providers/providerFactory.js';
 import { LLMProviderError, type LLMProvider, type ProviderToolResult } from '../providers/types.js';
 import { SHAFT_AGENT_SYSTEM_INSTRUCTION_V1 } from './systemInstruction.js';
+import { verifyCopilotProse } from '../copilotProseVerifier.js';
 import {
   confirmRequirementDraft,
   executeMvpShaftTool,
@@ -53,6 +54,11 @@ export interface OrchestratorTurnResult {
   generatedCadModel: any | null;
   usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number };
   model: string;
+  proseVerification?: {
+    status: 'VERIFIED' | 'RESULT_UNVERIFIED' | 'NO_NUMERIC_CLAIMS';
+    unverifiedNumbers: number[];
+    verifiedCount: number;
+  };
 }
 
 const MAX_MESSAGE_CHARS = 4000;
@@ -340,6 +346,8 @@ export class AgentOrchestrator {
     let generatedCadModel: any = null;
     let createdProject: any = null;
     const toolsExecuted: OrchestratorTurnResult['toolsExecuted'] = [];
+    const executedToolOutputs: any[] = [];
+    const executedToolInputs: any[] = [];
     const seenToolSignatures = new Set<string>();
     const pendingToolAudits: Array<{ toolName: string; args: Record<string, any>; outcome: any }> = [];
 
@@ -415,6 +423,10 @@ export class AgentOrchestrator {
             errorCode: outcome.error?.code,
             dataSummary: outcome.ok ? outcome.data : outcome.error,
           });
+          if (outcome.ok) {
+            executedToolOutputs.push(outcome.data);
+            executedToolInputs.push(call.arguments);
+          }
 
           // Update state machine deterministically based on actual tool outcome
           if (call.name === 'validate_shaft_requirements' && outcome.ok) {
@@ -462,9 +474,22 @@ export class AgentOrchestrator {
         if (providerResp.usage) totalUsage = providerResp.usage;
       }
 
-      const assistantText =
+      let assistantText =
         providerResp.assistantText ||
         'Engineering workflow step completed. Review the structured output above.';
+
+      // Deterministic prose verification: model text must not invent numbers.
+      const proseVerification = verifyCopilotProse({
+        text: assistantText,
+        toolOutputs: activeCalculationResult ? [...executedToolOutputs, activeCalculationResult] : executedToolOutputs,
+        toolInputs: executedToolInputs,
+        userMessage: messageText,
+      });
+      if (proseVerification.replacementText) {
+        assistantText = proseVerification.replacementText;
+      } else if (proseVerification.appendedNote) {
+        assistantText = `${assistantText}${proseVerification.appendedNote}`;
+      }
 
       const activeDraft = activeRequirementDraftId ? getRequirementDraftById(activeRequirementDraftId) : null;
 
@@ -482,6 +507,11 @@ export class AgentOrchestrator {
         generatedCadModel,
         usage: totalUsage,
         model: providerResp.model,
+        proseVerification: {
+          status: proseVerification.status,
+          unverifiedNumbers: proseVerification.unverifiedNumbers,
+          verifiedCount: proseVerification.verifiedCount,
+        },
       };
 
       if (projectId && convId) {

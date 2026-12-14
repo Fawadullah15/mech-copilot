@@ -71,6 +71,9 @@ export interface CadModelDTO {
   createdAt: string;
   updatedAt: string;
   stepDownloadUrl: string;
+  stlFileId?: string | null;
+  stlChecksum?: string | null;
+  stlDownloadUrl?: string | null;
   warnings?: string[];
   tessellationPayload?: ViewerMeshPayload | null;
 }
@@ -118,17 +121,18 @@ export async function fetchCadModelByIdApi(projectId: string, modelId: string): 
   return data as CadModelDTO;
 }
 
-export async function downloadCadModelStepApi(
+async function downloadCadModelArtifactApi(
   projectId: string,
   modelId: string,
-  filename = `shaft-${modelId}.step`
+  format: 'step' | 'stl',
+  filename: string
 ): Promise<{ blob: Blob; checksum: string | null }> {
   const res = await authorizedFetch(
-    `${API_BASE_URL}/api/projects/${encodeURIComponent(projectId)}/cad-models/${encodeURIComponent(modelId)}/step`
+    `${API_BASE_URL}/api/projects/${encodeURIComponent(projectId)}/cad-models/${encodeURIComponent(modelId)}/${format}`
   );
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
-    throw new Error(data.error || `STEP download failed (HTTP ${res.status})`);
+    throw new Error(data.error || `${format.toUpperCase()} download failed (HTTP ${res.status})`);
   }
   const blob = await res.blob();
   const checksum = res.headers.get('X-Content-Checksum');
@@ -143,4 +147,20 @@ export async function downloadCadModelStepApi(
     URL.revokeObjectURL(url);
   }
   return { blob, checksum };
+}
+
+export async function downloadCadModelStepApi(
+  projectId: string,
+  modelId: string,
+  filename = `shaft-${modelId}.step`
+): Promise<{ blob: Blob; checksum: string | null }> {
+  return downloadCadModelArtifactApi(projectId, modelId, 'step', filename);
+}
+
+export async function downloadCadModelStlApi(
+  projectId: string,
+  modelId: string,
+  filename = `shaft-${modelId}.stl`
+): Promise<{ blob: Blob; checksum: string | null }> {
+  return downloadCadModelArtifactApi(projectId, modelId, 'stl', filename);
 }

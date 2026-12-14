@@ -921,6 +921,9 @@ export function executeMvpShaftTool(
           volumeMm3: model.volumeMm3,
           boundingBox: model.boundingBox,
           stepDownloadUrl: model.stepDownloadUrl,
+          stlDownloadUrl: model.stlDownloadUrl,
+          stlFileId: model.stlFileId,
+          stlChecksum: model.stlChecksum,
           warnings: model.warnings || [],
           alreadyGenerated: false,
         };

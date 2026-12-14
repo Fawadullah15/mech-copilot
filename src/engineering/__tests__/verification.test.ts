@@ -91,7 +91,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
     });
 
     assert.ok(Math.abs(vm.result.equivalentStressMPa - 117.72) < 0.05, `Expected ~117.72 MPa, got ${vm.result.equivalentStressMPa}`);
-    assert.ok(Math.abs(vm.result.factorOfSafety - 5.56) < 0.05, `Expected FoS ~5.56, got ${vm.result.factorOfSafety}`);
+    assert.ok(Math.abs((vm.result.factorOfSafety as number) - 5.56) < 0.05, `Expected FoS ~5.56, got ${(vm.result.factorOfSafety as number)}`);
 
     // Tresca: sqrt(sigma_b^2 + 4 * tau^2) = sqrt(11515.01 + 3123.68) = 120.99 MPa
     const tresca = calculateCombinedStress({
@@ -103,11 +103,11 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
     });
 
     assert.ok(Math.abs(tresca.result.equivalentStressMPa - 120.99) < 0.05, `Expected ~120.99 MPa, got ${tresca.result.equivalentStressMPa}`);
-    assert.ok(Math.abs(tresca.result.factorOfSafety - 5.41) < 0.05, `Expected FoS ~5.41, got ${tresca.result.factorOfSafety}`);
+    assert.ok(Math.abs((tresca.result.factorOfSafety as number) - 5.41) < 0.05, `Expected FoS ~5.41, got ${(tresca.result.factorOfSafety as number)}`);
 
     // Tresca is conservative relative to Von Mises:
     assert.ok(tresca.result.equivalentStressMPa >= vm.result.equivalentStressMPa, 'Tresca equivalent stress must be >= Von Mises');
-    assert.ok(tresca.result.factorOfSafety <= vm.result.factorOfSafety, 'Tresca FoS must be <= Von Mises FoS');
+    assert.ok((tresca.result.factorOfSafety as number) <= (vm.result.factorOfSafety as number), 'Tresca FoS must be <= Von Mises FoS');
   });
 
   test('Benchmark D: Beam midspan deflection and support slope', () => {
@@ -149,18 +149,19 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
       appliedStressMPa: 131,
       targetSafetyFactor: 2.0
     });
-    assert.strictEqual(normal.result.factorOfSafety, 5.0);
+    assert.strictEqual((normal.result.factorOfSafety as number), 5.0);
     assert.strictEqual(normal.status, 'pass');
 
-    // Zero applied stress (should return safe finite representation 999 without NaN or crash)
+    // Zero applied stress: FoS is undefined and must be reported as null with a
+    // warning, never as the old 999 sentinel or as a pass.
     const zeroStress = calculateFactorOfSafety({
       strengthMPa: 655,
       appliedStressMPa: 0,
       targetSafetyFactor: 2.0
     });
-    assert.ok(isFinite(zeroStress.result.factorOfSafety), 'Zero stress must produce finite FoS');
-    assert.strictEqual(zeroStress.result.factorOfSafety, 999);
-    assert.strictEqual(zeroStress.status, 'pass');
+    assert.strictEqual(zeroStress.result.factorOfSafety, null);
+    assert.strictEqual(zeroStress.result.marginPercent, null);
+    assert.strictEqual(zeroStress.status, 'warning');
 
     // Zero strength or negative stress handled gracefully in combined stress
     const invalidCombined = calculateCombinedStress({
@@ -279,8 +280,8 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
     });
     // FoS at root should equal 2.00 within 0.005:
     assert.ok(
-      Math.abs(atRoot.combinedStress.result.factorOfSafety - 2.00) < 0.005,
-      `FoS at exact root must be ~2.00, got ${atRoot.combinedStress.result.factorOfSafety}`
+      Math.abs((atRoot.combinedStress.result.factorOfSafety as number) - 2.00) < 0.005,
+      `FoS at exact root must be ~2.00, got ${(atRoot.combinedStress.result.factorOfSafety as number)}`
     );
 
     // Evaluate slightly below dMin (-0.2 mm): must fail target safety factor
@@ -298,8 +299,8 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
       criterion: 'Von Mises'
     });
     assert.ok(
-      belowRoot.combinedStress.result.factorOfSafety < 2.00,
-      `Diameter ${dMin - 0.2} mm must produce FoS < 2.00 (got ${belowRoot.combinedStress.result.factorOfSafety})`
+      (belowRoot.combinedStress.result.factorOfSafety as number) < 2.00,
+      `Diameter ${dMin - 0.2} mm must produce FoS < 2.00 (got ${(belowRoot.combinedStress.result.factorOfSafety as number)})`
     );
 
     // Evaluate slightly above dMin (+0.2 mm): must pass target safety factor
@@ -317,8 +318,8 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
       criterion: 'Von Mises'
     });
     assert.ok(
-      aboveRoot.combinedStress.result.factorOfSafety > 2.00,
-      `Diameter ${dMin + 0.2} mm must produce FoS > 2.00 (got ${aboveRoot.combinedStress.result.factorOfSafety})`
+      (aboveRoot.combinedStress.result.factorOfSafety as number) > 2.00,
+      `Diameter ${dMin + 0.2} mm must produce FoS > 2.00 (got ${(aboveRoot.combinedStress.result.factorOfSafety as number)})`
     );
   });
 
@@ -342,7 +343,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
     // Bending stress on 24.96 mm shaft: 32 * 960 / (pi * 0.02496^3) = 627.9 MPa!
     // Equivalent stress: ~633 MPa -> FoS = 655 / 633 = 1.03x (far below required 2.0x, nearly yields!)
     assert.ok(
-      combinedWithTorsionDiameter.combinedStress.result.factorOfSafety < 2.0,
+      (combinedWithTorsionDiameter.combinedStress.result.factorOfSafety as number) < 2.0,
       'Pure torsion diameter must NOT satisfy combined loading safety factor'
     );
     assert.strictEqual(combinedWithTorsionDiameter.overallStatus, 'fail');
@@ -501,7 +502,7 @@ describe('Stage 03 Independent Formula Verification & Benchmark Cases', () => {
     assert.ok(Math.abs(full.torsion.result.shearStressMPa - 27.94) < 0.05);
     assert.ok(Math.abs(full.bending.result.bendingStressMPa - 107.31) < 0.05);
     assert.ok(Math.abs(full.combinedStress.result.equivalentStressMPa - 117.72) < 0.05);
-    assert.ok(Math.abs(full.combinedStress.result.factorOfSafety - 5.56) < 0.05);
+    assert.ok(Math.abs((full.combinedStress.result.factorOfSafety as number) - 5.56) < 0.05);
     assert.ok(Math.abs(full.deflection.result.maxDeflectionMm - 0.1985) < 0.005);
     assert.ok(Math.abs(full.power.result.powerKW - 75.92) < 0.05);
     assert.ok(Math.abs(full.power.result.powerHp - 101.8) < 0.1);

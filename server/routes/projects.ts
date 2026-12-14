@@ -44,9 +44,20 @@ import { authorizeProjectAccess, requireRole } from '../middleware/auth.js';
 import { EngineeringInputError } from '../../src/engineering/index.ts';
 import { isPostgresEnabled } from '../db/pgClient.js';
 import {
+  archiveProjectPg,
+  createComponentPg,
+  createComponentRevisionPg,
+  createDesignVersionPg,
   createProjectConversationPg,
   createProjectPg,
+  deleteComponentPg,
+  deleteDesignVersionPg,
+  deleteProjectPg,
+  duplicateProjectPg,
   getAllProjectsPg,
+  getComponentByIdPg,
+  getComponentDetailsPg,
+  getPermanentDeleteImpactPg,
   getProjectAnalysesPg,
   getProjectByIdPg,
   getProjectCadModelsPg,
@@ -55,13 +66,50 @@ import {
   getProjectMaterialSelectionPg,
   getProjectReportsPg,
   getProjectVersionsPg,
+  getVersionByIdPg,
+  listComponentRevisionsPg,
   markProjectOpenedPg,
+  PgVersionConflictError,
   queryProjectsPg,
+  restoreDesignVersionPg,
   restoreProjectPg,
   selectProjectMaterialPg,
+  setActiveComponentRevisionPg,
   softDeleteProjectPg,
+  updateComponentPg,
   updateProjectPg,
 } from '../services/projectPgService.js';
+import {
+  executeAndSaveAnalysisPg,
+  generateReportPg,
+  generateShaftCadModelPg,
+  getAnalysisRunByIdPg,
+  getCadModelPg,
+  getCadModelStepFilePg,
+  getCadModelStlFilePg,
+  getProjectHistoryPg,
+  listCadModelsPg,
+  readReportArtifactPg,
+} from '../services/pgCoreService.js';
+import { getPgFileById, listPgFilesByProject, readPgArtifact, StorageNotConfiguredError } from '../services/pgArtifactStorage.js';
+import { generateOrthographicSvgForProject } from '../services/drawingExportService.js';
+import { computeDrawingLayout } from '../../src/engineering/drawing/drawingGeometry.ts';
+import { generateDrawingDimensions } from '../../src/engineering/drawing/dimensionGenerator.ts';
+
+function pgNotAvailable(res: any, feature: string) {
+  return res.status(501).json({
+    error: `${feature} is not available in Postgres mode yet. This feature still runs on the local SQLite store; it is disabled here rather than silently writing to ephemeral storage.`,
+    code: 'NOT_AVAILABLE_IN_PG_MODE',
+    feature,
+  });
+}
+
+function pgStorageError(res: any, err: any, fallback: string) {
+  if (err instanceof StorageNotConfiguredError || err?.code === 'STORAGE_NOT_CONFIGURED') {
+    return res.status(503).json({ error: err.message, code: 'STORAGE_NOT_CONFIGURED' });
+  }
+  return res.status(500).json({ error: err?.message || fallback });
+}
 
 export const router = Router();
 
@@ -243,8 +291,14 @@ router.post('/', requireRole(['owner', 'administrator', 'engineer']), async (req
 
   try {
     if (isPostgresEnabled()) {
+      const idempotencyKey =
+        typeof req.headers['x-idempotency-key'] === 'string'
+          ? req.headers['x-idempotency-key']
+          : typeof req.body?.idempotencyKey === 'string'
+          ? req.body.idempotencyKey
+          : undefined;
       const project = await createProjectPg(
-        { ...parseResult.data, ownerId: user.id, workspaceId: targetWorkspaceId },
+        { ...parseResult.data, ownerId: user.id, workspaceId: targetWorkspaceId, idempotencyKey },
         user
       );
       return res.status(201).json(project);
@@ -277,9 +331,22 @@ router.patch('/:id', validateProjectIdParam, authorizeProjectAccess('write'), as
 
   try {
     if (isPostgresEnabled()) {
-      const project = await updateProjectPg(String(req.params.id), parseResult.data, req.authUser!.id);
-      if (!project) return res.status(404).json({ error: 'Project not found' });
-      return res.json(project);
+      try {
+        const project = await updateProjectPg(String(req.params.id), parseResult.data, req.authUser!.id);
+        if (!project) return res.status(404).json({ error: 'Project not found' });
+        return res.json(project);
+      } catch (err: any) {
+        if (err instanceof PgVersionConflictError || err?.code === 'VERSION_CONFLICT') {
+          const current = await getProjectByIdPg(String(req.params.id));
+          return res.status(409).json({
+            error: err.message,
+            code: 'VERSION_CONFLICT',
+            currentVersion: err.currentVersion ?? current?.optimisticVersion ?? null,
+            project: current,
+          });
+        }
+        throw err;
+      }
     }
     const project = updateProject(String(req.params.id), parseResult.data, req.authUser!.id);
     res.json(project);
@@ -315,8 +382,17 @@ router.post('/:id/open', validateProjectIdParam, authorizeProjectAccess('read'),
 });
 
 // Duplicate project safely with components, revisions & inputs
-router.post('/:id/duplicate', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+router.post('/:id/duplicate', validateProjectIdParam, authorizeProjectAccess('write'), async (req, res) => {
   const newName = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 100) : undefined;
+  if (isPostgresEnabled()) {
+    try {
+      const dup = await duplicateProjectPg(String(req.params.id), newName, req.authUser!);
+      return res.status(201).json(dup);
+    } catch (err: any) {
+      if (err.message?.includes('not found')) return res.status(404).json({ error: err.message });
+      return res.status(400).json({ error: err?.message || 'Failed to duplicate project' });
+    }
+  }
   try {
     const cloned = duplicateProject(String(req.params.id), req.authUser!.id, newName);
     res.status(201).json(cloned);
@@ -329,7 +405,16 @@ router.post('/:id/duplicate', validateProjectIdParam, authorizeProjectAccess('wr
 });
 
 // Archive project (preserves all files, versions, analyses & history)
-router.post('/:id/archive', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+router.post('/:id/archive', validateProjectIdParam, authorizeProjectAccess('write'), async (req, res) => {
+  if (isPostgresEnabled()) {
+    try {
+      const archived = await archiveProjectPg(String(req.params.id), true);
+      if (!archived) return res.status(404).json({ error: 'Project not found' });
+      return res.json(archived);
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || 'Failed to archive project' });
+    }
+  }
   try {
     const archived = archiveProject(String(req.params.id), req.authUser!.id);
     res.json(archived);
@@ -342,8 +427,17 @@ router.post('/:id/archive', validateProjectIdParam, authorizeProjectAccess('writ
 });
 
 // Unarchive / restore archived project to Active status
-router.post('/:id/unarchive', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+router.post('/:id/unarchive', validateProjectIdParam, authorizeProjectAccess('write'), async (req, res) => {
   const targetStatus = typeof req.body?.status === 'string' ? req.body.status : 'Active';
+  if (isPostgresEnabled()) {
+    try {
+      const restored = await archiveProjectPg(String(req.params.id), false);
+      if (!restored) return res.status(404).json({ error: 'Project not found' });
+      return res.json(restored);
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || 'Failed to unarchive project' });
+    }
+  }
   try {
     const restored = unarchiveProject(String(req.params.id), req.authUser!.id, targetStatus);
     res.json(restored);
@@ -396,7 +490,16 @@ router.post('/:id/restore', validateProjectIdParam, authorizeProjectAccess('writ
 });
 
 // Preview permanent delete cascade impact
-router.get('/:id/permanent-impact', validateProjectIdParam, authorizeProjectAccess('admin', true), (req, res) => {
+router.get('/:id/permanent-impact', validateProjectIdParam, authorizeProjectAccess('admin', true), async (req, res) => {
+  if (isPostgresEnabled()) {
+    try {
+      const impact = await getPermanentDeleteImpactPg(String(req.params.id));
+      return res.json(impact);
+    } catch (err: any) {
+      if (err.message?.includes('not found')) return res.status(404).json({ error: err.message });
+      return res.status(400).json({ error: err?.message || 'Failed to compute permanent delete impact' });
+    }
+  }
   try {
     const impact = getPermanentDeleteImpact(String(req.params.id));
     res.json(impact);
@@ -409,11 +512,17 @@ router.get('/:id/permanent-impact', validateProjectIdParam, authorizeProjectAcce
 });
 
 // Permanently delete project (requires admin/owner role and explicit confirmation)
-router.delete('/:id/permanent', validateProjectIdParam, authorizeProjectAccess('admin', true), (req, res) => {
+router.delete('/:id/permanent', validateProjectIdParam, authorizeProjectAccess('admin', true), async (req, res) => {
   const confirmSchema = z.object({ confirmPermanentDelete: z.literal(true) });
   const parsed = confirmSchema.safeParse(req.body || {});
   if (!parsed.success) {
     return res.status(400).json({ error: 'Explicit confirmPermanentDelete: true confirmation is required' });
+  }
+  if (isPostgresEnabled()) {
+    const existingPg = await getProjectByIdPg(String(req.params.id), true);
+    if (!existingPg) return res.status(404).json({ error: 'Project not found' });
+    await deleteProjectPg(String(req.params.id));
+    return res.status(200).json({ permanentlyDeleted: true, projectId: String(req.params.id) });
   }
   const existing = getProjectById(String(req.params.id), true);
   if (!existing) return res.status(404).json({ error: 'Project not found' });
@@ -506,14 +615,26 @@ router.get('/:id/versions', validateProjectIdParam, authorizeProjectAccess('read
 });
 
 // Create a new design snapshot
-router.post('/:id/versions', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
-  const project = getProjectById(String(req.params.id));
-  if (!project) return res.status(404).json({ error: 'Project not found' });
-
+router.post('/:id/versions', validateProjectIdParam, authorizeProjectAccess('write'), async (req, res) => {
   const parseResult = createVersionSchema.safeParse(req.body);
   if (!parseResult.success) {
     return res.status(400).json({ error: 'Invalid version data', details: parseResult.error.format() });
   }
+  if (isPostgresEnabled()) {
+    try {
+      const newVersion = await createDesignVersionPg(
+        String(req.params.id),
+        parseResult.data,
+        parseResult.data.author || req.authUser!.name
+      );
+      return res.status(201).json(newVersion);
+    } catch (err: any) {
+      if (err.message?.includes('not found')) return res.status(404).json({ error: err.message });
+      return res.status(400).json({ error: err?.message || 'Failed to create design version' });
+    }
+  }
+  const project = getProjectById(String(req.params.id));
+  if (!project) return res.status(404).json({ error: 'Project not found' });
 
   try {
     const newVersion = createDesignVersion({
@@ -528,10 +649,15 @@ router.post('/:id/versions', validateProjectIdParam, authorizeProjectAccess('wri
 });
 
 // Get a specific snapshot by ID
-router.get('/:id/versions/:versionId', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+router.get('/:id/versions/:versionId', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res) => {
   const versionIdResult = idSchema.safeParse(String(req.params.versionId));
   if (!versionIdResult.success) {
     return res.status(400).json({ error: 'Invalid ID format' });
+  }
+  if (isPostgresEnabled()) {
+    const version = await getVersionByIdPg(String(req.params.id), String(req.params.versionId));
+    if (!version) return res.status(404).json({ error: 'Version not found' });
+    return res.json(version);
   }
 
   const project = getProjectById(String(req.params.id));
@@ -544,10 +670,23 @@ router.get('/:id/versions/:versionId', validateProjectIdParam, authorizeProjectA
 });
 
 // Restore a design snapshot
-router.post('/:id/versions/:versionId/restore', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+router.post('/:id/versions/:versionId/restore', validateProjectIdParam, authorizeProjectAccess('write'), async (req, res) => {
   const versionIdResult = idSchema.safeParse(String(req.params.versionId));
   if (!versionIdResult.success) {
     return res.status(400).json({ error: 'Invalid ID format' });
+  }
+  if (isPostgresEnabled()) {
+    try {
+      const result = await restoreDesignVersionPg(String(req.params.id), String(req.params.versionId));
+      return res.json({
+        message: 'Design version restored successfully',
+        project: result.project,
+        restoredVersion: result.restoredVersion,
+      });
+    } catch (err: any) {
+      if (err.message?.includes('not found')) return res.status(404).json({ error: err.message });
+      return res.status(400).json({ error: err?.message || 'Failed to restore design version' });
+    }
   }
 
   const project = getProjectById(String(req.params.id));
@@ -569,10 +708,15 @@ router.post('/:id/versions/:versionId/restore', validateProjectIdParam, authoriz
 });
 
 // Delete a design snapshot
-router.delete('/:id/versions/:versionId', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+router.delete('/:id/versions/:versionId', validateProjectIdParam, authorizeProjectAccess('write'), async (req, res) => {
   const versionIdResult = idSchema.safeParse(String(req.params.versionId));
   if (!versionIdResult.success) {
     return res.status(400).json({ error: 'Invalid ID format' });
+  }
+  if (isPostgresEnabled()) {
+    const deletedPg = await deleteDesignVersionPg(String(req.params.id), String(req.params.versionId));
+    if (!deletedPg) return res.status(404).json({ error: 'Version not found' });
+    return res.status(204).send();
   }
 
   const project = getProjectById(String(req.params.id));
@@ -591,12 +735,30 @@ router.delete('/:id/versions/:versionId', validateProjectIdParam, authorizeProje
 // --------------------------------------------------------------------------
 
 // Compile / retrieve 10-section structured JSON report
-router.get('/:id/report', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+router.get('/:id/report', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res) => {
+  const analysisRunId = typeof req.query.analysisRunId === 'string' ? req.query.analysisRunId : undefined;
+  if (isPostgresEnabled()) {
+    try {
+      const project = await getProjectByIdPg(String(req.params.id));
+      if (!project) return res.status(404).json({ error: 'Project not found' });
+      if (!analysisRunId) {
+        return res.status(400).json({ error: 'Explicit analysisRunId is required to compile an authoritative engineering report.', code: 'REPORT_INPUT_INVALID' });
+      }
+      const run = await getAnalysisRunByIdPg(analysisRunId);
+      if (!run || run.projectId !== String(req.params.id)) return res.status(404).json({ error: 'Analysis run not found for this project' });
+      const versions = await getProjectVersionsPg(String(req.params.id));
+      const reportData = reportService.compileProjectReportFromSnapshot(project, run, versions);
+      return res.json(reportData);
+    } catch (err: any) {
+      if (err instanceof ReportNotFoundError) return res.status(404).json({ error: err.message });
+      if (err instanceof ReportInputError) return res.status(400).json({ error: err.message, code: err.code });
+      return res.status(500).json({ error: err.message || 'Failed to compile report' });
+    }
+  }
   const project = getProjectById(String(req.params.id));
   if (!project) return res.status(404).json({ error: 'Project not found' });
 
   try {
-    const analysisRunId = typeof req.query.analysisRunId === 'string' ? req.query.analysisRunId : undefined;
     const reportData = reportService.compileProjectReport(String(req.params.id), { analysisRunId });
     res.json(reportData);
   } catch (err: any) {
@@ -619,14 +781,34 @@ router.get('/:id/reports', validateProjectIdParam, authorizeProjectAccess('read'
 });
 
 // Generate, store via fileStorageService, and persist a formal report + PDF
-router.post('/:id/reports', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+router.post('/:id/reports', validateProjectIdParam, authorizeProjectAccess('write'), async (req, res) => {
+  const analysisRunId =
+    typeof req.body?.analysisRunId === 'string'
+      ? req.body.analysisRunId
+      : typeof req.query.analysisRunId === 'string'
+      ? req.query.analysisRunId
+      : undefined;
+  if (isPostgresEnabled()) {
+    try {
+      const saved = await generateReportPg(String(req.params.id), {
+        analysisRunId,
+        generatedBy: req.authUser!.id,
+      });
+      return res.status(201).json({
+        ...saved.report,
+        downloadUrl: saved.pdfDownloadUrl,
+        jsonDownloadUrl: `${saved.pdfDownloadUrl}?format=json`,
+        reportData: saved.reportData,
+        pdfFileId: saved.pdfFileId,
+        jsonFileId: saved.jsonFileId,
+      });
+    } catch (err: any) {
+      if (err instanceof ReportNotFoundError) return res.status(404).json({ error: err.message });
+      if (err instanceof ReportInputError) return res.status(400).json({ error: err.message, code: err.code });
+      return pgStorageError(res, err, 'Failed to generate and store report');
+    }
+  }
   try {
-    const analysisRunId =
-      typeof req.body?.analysisRunId === 'string'
-        ? req.body.analysisRunId
-        : typeof req.query.analysisRunId === 'string'
-        ? req.query.analysisRunId
-        : undefined;
     const saved = reportService.generateAndSaveReportDocuments(String(req.params.id), {
       analysisRunId,
       generatedBy: req.authUser!.id,
@@ -647,9 +829,22 @@ router.post('/:id/reports', validateProjectIdParam, authorizeProjectAccess('writ
 });
 
 // Stream a stored report PDF or JSON with SHA-256 integrity verification
-router.get('/:id/reports/:reportId/download', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+router.get('/:id/reports/:reportId/download', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res) => {
   const projectId = String(req.params.id);
   const format = String(req.query.format || 'pdf').toLowerCase();
+  if (isPostgresEnabled()) {
+    try {
+      const found = await readReportArtifactPg(projectId, String(req.params.reportId), format);
+      if (!found) return res.status(404).json({ error: `Report or ${format.toUpperCase()} artifact not found for this project` });
+      res.setHeader('Content-Type', format === 'json' ? 'application/json; charset=utf-8' : 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${found.file.originalFilename}"`);
+      res.setHeader('Content-Length', found.buffer.length);
+      res.setHeader('X-Content-Checksum', found.file.checksum);
+      return res.send(found.buffer);
+    } catch (err: any) {
+      return res.status(404).json({ error: err.message || `Failed to read verified report ${format.toUpperCase()}` });
+    }
+  }
   const report = reportService.getReportById(String(req.params.reportId));
   const targetFileId = format === 'json' ? report?.jsonFileId : report?.fileId;
   if (!report || report.projectId !== projectId || !targetFileId) {
@@ -669,12 +864,35 @@ router.get('/:id/reports/:reportId/download', validateProjectIdParam, authorizeP
 });
 
 // Stream downloadable binary PDF (on-demand compilation or latest stored)
-router.get('/:id/report/pdf', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+router.get('/:id/report/pdf', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res) => {
+  const analysisRunId = typeof req.query.analysisRunId === 'string' ? req.query.analysisRunId : undefined;
+  if (isPostgresEnabled()) {
+    try {
+      const project = await getProjectByIdPg(String(req.params.id));
+      if (!project) return res.status(404).json({ error: 'Project not found' });
+      if (!analysisRunId) {
+        return res.status(400).json({ error: 'Explicit analysisRunId is required to compile an authoritative engineering report.', code: 'REPORT_INPUT_INVALID' });
+      }
+      const run = await getAnalysisRunByIdPg(analysisRunId);
+      if (!run || run.projectId !== String(req.params.id)) return res.status(404).json({ error: 'Analysis run not found for this project' });
+      const versions = await getProjectVersionsPg(String(req.params.id));
+      const reportData = reportService.compileProjectReportFromSnapshot(project, run, versions);
+      const { buffer } = pdfService.generateReportPdfBuffer(reportData);
+      const filename = `Engineering-Report-${project.id}-${reportData.revision}.pdf`;
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('Content-Length', buffer.length);
+      return res.send(buffer);
+    } catch (err: any) {
+      if (err instanceof ReportNotFoundError) return res.status(404).json({ error: err.message });
+      if (err instanceof ReportInputError) return res.status(400).json({ error: err.message, code: err.code });
+      return res.status(500).json({ error: err.message || 'Failed to generate PDF' });
+    }
+  }
   const project = getProjectById(String(req.params.id));
   if (!project) return res.status(404).json({ error: 'Project not found' });
 
   try {
-    const analysisRunId = typeof req.query.analysisRunId === 'string' ? req.query.analysisRunId : undefined;
     const reportData = reportService.compileProjectReport(String(req.params.id), { analysisRunId });
     const { buffer } = pdfService.generateReportPdfBuffer(reportData);
     const filename = `Engineering-Report-${project.id}-${reportData.revision}.pdf`;
@@ -691,17 +909,38 @@ router.get('/:id/report/pdf', validateProjectIdParam, authorizeProjectAccess('re
 });
 
 // List project files with integrity status and CAD/CAM processing metadata
-router.get('/:id/files', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+router.get('/:id/files', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res) => {
   const projectId = String(req.params.id);
   const formatCategory = typeof req.query.formatCategory === 'string' ? req.query.formatCategory : undefined;
   const processingStatus = typeof req.query.processingStatus === 'string' ? req.query.processingStatus : undefined;
+  if (isPostgresEnabled()) {
+    let files = await listPgFilesByProject(projectId);
+    if (formatCategory) files = files.filter((f) => f.category === formatCategory);
+    const mapped = files.map((f) => ({ ...f, processingStatus: 'stored', formatCategory: f.category, integrityStatus: 'ok' }));
+    const filtered = processingStatus ? mapped.filter((f) => f.processingStatus === processingStatus) : mapped;
+    return res.json({ count: filtered.length, files: filtered });
+  }
   const files = cadIngestionService.listProjectFiles(projectId, { formatCategory, processingStatus });
   res.json({ count: files.length, files });
 });
 
 // Download stored project file with ownership and SHA-256 verification
-router.get('/:id/files/:fileId/download', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+router.get('/:id/files/:fileId/download', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res) => {
   const projectId = String(req.params.id);
+  if (isPostgresEnabled()) {
+    const record = await getPgFileById(String(req.params.fileId));
+    if (!record || record.projectId !== projectId) return res.status(404).json({ error: 'File not found for this project' });
+    try {
+      const { file, buffer } = await readPgArtifact(record.id);
+      res.setHeader('Content-Type', file.mimeType || 'application/octet-stream');
+      res.setHeader('Content-Disposition', `attachment; filename="${file.originalFilename}"`);
+      res.setHeader('Content-Length', buffer.length);
+      res.setHeader('X-Content-Checksum', file.checksum);
+      return res.send(buffer);
+    } catch (err: any) {
+      return res.status(404).json({ error: err.message || 'Failed to read verified project file' });
+    }
+  }
   const fileRecord = fileStorageService.getFileById(String(req.params.fileId));
   if (!fileRecord || fileRecord.projectId !== projectId || fileRecord.deletedAt) {
     return res.status(404).json({ error: 'File not found for this project' });
@@ -719,7 +958,37 @@ router.get('/:id/files/:fileId/download', validateProjectIdParam, authorizeProje
 });
 
 // List project engineering documents (drawings, reports, specs)
-router.get('/:id/documents', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+router.get('/:id/documents', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res) => {
+  if (isPostgresEnabled()) {
+    const project = await getProjectByIdPg(String(req.params.id));
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+    const reports = await getProjectReportsPg(String(req.params.id));
+    const docs = reports.flatMap((r: any) => [
+      {
+        id: r.fileId,
+        projectId: r.projectId,
+        revisionId: r.projectVersionId,
+        documentType: 'REPORT_PDF',
+        title: r.reportName,
+        status: 'CURRENT',
+        fileLocation: r.downloadUrl,
+        metadata: { reportId: r.id, checksum: r.checksum, reportNumber: r.reportNumber },
+      },
+      ...(r.jsonFileId
+        ? [{
+            id: r.jsonFileId,
+            projectId: r.projectId,
+            revisionId: r.projectVersionId,
+            documentType: 'REPORT_JSON',
+            title: `${r.reportName} (JSON)`,
+            status: 'CURRENT',
+            fileLocation: `${r.downloadUrl}?format=json`,
+            metadata: { reportId: r.id, reportNumber: r.reportNumber },
+          }]
+        : []),
+    ]);
+    return res.json(docs);
+  }
   const project = getProjectById(String(req.params.id));
   if (!project) return res.status(404).json({ error: 'Project not found' });
 
@@ -728,7 +997,36 @@ router.get('/:id/documents', validateProjectIdParam, authorizeProjectAccess('rea
 });
 
 // Stream downloadable orthographic drawing export (SVG or JSON)
-router.get('/:id/drawing/export', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+router.get('/:id/drawing/export', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res) => {
+  const rawFormatEarly = String(req.query.format || 'svg').toLowerCase();
+  if (isPostgresEnabled()) {
+    const project = await getProjectByIdPg(String(req.params.id));
+    if (!project) return res.status(404).json({ error: 'Project not found' });
+    if (rawFormatEarly === 'png') {
+      return res.status(501).json({ error: 'PNG rasterization is not supported on the server; use format=svg or format=json.', status: 'NOT_IMPLEMENTED' });
+    }
+    if (rawFormatEarly !== 'svg' && rawFormatEarly !== 'json') {
+      return res.status(400).json({ error: 'Invalid drawing format; expected svg or json.' });
+    }
+    try {
+      const versions = await getProjectVersionsPg(String(req.params.id));
+      if (rawFormatEarly === 'json') {
+        const layout = computeDrawingLayout(project.parameters as any, 'A3', 'landscape', 'first-angle');
+        const dimensions = generateDrawingDimensions(layout, project.parameters as any);
+        const payload = JSON.stringify({ projectId: project.id, projectName: project.name, revision: versions[0]?.version || project.currentVersion, dimensions, parameters: project.parameters }, null, 2);
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Content-Disposition', `attachment; filename="shaft-drawing-${project.id}.json"`);
+        return res.send(payload);
+      }
+      const generated = generateOrthographicSvgForProject(project as any, versions as any);
+      res.setHeader('Content-Type', 'image/svg+xml');
+      res.setHeader('Content-Disposition', `attachment; filename="${generated.filename}"`);
+      return res.send(generated.svg);
+    } catch (err: any) {
+      if (err?.code === 'INPUT_INCOMPLETE') return res.status(400).json({ error: err.message, code: 'INPUT_INCOMPLETE' });
+      return res.status(500).json({ error: err.message || 'Failed to export drawing' });
+    }
+  }
   const project = getProjectById(String(req.params.id));
   if (!project) return res.status(404).json({ error: 'Project not found' });
 
@@ -758,6 +1056,7 @@ router.get('/:id/drawing/export', validateProjectIdParam, authorizeProjectAccess
 
 // List project workflows
 router.get('/:id/workflows', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  if (isPostgresEnabled()) return pgNotAvailable(res, 'Project workflows');
   const workflows = workflowOrchestrator.getWorkflowsByProject(String(req.params.id));
   res.json(workflows);
 });
@@ -769,6 +1068,7 @@ router.post(
   authorizeProjectAccess('write'),
   raw({ type: 'application/octet-stream', limit: '51mb' }),
   (req, res) => {
+    if (isPostgresEnabled()) return pgNotAvailable(res, 'CAD/CAM file upload ingestion');
     const projectId = String(req.params.id);
     const idempotencyKey =
       typeof req.headers['x-idempotency-key'] === 'string'
@@ -883,10 +1183,18 @@ router.get('/:id/components', validateProjectIdParam, authorizeProjectAccess('re
 });
 
 // Create component
-router.post('/:id/components', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+router.post('/:id/components', validateProjectIdParam, authorizeProjectAccess('write'), async (req, res) => {
   const parsed = createComponentSchema.safeParse(req.body || {});
   if (!parsed.success) {
     return res.status(400).json({ error: 'Invalid component payload', details: parsed.error.format() });
+  }
+  if (isPostgresEnabled()) {
+    try {
+      const comp = await createComponentPg(String(req.params.id), parsed.data, req.authUser!.id);
+      return res.status(201).json(comp);
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || 'Failed to add component' });
+    }
   }
   try {
     const comp = componentService.createComponent(String(req.params.id), parsed.data, req.authUser!.id);
@@ -897,17 +1205,31 @@ router.post('/:id/components', validateProjectIdParam, authorizeProjectAccess('w
 });
 
 // Get component details (revisions, linked files & analysis runs)
-router.get('/:id/components/:compId', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+router.get('/:id/components/:compId', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res) => {
+  if (isPostgresEnabled()) {
+    const details = await getComponentDetailsPg(String(req.params.id), String(req.params.compId));
+    if (!details) return res.status(404).json({ error: 'Component not found for this project' });
+    return res.json(details);
+  }
   const details = componentService.getComponentDetails(String(req.params.id), String(req.params.compId));
   if (!details) return res.status(404).json({ error: 'Component not found for this project' });
   res.json(details);
 });
 
 // Update component
-router.patch('/:id/components/:compId', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+router.patch('/:id/components/:compId', validateProjectIdParam, authorizeProjectAccess('write'), async (req, res) => {
   const parsed = updateComponentSchema.safeParse(req.body || {});
   if (!parsed.success) {
     return res.status(400).json({ error: 'Invalid component update', details: parsed.error.format() });
+  }
+  if (isPostgresEnabled()) {
+    try {
+      const updated = await updateComponentPg(String(req.params.id), String(req.params.compId), parsed.data, req.authUser!.id);
+      return res.json(updated);
+    } catch (err: any) {
+      if (err.message?.includes('not found')) return res.status(404).json({ error: err.message });
+      return res.status(400).json({ error: err?.message || 'Failed to update component' });
+    }
   }
   try {
     const updated = componentService.updateComponent(
@@ -924,7 +1246,16 @@ router.patch('/:id/components/:compId', validateProjectIdParam, authorizeProject
 });
 
 // Delete component
-router.delete('/:id/components/:compId', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+router.delete('/:id/components/:compId', validateProjectIdParam, authorizeProjectAccess('write'), async (req, res) => {
+  if (isPostgresEnabled()) {
+    try {
+      await deleteComponentPg(String(req.params.id), String(req.params.compId), req.authUser!.id);
+      return res.status(204).send();
+    } catch (err: any) {
+      if (err.message?.includes('not found')) return res.status(404).json({ error: err.message });
+      return res.status(400).json({ error: err?.message || 'Failed to delete component' });
+    }
+  }
   try {
     componentService.deleteComponent(String(req.params.id), String(req.params.compId), req.authUser!.id);
     res.status(204).send();
@@ -935,7 +1266,13 @@ router.delete('/:id/components/:compId', validateProjectIdParam, authorizeProjec
 });
 
 // List component revisions
-router.get('/:id/components/:compId/revisions', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+router.get('/:id/components/:compId/revisions', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res) => {
+  if (isPostgresEnabled()) {
+    const comp = await getComponentByIdPg(String(req.params.id), String(req.params.compId));
+    if (!comp) return res.status(404).json({ error: 'Component not found for this project' });
+    const revisions = await listComponentRevisionsPg(String(req.params.id), String(req.params.compId));
+    return res.json({ componentId: comp.id, activeRevision: comp.activeRevision, count: revisions.length, revisions });
+  }
   const comp = componentService.getComponentById(String(req.params.id), String(req.params.compId));
   if (!comp) return res.status(404).json({ error: 'Component not found for this project' });
   const revisions = componentService.listComponentRevisions(String(req.params.id), String(req.params.compId));
@@ -943,10 +1280,19 @@ router.get('/:id/components/:compId/revisions', validateProjectIdParam, authoriz
 });
 
 // Create immutable component revision snapshot
-router.post('/:id/components/:compId/revisions', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+router.post('/:id/components/:compId/revisions', validateProjectIdParam, authorizeProjectAccess('write'), async (req, res) => {
   const parsed = createComponentRevisionSchema.safeParse(req.body || {});
   if (!parsed.success) {
     return res.status(400).json({ error: 'Invalid component revision payload', details: parsed.error.format() });
+  }
+  if (isPostgresEnabled()) {
+    try {
+      const created = await createComponentRevisionPg(String(req.params.id), String(req.params.compId), { ...parsed.data, createdBy: req.authUser!.id });
+      return res.status(201).json(created);
+    } catch (err: any) {
+      if (err.message?.includes('not found')) return res.status(404).json({ error: err.message });
+      return res.status(400).json({ error: err?.message || 'Failed to create component revision' });
+    }
   }
   try {
     const created = componentService.createComponentRevision(
@@ -962,7 +1308,21 @@ router.post('/:id/components/:compId/revisions', validateProjectIdParam, authori
 });
 
 // Activate a saved component revision
-router.post('/:id/components/:compId/revisions/:revCode/activate', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+router.post('/:id/components/:compId/revisions/:revCode/activate', validateProjectIdParam, authorizeProjectAccess('write'), async (req, res) => {
+  if (isPostgresEnabled()) {
+    try {
+      const updated = await setActiveComponentRevisionPg(
+        String(req.params.id),
+        String(req.params.compId),
+        decodeURIComponent(String(req.params.revCode)),
+        req.authUser!.id
+      );
+      return res.json(updated);
+    } catch (err: any) {
+      if (err.message?.includes('not found')) return res.status(404).json({ error: err.message });
+      return res.status(400).json({ error: err?.message || 'Failed to activate component revision' });
+    }
+  }
   try {
     const updated = componentService.setActiveComponentRevision(
       String(req.params.id),
@@ -990,10 +1350,38 @@ router.get('/:id/analyses', validateProjectIdParam, authorizeProjectAccess('read
 });
 
 // Execute deterministic analysis and save immutable historical record
-router.post('/:id/analyses', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+router.post('/:id/analyses', validateProjectIdParam, authorizeProjectAccess('write'), async (req, res) => {
   const parsed = executeAnalysisSchema.safeParse(req.body || {});
   if (!parsed.success) {
     return res.status(400).json({ error: 'Invalid analysis request', details: parsed.error.format() });
+  }
+  const analysisInput = {
+    projectId: String(req.params.id),
+    componentId: parsed.data.componentId ?? null,
+    componentRevision: parsed.data.componentRevision ?? null,
+    projectVersionId: parsed.data.projectVersionId ?? null,
+    analysisType: parsed.data.analysisType,
+    calculationMethod: parsed.data.calculationMethod,
+    source: parsed.data.source,
+    assumptions: parsed.data.assumptions,
+    parameters: parsed.data.parameters,
+    inputProvenance: parsed.data.inputProvenance,
+    requestedBy: req.authUser!.id,
+  };
+  if (isPostgresEnabled()) {
+    try {
+      const run = await executeAndSaveAnalysisPg(analysisInput);
+      return res.status(201).json(run);
+    } catch (err: any) {
+      if (err instanceof UnsupportedEngineeringError || err?.code === 'UNSUPPORTED_MODEL') {
+        return res.status(422).json(typeof err.toJSON === 'function' ? err.toJSON() : { error: err.message, code: 'UNSUPPORTED_MODEL' });
+      }
+      if (err instanceof EngineeringInputError || err?.code === 'INPUT_INCOMPLETE') {
+        return res.status(400).json(typeof err.toJSON === 'function' ? err.toJSON() : { error: err.message, code: 'INPUT_INCOMPLETE' });
+      }
+      if (err.message?.includes('not found')) return res.status(404).json({ error: err.message });
+      return res.status(400).json({ error: err?.message || 'Failed to execute and save analysis' });
+    }
   }
   try {
     const run = analysisService.executeAndSaveAnalysis({
@@ -1023,7 +1411,12 @@ router.post('/:id/analyses', validateProjectIdParam, authorizeProjectAccess('wri
 });
 
 // Retrieve single detailed historical analysis run
-router.get('/:id/analyses/:analysisId', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+router.get('/:id/analyses/:analysisId', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res) => {
+  if (isPostgresEnabled()) {
+    const run = await getAnalysisRunByIdPg(String(req.params.analysisId));
+    if (!run || run.projectId !== String(req.params.id)) return res.status(404).json({ error: 'Analysis run not found for this project' });
+    return res.json(run);
+  }
   const run = analysisService.getAnalysisRunById(String(req.params.analysisId));
   if (!run || run.projectId !== String(req.params.id)) {
     return res.status(404).json({ error: 'Analysis run not found for this project' });
@@ -1032,7 +1425,12 @@ router.get('/:id/analyses/:analysisId', validateProjectIdParam, authorizeProject
 });
 
 // Unified complete engineering project history dossier
-router.get('/:id/history', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+router.get('/:id/history', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res) => {
+  if (isPostgresEnabled()) {
+    const history = await getProjectHistoryPg(String(req.params.id));
+    if (!history) return res.status(404).json({ error: 'Project not found' });
+    return res.json(history);
+  }
   const history = projectHistoryService.getCompleteProjectHistory(String(req.params.id));
   if (!history) return res.status(404).json({ error: 'Project not found' });
   res.json(history);
@@ -1040,12 +1438,14 @@ router.get('/:id/history', validateProjectIdParam, authorizeProjectAccess('read'
 
 // Persistent structured engineering project memory (requirements, constraints, decisions, stale items)
 router.get('/:id/memory', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+  if (isPostgresEnabled()) return pgNotAvailable(res, 'Structured project memory');
   const componentId = typeof req.query.componentId === 'string' ? req.query.componentId : null;
   const mem = projectMemoryService.getOrCreateMemory(String(req.params.id), componentId);
   res.json(mem);
 });
 
 router.post('/:id/memory', validateProjectIdParam, authorizeProjectAccess('write'), (req, res) => {
+  if (isPostgresEnabled()) return pgNotAvailable(res, 'Structured project memory');
   const projectId = String(req.params.id);
   const { kind, text, key, value, unit, source, componentId } = req.body || {};
   if (!text || typeof text !== 'string') {
@@ -1107,6 +1507,20 @@ router.post('/:id/cad/generate', validateProjectIdParam, authorizeProjectAccess(
     });
   }
   try {
+    if (isPostgresEnabled()) {
+      const model = await generateShaftCadModelPg({
+        projectId: String(req.params.id),
+        analysisRunId: parsed.data.analysisRunId,
+        componentId: parsed.data.componentId ?? null,
+        geometrySpec: {
+          ...parsed.data.geometrySpec,
+          features: parsed.data.geometrySpec.features as any,
+          sourceAnalysisRunId: parsed.data.analysisRunId,
+        },
+        requestedBy: req.authUser!.id,
+      });
+      return res.status(201).json(model);
+    }
     const model = await cadGenerationService.generateShaftCadModel({
       projectId: String(req.params.id),
       analysisRunId: parsed.data.analysisRunId,
@@ -1123,6 +1537,9 @@ router.post('/:id/cad/generate', validateProjectIdParam, authorizeProjectAccess(
     if (err instanceof CadGenerationError) {
       return res.status(err.statusCode).json(err.toJSON());
     }
+    if (err?.code === 'STORAGE_NOT_CONFIGURED') {
+      return res.status(503).json({ error: err.message, code: 'STORAGE_NOT_CONFIGURED' });
+    }
     res.status(500).json({ error: err?.message || 'Failed to generate parametric CAD model' });
   }
 });
@@ -1130,7 +1547,7 @@ router.post('/:id/cad/generate', validateProjectIdParam, authorizeProjectAccess(
 router.get('/:id/cad-models', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res, next) => {
   try {
     const models = isPostgresEnabled()
-      ? await getProjectCadModelsPg(String(req.params.id))
+      ? await listCadModelsPg(String(req.params.id))
       : cadGenerationService.listCadModelsByProject(String(req.params.id));
     res.json({ count: models.length, models });
   } catch (err) {
@@ -1138,7 +1555,12 @@ router.get('/:id/cad-models', validateProjectIdParam, authorizeProjectAccess('re
   }
 });
 
-router.get('/:id/cad-models/:modelId', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+router.get('/:id/cad-models/:modelId', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res) => {
+  if (isPostgresEnabled()) {
+    const model = await getCadModelPg(String(req.params.id), String(req.params.modelId), true);
+    if (!model) return res.status(404).json({ error: 'CAD model not found for this project' });
+    return res.json(model);
+  }
   const model = cadGenerationService.getCadModelById(String(req.params.id), String(req.params.modelId), true);
   if (!model) {
     return res.status(404).json({ error: 'CAD model not found for this project' });
@@ -1146,9 +1568,11 @@ router.get('/:id/cad-models/:modelId', validateProjectIdParam, authorizeProjectA
   res.json(model);
 });
 
-router.get('/:id/cad-models/:modelId/step', validateProjectIdParam, authorizeProjectAccess('read'), (req, res) => {
+router.get('/:id/cad-models/:modelId/step', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res) => {
   try {
-    const { file, buffer } = cadGenerationService.getCadModelStepFile(String(req.params.id), String(req.params.modelId));
+    const { file, buffer } = isPostgresEnabled()
+      ? await getCadModelStepFilePg(String(req.params.id), String(req.params.modelId))
+      : cadGenerationService.getCadModelStepFile(String(req.params.id), String(req.params.modelId));
     res.setHeader('Content-Type', 'application/step');
     res.setHeader('Content-Disposition', `attachment; filename="${file.originalFilename}"`);
     res.setHeader('Content-Length', buffer.length);
@@ -1157,6 +1581,22 @@ router.get('/:id/cad-models/:modelId/step', validateProjectIdParam, authorizePro
   } catch (err: any) {
     const status = err instanceof CadGenerationError ? err.statusCode : 404;
     res.status(status).json({ error: err?.message || 'STEP artifact not found' });
+  }
+});
+
+router.get('/:id/cad-models/:modelId/stl', validateProjectIdParam, authorizeProjectAccess('read'), async (req, res) => {
+  try {
+    const { file, buffer } = isPostgresEnabled()
+      ? await getCadModelStlFilePg(String(req.params.id), String(req.params.modelId))
+      : cadGenerationService.getCadModelStlFile(String(req.params.id), String(req.params.modelId));
+    res.setHeader('Content-Type', 'model/stl');
+    res.setHeader('Content-Disposition', `attachment; filename="${file.originalFilename}"`);
+    res.setHeader('Content-Length', buffer.length);
+    res.setHeader('X-Content-Checksum', file.checksum);
+    res.send(buffer);
+  } catch (err: any) {
+    const status = err instanceof CadGenerationError ? err.statusCode : 404;
+    res.status(status).json({ error: err?.message || 'STL artifact not found', code: err?.code });
   }
 });
 

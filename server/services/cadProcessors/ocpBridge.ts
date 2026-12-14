@@ -129,6 +129,40 @@ export interface OcpAnalysisResponse {
   faceTriangleRanges?: OcpFaceRange[];
 }
 
+function parseFirstJsonObject<T>(stdout: string): T {
+  const trimmed = stdout.trim();
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    // OCCT can emit transfer statistics around the JSON payload on some
+    // platforms. Parse the first complete JSON object and ignore kernel
+    // chatter outside it; malformed payloads still fail below.
+    const start = stdout.indexOf('{');
+    if (start === -1) throw new Error('Worker stdout did not contain a JSON object');
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = start; i < stdout.length; i++) {
+      const ch = stdout[i];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') inString = true;
+      else if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          return JSON.parse(stdout.slice(start, i + 1)) as T;
+        }
+      }
+    }
+    throw new Error('Worker stdout contained an incomplete JSON object');
+  }
+}
+
 export function resolveCadWorkerPython(): string {
   const explicit = process.env.CAD_WORKER_PYTHON?.trim();
   if (explicit && fs.existsSync(explicit)) return explicit;
@@ -168,7 +202,7 @@ export function runOcpWorkerSync(
       windowsHide: true,
     });
     if (res.error || !res.stdout) return null;
-    return JSON.parse(res.stdout.trim()) as OcpAnalysisResponse;
+    return parseFirstJsonObject<OcpAnalysisResponse>(res.stdout);
   } catch {
     return null;
   }
@@ -313,7 +347,7 @@ export function runOcpWorkerAsync(
         return;
       }
       try {
-        resolve(JSON.parse(stdout.trim()) as OcpAnalysisResponse);
+        resolve(parseFirstJsonObject<OcpAnalysisResponse>(stdout));
       } catch {
         reject(new Error(`Invalid JSON from geometry worker: ${stdout.slice(0, 200)}`));
       }
@@ -394,6 +428,20 @@ export interface OcpShaftGenerationResponse {
     reimportedVolumeMm3: number;
   };
   stepBase64?: string;
+  stlExport?: {
+    format: 'STL';
+    unit: 'MM';
+    encoding: 'binary';
+    byteLength: number;
+    triangleCount: number;
+    linearDeflectionMm: number;
+    angularDeflectionRad: number;
+    roundTripVerified: boolean;
+    roundTripVolumeMm3: number;
+    volumeRelativeError: number;
+    boundingBoxDimensions: [number, number, number];
+  };
+  stlBase64?: string;
   tessellation?: {
     linearDeflectionMm: number;
     angularDeflectionRad: number;
@@ -438,7 +486,7 @@ export function generateShaftViaOcpWorkerSync(
   if (!res.stdout || !res.stdout.trim()) {
     throw new Error(res.stderr?.trim() || `CAD generation worker exited with status ${res.status}`);
   }
-  return JSON.parse(res.stdout.trim()) as OcpShaftGenerationResponse;
+  return parseFirstJsonObject<OcpShaftGenerationResponse>(res.stdout);
 }
 
 export function generateShaftViaOcpWorker(
@@ -522,7 +570,7 @@ export function generateShaftViaOcpWorker(
         return;
       }
       try {
-        resolve(JSON.parse(stdout.trim()) as OcpShaftGenerationResponse);
+        resolve(parseFirstJsonObject<OcpShaftGenerationResponse>(stdout));
       } catch {
         reject(new Error(`Invalid JSON from CAD generation worker: ${stdout.slice(0, 200)}`));
       }

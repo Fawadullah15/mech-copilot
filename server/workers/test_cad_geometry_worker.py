@@ -32,6 +32,21 @@ class TestOcpParametricShaftGenerator(unittest.TestCase):
         self.assertGreater(res["stepExport"]["byteLength"], 100)
         self.assertGreater(res["tessellation"]["triangleCount"], 10)
         self.assertEqual(len(res["tessellation"]["positions"]), res["tessellation"]["triangleCount"] * 9)
+        self.assertEqual(res["stlExport"]["format"], "STL")
+        self.assertEqual(res["stlExport"]["unit"], "MM")
+        self.assertEqual(res["stlExport"]["encoding"], "binary")
+        self.assertTrue(res["stlExport"]["roundTripVerified"])
+        self.assertGreater(res["stlExport"]["triangleCount"], 10)
+        stl_bytes = base64.b64decode(res["stlBase64"])
+        self.assertEqual(len(stl_bytes), res["stlExport"]["byteLength"])
+        self.assertEqual(len(stl_bytes), 84 + 50 * res["stlExport"]["triangleCount"])
+        stl_metrics = worker.binary_stl_metrics(stl_bytes)
+        self.assertIsNotNone(stl_metrics)
+        self.assertAlmostEqual(stl_metrics["volumeMm3"], expected_vol, delta=expected_vol * 0.02)
+        self.assertAlmostEqual(stl_metrics["dimensions"][0], 200.0, delta=0.15)
+        self.assertAlmostEqual(stl_metrics["dimensions"][1], 50.0, delta=0.15)
+        self.assertAlmostEqual(stl_metrics["dimensions"][2], 50.0, delta=0.15)
+        self.assertIsNone(worker.binary_stl_metrics(b"not an stl"))
 
     def test_02_explicit_stepped_multi_section_shaft(self):
         sections = [
@@ -54,6 +69,8 @@ class TestOcpParametricShaftGenerator(unittest.TestCase):
         self.assertTrue(res["stepExport"]["reimportVerified"])
         self.assertEqual(res["stepExport"]["reimportedSolidCount"], 1)
         self.assertTrue(res["stepExport"]["reimportedValidBrep"])
+        self.assertTrue(res["stlExport"]["roundTripVerified"])
+        self.assertAlmostEqual(res["stlExport"]["roundTripVolumeMm3"], expected_vol, delta=expected_vol * 0.02)
 
         # Re-import exported STEP bytes independently via analyze_geometry
         step_bytes = base64.b64decode(res["stepBase64"])

@@ -1479,8 +1479,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         parameters: { ...designParams },
         materialId: selectedMaterial.id,
         materialName: selectedMaterial.name,
-        factorOfSafety: analysisResults ? analysisResults.factorOfSafety : 2.0,
-        status: analysisResults ? analysisResults.status : 'pass',
+        // Never fabricate a FoS for a version snapshot: omit it when no
+        // analysis exists or FoS is undefined (no applied load).
+        factorOfSafety: analysisResults?.factorOfSafety ?? undefined,
+        status: analysisResults ? analysisResults.status : 'warning',
         calculationSummary: analysisResults ? analysisResults.statusMessage : undefined,
       });
       setDesignVersions((prev) => [created, ...prev]);

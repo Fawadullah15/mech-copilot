@@ -91,6 +91,8 @@ export interface FullShaftAnalysisToolInput {
   targetSafetyFactor: number;
   operatingTempC?: number;
   criterion?: YieldCriterion;
+  shearModulusGPa?: number;
+  shearModulusSource?: string;
 }
 
 /**
@@ -210,6 +212,8 @@ export function runFullShaftAnalysis(
     elasticModulusGPa: input.elasticModulusGPa,
     targetSafetyFactor: input.targetSafetyFactor,
     operatingTempC: input.operatingTempC || 20,
-    criterion: input.criterion || 'Von Mises'
+    criterion: input.criterion || 'Von Mises',
+    shearModulusGPa: input.shearModulusGPa,
+    shearModulusSource: input.shearModulusSource
   });
 }

@@ -16,10 +16,15 @@ const envSchema = z.object({
   OPENAI_API_KEY: z.string().optional(),
   OPENAI_MODEL: z.string().default('gpt-4o-mini'),
   DATABASE_URL: z.string().optional(),
+  POSTGRES_URL: z.string().optional(),
+  POSTGRES_PRISMA_URL: z.string().optional(),
+  BLOB_READ_WRITE_TOKEN: z.string().optional(),
+  WORKERS_URL: z.string().optional(),
+  CAD_WORKER_PYTHON: z.string().optional(),
+  CORS_ALLOWED_ORIGINS: z.string().optional(),
   MECH_COPILOT_DATA_DIR: z.string().optional(),
   MECH_COPILOT_BACKUP_DIR: z.string().optional(),
   MECH_COPILOT_BACKUP_KEY: z.string().optional(),
-  REQUIRE_AUTH: z.string().optional(),
 });
 
 const _env = envSchema.safeParse(process.env);

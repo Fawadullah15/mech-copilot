@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { generateOcpFixtures, ocpAvailability, ocpDescribeOptions } from './ocpTestHelper.ts';
 import type { Server } from 'node:http';
 import app from '../app.js';
 import { resetDatabase, getDb } from '../db/client.js';
@@ -26,10 +26,9 @@ describe('Prompt 11: Five-Component Industrial Benchmark & Engineering Accuracy 
 
   before(async () => {
     fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mech-bench-fixtures-'));
-    const venvPy = path.resolve(process.cwd(), 'server/workers/.venv/Scripts/python.exe');
-    const pyBin = fs.existsSync(venvPy) ? venvPy : 'python';
-    const scriptPath = path.resolve(process.cwd(), 'server/__tests__/fixtures/generateOcpFixtures.py');
-    execFileSync(pyBin, [scriptPath, fixtureDir], { windowsHide: true, stdio: 'pipe' });
+    if (ocpAvailability.available) {
+      generateOcpFixtures(fixtureDir);
+    }
 
     await new Promise<void>((resolve) => {
       server = app.listen(0, () => {
@@ -184,7 +183,7 @@ describe('Prompt 11: Five-Component Industrial Benchmark & Engineering Accuracy 
   });
 
   // ── 2. Five-Component Campaign, Evidence, Analysis, Discrepancy & Reports ────
-  describe('2. Full Five-Component Campaign Workflow (With Real OCP Fixtures & Incomplete States)', () => {
+  describe('2. Full Five-Component Campaign Workflow (With Real OCP Fixtures & Incomplete States)', ocpDescribeOptions, () => {
     it('supports campaign creation, 5-component tracking, immutable reference ingestion, multi-domain validation, corrective actions, and 21-section report', async () => {
       const { owner, engineer, workspaceId } = setupCompanyWorkspace('alpha');
       const projectId = await createProject(owner.token, workspaceId, '5-Component Benchmark Project');
@@ -555,7 +554,7 @@ describe('Prompt 11: Five-Component Industrial Benchmark & Engineering Accuracy 
   });
 
   // ── 3. Company Isolation, RBAC, Copilot Guards & Campaign Recovery ──────────
-  describe('3. Company Isolation, RBAC, Copilot Integrity Guards & Backup Recovery', () => {
+  describe('3. Company Isolation, RBAC, Copilot Integrity Guards & Backup Recovery', ocpDescribeOptions, () => {
     it('enforces strict company workspace isolation across Pilot & Benchmark endpoints, blocks viewer mutations, blocks Copilot self-approval, and supports SHA-256 campaign recovery', async () => {
       const companyA = setupCompanyWorkspace('compa');
       const companyBReg = registerUser({

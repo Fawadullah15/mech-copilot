@@ -1,4 +1,7 @@
 # MVP FINAL COMPLETION REPORT: MECH-COPILOT v0.1.0
+
+> **Superseded (2026-12-14):** Status claims in this document predate the Phase 1 audit and fixes on `mvp/industrial-pilot`. For current, evidence-backed status see `docs/MVP_AUDIT.md`, `docs/MVP_ACCEPTANCE_CRITERIA.md`, and `docs/TECHNICAL_ARCHITECTURE.md`. Test totals and "fully operational" claims below should not be quoted.
+
 ## Autonomous Mechanical Engineering Design Agent & Solid Shaft Workstation
 
 **Author:** Lead Software Engineer, Mechanical Engineering Verification Specialist, and Full-Stack Architect  

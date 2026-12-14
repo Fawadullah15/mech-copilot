@@ -60,8 +60,8 @@ export function calculateCombinedStress(
         maxShearStressMPa: 0,
         equivalentStressMPa: 0,
         allowableStressMPa: 0,
-        factorOfSafety: 0,
-        marginPercent: -100,
+        factorOfSafety: null,
+        marginPercent: null,
       },
       displayValue: 'Invalid Input',
       displayUnit: 'MPa',
@@ -98,12 +98,17 @@ export function calculateCombinedStress(
     formulaStr = 'σ_vm(Von Mises) = √(σ_b² + 3·τ²)';
   }
 
-  // Factor of safety against yield
-  const FoS = equivStressMPa > 0 ? Sy / equivStressMPa : 999;
-  const marginPercent = ((FoS - targetSafetyFactor) / targetSafetyFactor) * 100;
+  // Factor of safety against yield. Zero equivalent stress means no applied
+  // load: FoS is undefined (null), never a sentinel such as 999.
+  const FoS: number | null = equivStressMPa > 0 ? Sy / equivStressMPa : null;
+  const marginPercent: number | null =
+    FoS === null ? null : ((FoS - targetSafetyFactor) / targetSafetyFactor) * 100;
 
   let status: CalculationStatus = 'pass';
-  if (FoS < targetSafetyFactor * 0.9) {
+  if (FoS === null) {
+    status = 'warning';
+    warnings.push('No applied load: factor of safety is undefined for an unloaded shaft and is not reported as a pass.');
+  } else if (FoS < targetSafetyFactor * 0.9) {
     status = 'fail';
     warnings.push(
       `Factor of Safety (${FoS.toFixed(2)}) is below the target requirement of ${targetSafetyFactor.toFixed(1)} under ${criterion} criterion.`
@@ -111,7 +116,7 @@ export function calculateCombinedStress(
   } else if (FoS < targetSafetyFactor) {
     status = 'warning';
     warnings.push(
-      `Factor of Safety (${FoS.toFixed(2)}) is marginally below target (${targetSafetyFactor.toFixed(1)}). Margin: ${marginPercent.toFixed(1)}%.`
+      `Factor of Safety (${FoS.toFixed(2)}) is marginally below target (${targetSafetyFactor.toFixed(1)}). Margin: ${marginPercent!.toFixed(1)}%.`
     );
   }
 
