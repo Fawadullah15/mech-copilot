@@ -417,6 +417,30 @@ export default function DesignWorkspacePage() {
 
   const effectiveCanvasTab: ViewTab = canvasMode === '2d' ? '2D Drawing' : viewTab;
 
+  if (!activeProject) {
+    return (
+      <div
+        data-testid="cad-no-project"
+        className="flex min-h-[calc(100vh-62px)] w-full items-center justify-center p-6 bg-[#F5F7FB] dark:bg-[#0D1526]"
+      >
+        <div className="max-w-md w-full bg-white dark:bg-[#101A2B] border border-[#E2E8F0] dark:border-[#1E2D45] rounded-[10px] p-6 text-center space-y-4">
+          <h1 className="text-lg font-semibold text-[#0F172A] dark:text-white">No Active Project Selected</h1>
+          <p className="text-xs text-[#64748B] dark:text-[#94A3B8] leading-relaxed">
+            CAD models belong to a saved project and are generated from its validated calculations.
+            Open or create a project before using the CAD workspace. No model from another project is shown here.
+          </p>
+          <button
+            type="button"
+            onClick={() => setActivePage('projects')}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-[6px] bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold"
+          >
+            Open Projects
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col xl:grid xl:grid-cols-[minmax(0,1fr)_304px] 2xl:grid-cols-[minmax(0,1fr)_332px] xl:grid-rows-[minmax(0,1fr)_auto] h-full w-full overflow-hidden bg-[#F5F7FB] dark:bg-[#0D1526] font-sans">
       {/* Mobile / Tablet Switcher */}

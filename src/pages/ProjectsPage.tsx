@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import {
   Plus,
@@ -17,6 +18,8 @@ import {
 } from 'lucide-react';
 import { Project } from '../types';
 import { fetchPermanentDeleteImpact } from '../services/projectApi';
+import ProjectFormModal, { type ProjectFormValues } from '../components/ProjectFormModal';
+import { filterProjects, sortProjects, type ProjectListFilter, type ProjectSortBy, type ProjectSortDir } from '../services/projectListUtils';
 
 export default function ProjectsPage() {
   const {
@@ -32,19 +35,22 @@ export default function ProjectsPage() {
     archiveProjectRecord,
     unarchiveProjectRecord,
     setActiveProject,
-    setActivePage,
     allMaterials,
-    setIsProblemModalOpen,
+    createNewProject,
+    isLoadingProjects,
+    projectsError,
   } = useApp();
+  const navigate = useNavigate();
 
   const [search, setSearch] = useState('');
-  const [selectedFilter, setSelectedFilter] = useState<'All' | 'Shafts' | 'Gears' | 'In Progress' | 'Review' | 'Archived'>('All');
+  const [selectedFilter, setSelectedFilter] = useState<ProjectListFilter>('All');
+  const [sortBy, setSortBy] = useState<ProjectSortBy>('lastModified');
+  const [sortDir, setSortDir] = useState<ProjectSortDir>('desc');
+  const [createOpen, setCreateOpen] = useState(false);
+  const [editProject, setEditProject] = useState<Project | null>(null);
   const [viewMode, setViewMode] = useState<'active' | 'deleted'>('active');
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [editingProjId, setEditingProjId] = useState<string | null>(null);
-  const [editName, setEditName] = useState('');
-  const [editDesc, setEditDesc] = useState('');
   const canMutate = authUser?.role !== 'viewer';
   const canPermanentDelete = authUser?.role === 'owner' || authUser?.role === 'administrator';
 
@@ -136,48 +142,28 @@ export default function ProjectsPage() {
 
   const startEditProject = (e: React.MouseEvent, project: Project) => {
     e.stopPropagation();
-    setEditingProjId(project.id);
-    setEditName(project.name);
-    setEditDesc(project.description || '');
+    setEditProject(project);
   };
 
-  const saveEditProject = async (e: React.MouseEvent, projectId: string) => {
-    e.stopPropagation();
-    if (!editName.trim()) return;
-    setActionError(null);
-    setActionBusyId(projectId);
-    try {
-      await updateProjectMeta(projectId, { name: editName.trim(), description: editDesc.trim() });
-      setEditingProjId(null);
-    } catch (err: any) {
-      setActionError(err.message || 'Failed to rename or update project');
-    } finally {
-      setActionBusyId(null);
-    }
+  const handleCreateSubmit = async (values: ProjectFormValues) => {
+    const created = await createNewProject(values);
+    navigate(`/projects/${created.id}`);
+  };
+
+  const handleEditSubmit = async (values: ProjectFormValues) => {
+    if (!editProject) return;
+    await updateProjectMeta(editProject.id, values);
   };
 
   const handleProjectClick = (project: Project) => {
-    if (editingProjId === project.id) return;
     setActiveProject(project);
-    setActivePage('workspace');
+    navigate(`/projects/${project.id}`);
   };
 
-  const filteredProjects = allProjects.filter((p) => {
-    const matchesSearch =
-      p.name.toLowerCase().includes(search.toLowerCase()) ||
-      (p.projectCode || '').toLowerCase().includes(search.toLowerCase()) ||
-      p.description.toLowerCase().includes(search.toLowerCase()) ||
-      p.tags.some((tag) => tag.toLowerCase().includes(search.toLowerCase()));
-
-    if (!matchesSearch) return false;
-    if (selectedFilter === 'All') return p.status !== 'Archived';
-    if (selectedFilter === 'Shafts') return p.type.toLowerCase().includes('shaft') && p.status !== 'Archived';
-    if (selectedFilter === 'Gears') return p.type.toLowerCase().includes('gear') && p.status !== 'Archived';
-    if (selectedFilter === 'In Progress') return p.status === 'In Progress';
-    if (selectedFilter === 'Review') return p.status === 'Review';
-    if (selectedFilter === 'Archived') return p.status === 'Archived';
-    return true;
-  });
+  const filteredProjects = useMemo(
+    () => sortProjects(filterProjects(allProjects, search, selectedFilter), sortBy, sortDir),
+    [allProjects, search, selectedFilter, sortBy, sortDir]
+  );
 
   return (
     <div className="p-4 sm:p-6 lg:p-8 space-y-6 animate-fade-in text-[#172033] dark:text-[#FFFFFF] max-w-7xl mx-auto font-sans">
@@ -224,20 +210,20 @@ export default function ProjectsPage() {
 
           {canMutate && (
             <button
-              onClick={() => setIsProblemModalOpen(true)}
+              onClick={() => setCreateOpen(true)}
               className="btn-primary text-xs font-semibold py-2 px-4 rounded-[8px] shadow-blueGlow flex items-center gap-2"
             >
               <Plus className="w-4 h-4" />
-              <span>New Project Specification</span>
+              <span>New Project</span>
             </button>
           )}
         </div>
       </div>
 
-      {actionError && (
+      {(actionError || projectsError) && (
         <div className="p-3 rounded-[8px] bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
           <AlertTriangle size={14} />
-          <span>{actionError}</span>
+          <span>{actionError || projectsError}</span>
         </div>
       )}
 
@@ -252,6 +238,31 @@ export default function ProjectsPage() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
+        </div>
+
+        {/* Sort Controls */}
+        <div className="flex items-center gap-2">
+          <label htmlFor="project-sort" className="text-[11px] font-mono text-[#64708A] uppercase tracking-wider">Sort</label>
+          <select
+            id="project-sort"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as ProjectSortBy)}
+            className="px-2 py-1.5 bg-[#FFFFFF] dark:bg-[#172033] border border-[#D9DFED] dark:border-[#28344E] rounded-[8px] text-xs font-semibold text-[#172033] dark:text-white focus:outline-none focus:border-[#315EDE]"
+          >
+            <option value="lastModified">Last modified</option>
+            <option value="created">Creation date</option>
+            <option value="name">Name</option>
+            <option value="status">Status</option>
+            <option value="progress">Progress</option>
+          </select>
+          <button
+            type="button"
+            onClick={() => setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))}
+            className="px-2.5 py-1.5 rounded-[8px] border border-[#D9DFED] dark:border-[#28344E] bg-[#FFFFFF] dark:bg-[#172033] text-xs font-semibold text-[#64708A]"
+            title="Toggle sort direction"
+          >
+            {sortDir === 'desc' ? 'Descending' : 'Ascending'}
+          </button>
         </div>
 
         {/* Filter Pills */}
@@ -319,6 +330,10 @@ export default function ProjectsPage() {
             ))
           )}
         </div>
+      ) : isLoadingProjects ? (
+        <div className="py-16 text-center text-[#64708A] font-mono text-xs border border-dashed border-[#D9DFED] dark:border-[#28344E] rounded-[12px]">
+          Loading projects from the server...
+        </div>
       ) : (
       /* Projects Grid */
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
@@ -345,7 +360,9 @@ export default function ProjectsPage() {
                     <rect x="110" y="14" width="20" height="42" rx="2" fill="#FFFFFF" stroke="#7653C9" strokeWidth="1.4" />
                     {/* Dimension text */}
                     <text x="120" y="64" fill="#64708A" fontSize="8" fontFamily="IBM Plex Mono, monospace" textAnchor="middle" fontWeight="bold">
-                      ⌀{project.parameters.diameter} × {project.parameters.length}mm
+                      {project.parameters.diameter > 0 && project.parameters.length > 0
+                        ? `⌀${project.parameters.diameter} × ${project.parameters.length}mm`
+                        : 'No dimensions recorded'}
                     </text>
                   </svg>
 
@@ -363,42 +380,7 @@ export default function ProjectsPage() {
                 </div>
 
                 {/* Title & Type */}
-                {editingProjId === project.id ? (
-                  <div className="mb-3 space-y-2" onClick={(e) => e.stopPropagation()}>
-                    <input
-                      type="text"
-                      value={editName}
-                      onChange={(e) => setEditName(e.target.value)}
-                      className="w-full px-2.5 py-1.5 rounded-[6px] border border-[#315EDE] bg-[#F8FAFC] dark:bg-[#101A2B] text-xs font-bold"
-                      placeholder="Project name"
-                    />
-                    <input
-                      type="text"
-                      value={editDesc}
-                      onChange={(e) => setEditDesc(e.target.value)}
-                      className="w-full px-2.5 py-1.5 rounded-[6px] border border-[#D9DFED] dark:border-[#28344E] bg-[#F8FAFC] dark:bg-[#101A2B] text-xs"
-                      placeholder="Engineering purpose / description"
-                    />
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={(e) => saveEditProject(e, project.id)}
-                        disabled={actionBusyId === project.id}
-                        className="px-2.5 py-1 rounded bg-[#315EDE] text-white text-[11px] font-semibold flex items-center gap-1"
-                      >
-                        <Check size={11} /> Save
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => { e.stopPropagation(); setEditingProjId(null); }}
-                        className="px-2.5 py-1 rounded border border-[#D9DFED] dark:border-[#28344E] text-[11px] font-semibold flex items-center gap-1"
-                      >
-                        <X size={11} /> Cancel
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <>
+                {(<>)
                     <div className="mb-2">
                       <div className="flex items-center justify-between gap-2">
                         <h3 className="text-sm font-bold text-[#172033] dark:text-[#FFFFFF] group-hover:text-[#315EDE] transition-colors truncate">
@@ -407,35 +389,40 @@ export default function ProjectsPage() {
                         <ArrowUpRight size={14} className="text-[#315EDE] opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
                       </div>
                       <span className="text-[11px] text-[#64708A] font-mono">
-                        {project.projectCode ? `${project.projectCode} · ` : ''}{project.type} · {project.currentVersion || 'v1.0'}
+                        {project.projectCode ? `${project.projectCode} · ` : ''}{project.type} · {project.engineeringCategory || 'Mechanical Design'}
+                      </span>
+                      <span className="block text-[10px] text-[#64708A] font-mono mt-0.5">
+                        Created {new Date(project.created).toLocaleDateString()}
+                        {(project.componentCount ?? 0) > 0 ? ` · ${project.componentCount} components` : ''}
+                        {(project.reportCount ?? 0) > 0 ? ` · ${project.reportCount} reports` : ''}
+                        {project.lastAnalysisStatus ? ` · Last analysis: ${project.lastAnalysisStatus}` : ''}
                       </span>
                     </div>
 
                     <p className="text-xs text-[#64708A] mb-4 line-clamp-2">
-                      {project.description}
+                      {project.description || 'No description recorded.'}
                     </p>
-                  </>
-                )}
+                  </>)}
 
                 {/* Key Parameters Grid */}
                 <div className="bg-[#F8FAFC] dark:bg-[#1A2234] p-2.5 rounded-[8px] grid grid-cols-2 gap-2 mb-4 border border-[#D9DFED] dark:border-[#28344E] font-mono text-xs">
                   <div>
                     <span className="text-[#64708A] block text-[9px] uppercase font-bold">Material</span>
                     <span className="text-[#172033] dark:text-[#FFFFFF] font-semibold truncate block text-[11px]">
-                      {material?.name || project.parameters.materialId}
+                      {material?.name || project.parameters.materialId || 'Not selected'}
                     </span>
                   </div>
                   <div>
                     <span className="text-[#64708A] block text-[9px] uppercase font-bold">Torque</span>
-                    <span className="text-[#172033] dark:text-[#FFFFFF] font-semibold text-[11px]">{project.parameters.torque} N·m</span>
+                    <span className="text-[#172033] dark:text-[#FFFFFF] font-semibold text-[11px]">{project.parameters.torque > 0 ? `${project.parameters.torque} N·m` : '—'}</span>
                   </div>
                   <div>
                     <span className="text-[#64708A] block text-[9px] uppercase font-bold">Speed</span>
-                    <span className="text-[#172033] dark:text-[#FFFFFF] font-semibold text-[11px]">{project.parameters.rpm} RPM</span>
+                    <span className="text-[#172033] dark:text-[#FFFFFF] font-semibold text-[11px]">{project.parameters.rpm > 0 ? `${project.parameters.rpm} RPM` : '—'}</span>
                   </div>
                   <div>
                     <span className="text-[#64708A] block text-[9px] uppercase font-bold">Target FoS</span>
-                    <span className="text-[#39866B] font-bold text-[11px]">{project.parameters.safetyFactor}x</span>
+                    <span className="text-[#39866B] font-bold text-[11px]">{project.parameters.safetyFactor > 0 ? `${project.parameters.safetyFactor}x` : '—'}</span>
                   </div>
                 </div>
               </div>
@@ -523,6 +510,20 @@ export default function ProjectsPage() {
         )}
       </div>
       )}
+
+      <ProjectFormModal
+        isOpen={createOpen}
+        mode="create"
+        onClose={() => setCreateOpen(false)}
+        onSubmit={handleCreateSubmit}
+      />
+      <ProjectFormModal
+        isOpen={Boolean(editProject)}
+        mode="edit"
+        project={editProject}
+        onClose={() => setEditProject(null)}
+        onSubmit={handleEditSubmit}
+      />
     </div>
   );
 }

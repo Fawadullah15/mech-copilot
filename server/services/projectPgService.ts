@@ -1,6 +1,6 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { pgExecute, pgQuery, pgQueryOne, pgWithTransaction } from '../db/pgClient.js';
-import type { ProjectQueryOptions } from './projectService.js';
+import { normalizeProjectRequirements, type ProjectQueryOptions } from './projectService.js';
 import { materials as systemMaterials } from '../../src/data/materials.ts';
 import { SHAFT_STATIC_SOLVER_VERSION } from '../../src/engineering/shaftStatic/index.ts';
 
@@ -50,6 +50,7 @@ function mapPgProjectRow(row: any, meta: {
     lastModified,
     created: row.created,
     parameters: parseJsonSafe(row.parameters, {}),
+    requirements: normalizeProjectRequirements(parseJsonSafe(row.requirements, {})),
     tags: parseJsonSafe(row.tags, []),
     workspaceId: row.workspace_id || 'ws-default',
     ownerId: row.owner_id || 'user-default-owner',
@@ -146,7 +147,11 @@ export async function queryProjectsPg(opts: ProjectQueryOptions = {}) {
 
   const sortBy = opts.sortBy || 'lastModified';
   const dir = opts.sortDir === 'asc' ? 1 : -1;
-  all.sort((a: any, b: any) => String(a[sortBy] || '').localeCompare(String(b[sortBy] || '')) * dir);
+  all.sort((a: any, b: any) =>
+    sortBy === 'progress'
+      ? ((Number(a.progress) || 0) - (Number(b.progress) || 0)) * dir
+      : String(a[sortBy] || '').localeCompare(String(b[sortBy] || '')) * dir
+  );
 
   const total = all.length;
   const offset = Math.max(0, opts.offset ?? 0);
@@ -216,8 +221,8 @@ export async function createProjectPg(data: any, user?: { id?: string; workspace
       `INSERT INTO projects (
          id, name, description, type, status, progress, lastModified, created,
          parameters, tags, workspace_id, owner_id, project_code,
-         engineering_category, current_version, last_opened_at, optimistic_version
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 1);`,
+         engineering_category, current_version, last_opened_at, optimistic_version, requirements
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 1, $17);`,
       [
         id,
         data.name || 'Untitled Engineering Project',
@@ -235,6 +240,7 @@ export async function createProjectPg(data: any, user?: { id?: string; workspace
         data.engineeringCategory || data.type || 'Shaft Design',
         'v1.0',
         now,
+        JSON.stringify(normalizeProjectRequirements(data.requirements)),
       ]
     );
 
@@ -327,6 +333,7 @@ export async function updateProjectPg(id: string, updates: any, userId?: string)
      SET name = $1, description = $2, type = $3, status = $4, progress = $5,
          parameters = $6, tags = $7, lastModified = $8,
          current_version = COALESCE($10, current_version),
+         requirements = $11,
          optimistic_version = optimistic_version + 1
      WHERE id = $9 AND deleted_at IS NULL;`,
     [
@@ -340,6 +347,7 @@ export async function updateProjectPg(id: string, updates: any, userId?: string)
       now,
       id,
       updates.currentVersion ?? null,
+      JSON.stringify(normalizeProjectRequirements(updates.requirements ?? (existing as any).requirements)),
     ]
   );
 
@@ -864,6 +872,7 @@ export async function duplicateProjectPg(id: string, newName: string | undefined
       status: source.status,
       progress: 0,
       parameters: source.parameters,
+      requirements: (source as any).requirements,
       tags: source.tags,
       workspaceId: source.workspaceId,
       engineeringCategory: source.engineeringCategory,

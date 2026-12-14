@@ -423,6 +423,18 @@ export interface AnalysisRunDTO {
 }
 
 // ─── Project (with Memory) ──────────────────────────────────────────
+export interface ProjectRequirementSpecification {
+  name: string;
+  value: string;
+  unit?: string;
+}
+
+export interface ProjectRequirements {
+  summary: string;
+  specifications: ProjectRequirementSpecification[];
+  constraints: string[];
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -434,6 +446,7 @@ export interface Project {
   lastModified: string;
   created: string;
   parameters: DesignParameters;
+  requirements?: ProjectRequirements;
   tags: string[];
   currentVersion?: string;
   optimisticVersion?: number;

@@ -119,6 +119,30 @@ export default function ReportsPage() {
       ? `${Number(resSnap.combinedStress.result.factorOfSafety).toFixed(3)}x`
       : 'N/A';
 
+  if (!activeProject) {
+    return (
+      <div
+        data-testid="reports-no-project"
+        className="flex min-h-[calc(100vh-62px)] w-full items-center justify-center p-6"
+      >
+        <div className="max-w-md w-full bg-white dark:bg-[#101A2B] border border-[#E2E8F0] dark:border-[#1E2D45] rounded-[10px] p-6 text-center space-y-4">
+          <h1 className="text-lg font-semibold text-[#0F172A] dark:text-white">No Active Project Selected</h1>
+          <p className="text-xs text-[#64748B] dark:text-[#94A3B8] leading-relaxed">
+            Reports are generated from a project's persisted calculations. Open or create a project
+            before generating or viewing engineering reports.
+          </p>
+          <button
+            type="button"
+            onClick={() => setActivePage('projects')}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-[6px] bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold"
+          >
+            Open Projects
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="p-4 sm:p-6 lg:p-8 animate-fade-in max-w-5xl mx-auto space-y-6 bg-[#F2F4FA] dark:bg-[#111827] font-sans text-[#172033] dark:text-[#FFFFFF]">
       {/* Header */}

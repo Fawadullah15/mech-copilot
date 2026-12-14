@@ -289,10 +289,16 @@ export class ComponentService {
     }
 
     const now = new Date().toISOString();
-    const matId = params.materialId || 'aisi-4140';
-    const d = Number(params.diameter) || 45;
-    const l = Number(params.length) || 320;
-    const isEmptyType = category.toLowerCase().includes('custom') || category.toLowerCase().includes('empty');
+    const matId = params.materialId || null;
+    const hasShaftDimensions = Number(params.diameter) > 0 && Number(params.length) > 0;
+    const d = Number(params.diameter) || 0;
+    const l = Number(params.length) || 0;
+    // Without real shaft dimensions, create only an empty root assembly.
+    // Component dimensions are never invented at project creation.
+    const isEmptyType =
+      !hasShaftDimensions ||
+      category.toLowerCase().includes('custom') ||
+      category.toLowerCase().includes('empty');
     if (isEmptyType) {
       const rootId = `comp-${randomUUID().slice(0, 10)}`;
       database

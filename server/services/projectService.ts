@@ -15,6 +15,48 @@ export class ProjectConflictError extends Error {
   }
 }
 
+export interface ProjectRequirementSpecification {
+  name: string;
+  value: string;
+  unit?: string;
+}
+
+export interface ProjectRequirements {
+  summary: string;
+  specifications: ProjectRequirementSpecification[];
+  constraints: string[];
+}
+
+export const EMPTY_PROJECT_REQUIREMENTS: ProjectRequirements = {
+  summary: '',
+  specifications: [],
+  constraints: [],
+};
+
+/** Normalizes untrusted requirements input into the persisted shape. */
+export function normalizeProjectRequirements(raw: unknown): ProjectRequirements {
+  if (!raw || typeof raw !== 'object') return { ...EMPTY_PROJECT_REQUIREMENTS };
+  const r = raw as Record<string, any>;
+  const specifications = Array.isArray(r.specifications)
+    ? r.specifications
+        .filter((s: any) => s && typeof s.name === 'string' && s.name.trim() && typeof s.value === 'string')
+        .slice(0, 50)
+        .map((s: any) => ({
+          name: String(s.name).trim().slice(0, 200),
+          value: String(s.value).slice(0, 200),
+          ...(typeof s.unit === 'string' && s.unit.trim() ? { unit: s.unit.trim().slice(0, 20) } : {}),
+        }))
+    : [];
+  const constraints = Array.isArray(r.constraints)
+    ? r.constraints.filter((c: any) => typeof c === 'string' && c.trim()).slice(0, 20).map((c: string) => c.trim().slice(0, 300))
+    : [];
+  return {
+    summary: typeof r.summary === 'string' ? r.summary.slice(0, 2000) : '',
+    specifications,
+    constraints,
+  };
+}
+
 export interface ProjectQueryOptions {
   search?: string;
   category?: string;
@@ -22,7 +64,7 @@ export interface ProjectQueryOptions {
   ownerId?: string;
   materialId?: string;
   componentType?: string;
-  sortBy?: 'lastModified' | 'created' | 'name' | 'status';
+  sortBy?: 'lastModified' | 'created' | 'name' | 'status' | 'progress';
   sortDir?: 'asc' | 'desc';
   limit?: number;
   offset?: number;
@@ -109,6 +151,7 @@ export function queryProjects(opts: ProjectQueryOptions = {}) {
   const sortBy = opts.sortBy || 'lastModified';
   const dir = opts.sortDir === 'asc' ? 1 : -1;
   all.sort((a: any, b: any) => {
+    if (sortBy === 'progress') return ((Number(a.progress) || 0) - (Number(b.progress) || 0)) * dir;
     const av = String(a[sortBy] || '');
     const bv = String(b[sortBy] || '');
     return av.localeCompare(bv) * dir;
@@ -187,17 +230,10 @@ export function createProject(project: any, database: DatabaseSync = getDb()) {
   const currentVersion = project.currentVersion || 'v1.0';
   const lastModified = project.lastModified || now;
   const created = project.created || now;
-  const params = project.parameters || {
-    materialId: 'aisi-4140',
-    diameter: 45,
-    length: 320,
-    torque: 500,
-    force: 2500,
-    rpm: 1450,
-    safetyFactor: 2.0,
-    temperature: 20,
-    criterion: 'Von Mises',
-  };
+  // A basic project needs no engineering parameters. Nothing is invented:
+  // parameters stay empty until the engineer provides them.
+  const params = project.parameters || {};
+  const requirements = normalizeProjectRequirements(project.requirements);
   const tags = project.tags || [];
 
   let storageCreated = false;
@@ -207,15 +243,15 @@ export function createProject(project: any, database: DatabaseSync = getDb()) {
         .prepare(`
           INSERT INTO projects (
             id, name, description, type, status, progress, lastModified, created, parameters, tags,
-            workspace_id, owner_id, project_code, engineering_category, current_version, last_opened_at, deleted_at, optimistic_version
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1);
+            workspace_id, owner_id, project_code, engineering_category, current_version, last_opened_at, deleted_at, optimistic_version, requirements
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, ?);
         `)
         .run(
           id,
           project.name || 'Untitled Project',
           project.description || '',
           project.type || category,
-          project.status || 'Active',
+          project.status || 'Draft',
           project.progress ?? 0,
           lastModified,
           created,
@@ -226,7 +262,8 @@ export function createProject(project: any, database: DatabaseSync = getDb()) {
           projectCode,
           category,
           currentVersion,
-          now
+          now,
+          JSON.stringify(requirements)
         );
 
       // Initialize component hierarchy & normalized inputs
@@ -239,7 +276,7 @@ export function createProject(project: any, database: DatabaseSync = getDb()) {
           INSERT OR IGNORE INTO design_versions (
             id, projectId, version, label, notes, createdAt, author, schemaVersion,
             parameters, materialId, materialName, factorOfSafety, status, calculationSummary, calculationEngineVersion
-          ) VALUES (?, ?, ?, 'Initial Design', 'Baseline configuration created on project initialization', ?, ?, 1, ?, ?, ?, ?, 'pass', 'Initial project checkpoint', '2.4.0');
+          ) VALUES (?, ?, ?, 'Initial Design', 'Baseline configuration created on project initialization', ?, ?, 1, ?, ?, ?, ?, 'warning', 'Initial snapshot recorded at project creation; no analysis run yet.', '2.4.0');
         `)
         .run(
           `ver-init-${id}`,
@@ -248,9 +285,9 @@ export function createProject(project: any, database: DatabaseSync = getDb()) {
           created,
           ownerId,
           JSON.stringify(params),
-          params.materialId || 'aisi-4140',
-          params.materialId || 'AISI 4140 Steel',
-          Number(params.safetyFactor) || 2.0
+          params.materialId || '',
+          params.materialId ? String(params.materialId) : '',
+          0
         );
 
       recordAuditEvent(
@@ -335,7 +372,7 @@ export function updateProject(id: string, updates: any, userId = 'user-default-o
       .prepare(`
         UPDATE projects
         SET name = ?, description = ?, type = ?, status = ?, progress = ?, lastModified = ?, parameters = ?, tags = ?,
-            project_code = ?, engineering_category = ?, optimistic_version = ?
+            project_code = ?, engineering_category = ?, optimistic_version = ?, requirements = ?
         WHERE id = ? AND deleted_at IS NULL;
       `)
       .run(
@@ -350,6 +387,7 @@ export function updateProject(id: string, updates: any, userId = 'user-default-o
         updated.projectCode || current.projectCode,
         updated.engineeringCategory || current.engineeringCategory,
         nextOptimistic,
+        JSON.stringify(normalizeProjectRequirements(updates.requirements ?? current.requirements)),
         id
       );
 
@@ -707,6 +745,13 @@ function mapProjectWithMeta(row: any, database = defaultDb) {
     // Graceful fallback during legacy test fixtures
   }
 
+  let requirements: ProjectRequirements = { ...EMPTY_PROJECT_REQUIREMENTS };
+  try {
+    requirements = normalizeProjectRequirements(
+      typeof row.requirements === 'string' ? JSON.parse(row.requirements) : row.requirements
+    );
+  } catch {}
+
   return {
     id: row.id,
     name: row.name,
@@ -717,6 +762,7 @@ function mapProjectWithMeta(row: any, database = defaultDb) {
     lastModified: row.lastModified,
     created: row.created,
     parameters,
+    requirements,
     tags,
     workspaceId: row.workspace_id || 'ws-default',
     ownerId: row.owner_id || 'user-default-owner',

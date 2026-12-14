@@ -22,6 +22,7 @@ import {
   getStoredAuthToken,
   type AuthUserProfile,
 } from '../services/authApi';
+import { resolveActiveProjectPointer } from '../services/activeProject';
 import {
   fetchProjects,
   fetchProjectById,
@@ -61,15 +62,18 @@ interface ProjectMemory {
 
 export type ProjectSaveStatus = 'saved' | 'saving' | 'unsaved' | 'error';
 
+// Empty engineering state. Numeric fields use 0 and materialId '' to mean
+// "not provided yet"; only method choices (criterion, deflection ratio,
+// reference temperature) carry defaults. Nothing here is a design value.
 const DEFAULT_DESIGN_PARAMS: DesignParameters = {
-  materialId: 'aisi-4140',
-  diameter: 45,
-  length: 320,
-  torque: 500,
-  force: 12000,
-  rpm: 1450,
-  safetyFactor: 2.0,
-  temperature: 60,
+  materialId: '',
+  diameter: 0,
+  length: 0,
+  torque: 0,
+  force: 0,
+  rpm: 0,
+  safetyFactor: 0,
+  temperature: 20,
   criterion: 'Von Mises',
   deflectionLimitRatio: 1000,
 };
@@ -104,8 +108,10 @@ interface AppContextType {
   softDeleteProjectRecord: (projectId: string) => Promise<void>;
   restoreDeletedProjectRecord: (projectId: string) => Promise<void>;
   permanentlyDeleteProjectRecord: (projectId: string) => Promise<void>;
-  createNewProject: (payload: { name: string; description?: string; type?: string; parameters?: Partial<DesignParameters>; tags?: string[] }) => Promise<Project>;
-  updateProjectMeta: (projectId: string, patch: { name?: string; description?: string; type?: string; status?: string; tags?: string[] }) => Promise<Project>;
+  createNewProject: (payload: { name: string; description?: string; type?: string; engineeringCategory?: string; status?: string; requirements?: import('../types').ProjectRequirements; parameters?: Partial<DesignParameters>; tags?: string[] }) => Promise<Project>;
+  isLoadingProjects: boolean;
+  projectsError: string | null;
+  updateProjectMeta: (projectId: string, patch: { name?: string; description?: string; type?: string; engineeringCategory?: string; status?: string; requirements?: import('../types').ProjectRequirements; tags?: string[] }) => Promise<Project>;
   duplicateProjectRecord: (projectId: string, newName?: string) => Promise<Project>;
   archiveProjectRecord: (projectId: string) => Promise<Project>;
   unarchiveProjectRecord: (projectId: string) => Promise<Project>;
@@ -223,6 +229,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [catalogMaterials, setCatalogMaterials] = useState<Material[]>(materials);
   const [activeProject, setActiveProjectState] = useState<Project | null>(null);
   const [isLoadingProjects, setIsLoadingProjects] = useState(false);
+  const [projectsError, setProjectsError] = useState<string | null>(null);
   const [projectMemory, setProjectMemory] = useState<Record<string, ProjectMemory>>({});
   const [saveStatus, setSaveStatus] = useState<ProjectSaveStatus>('saved');
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
@@ -232,18 +239,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [persistedAnalyses, setPersistedAnalyses] = useState<AnalysisRunDTO[]>([]);
   const [selectedFit, setSelectedFit] = useState<string>('H7/h6');
   const [lastAnalysisRunAt, setLastAnalysisRunAt] = useState<number | null>(null);
-  const [draftParams, setDraftParams] = useState<DesignParameters>({
-    materialId: 'aisi-4140',
-    diameter: 45,
-    length: 320,
-    torque: 500,
-    force: 12000,
-    rpm: 1450,
-    safetyFactor: 2.0,
-    temperature: 60,
-    criterion: 'Von Mises',
-    deflectionLimitRatio: 1000,
-  });
+  const [draftParams, setDraftParams] = useState<DesignParameters>({ ...DEFAULT_DESIGN_PARAMS });
   const debounceRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -299,6 +295,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         console.warn("Backend unavailable or failed to fetch projects", fetchErr);
       }
 
+      setProjectsError(null);
       setAllProjects(projects);
       const map: Record<string, ProjectMemory> = {};
       for (const p of projects) {
@@ -328,19 +325,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setProjectMemory(map);
       if (projects.length > 0) {
         const pointerId = readActiveProjectPointer();
-        const pointerMatch = pointerId ? projects.find((x) => x.id === pointerId) : undefined;
         setActiveProjectState((prev) => {
-          const prevMatch = prev ? projects.find((x) => x.id === prev.id) : undefined;
-          const resolved = pointerMatch ?? prevMatch ?? projects[0];
-          writeActiveProjectPointer(resolved.id);
+          // Restore only a verified pointer (or the still-valid current
+          // project). Never auto-select a different project: with no valid
+          // pointer the app stays in the explicit no-project state.
+          const resolved = resolveActiveProjectPointer(projects, pointerId, prev?.id ?? null);
+          writeActiveProjectPointer(resolved?.id ?? null);
           return resolved;
         });
       } else {
         writeActiveProjectPointer(null);
         setActiveProjectState(null);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to load projects", err);
+      setProjectsError(err?.message || 'Failed to load projects from the server.');
     } finally {
       setIsLoadingProjects(false);
     }
@@ -831,30 +830,39 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [activeProject?.id, buildFallbackMemory, refreshProjectDetails]);
 
   const createNewProject = useCallback(
-    async (payload: { name: string; description?: string; type?: string; parameters?: Partial<DesignParameters>; tags?: string[] }) => {
+    async (payload: {
+      name: string;
+      description?: string;
+      type?: string;
+      engineeringCategory?: string;
+      status?: string;
+      requirements?: import('../types').ProjectRequirements;
+      parameters?: Partial<DesignParameters>;
+      tags?: string[];
+    }) => {
       const nowIso = new Date().toISOString();
-      const baseParams: DesignParameters = {
-        ...draftParams,
-        ...(payload.parameters || {}),
-      };
+      // Only explicitly provided engineering parameters are saved. A basic
+      // project starts with no parameters at all.
+      const explicitParams: Record<string, any> = {};
+      for (const [k, v] of Object.entries(payload.parameters || {})) {
+        if (v !== undefined && v !== null && v !== '' && v !== 0) explicitParams[k] = v;
+      }
       const created = await createProjectRecord({
-        id: `proj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         name: payload.name.trim(),
-        description: payload.description?.trim() || 'Mechanical engineering project',
+        description: payload.description?.trim() || '',
         type: payload.type || 'Shaft Design',
-        status: 'Active',
-        progress: 10,
-        lastModified: nowIso,
-        created: nowIso,
-        parameters: baseParams,
-        tags: payload.tags || ['engineering'],
+        engineeringCategory: payload.engineeringCategory || payload.type || 'Shaft Design',
+        status: payload.status || 'Draft',
+        requirements: payload.requirements,
+        parameters: explicitParams,
+        tags: payload.tags || [],
       });
       const defaultThreadId = `thread-${created.id}-default`;
       setProjectMemory((prev) => ({
         ...prev,
         [created.id]: {
           parameters: { ...created.parameters },
-          materialId: created.parameters.materialId || 'aisi-4140',
+          materialId: created.parameters.materialId || '',
           analysisResults: null,
           threads: [{ id: defaultThreadId, title: 'Shaft Sizing & Verification', createdAt: nowIso, messages: [] }],
           activeThreadId: defaultThreadId,
@@ -867,11 +875,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setSaveError(null);
       return created;
     },
-    [draftParams]
+    []
   );
 
   const updateProjectMeta = useCallback(
-    async (projectId: string, patch: { name?: string; description?: string; type?: string; status?: string; tags?: string[] }) => {
+    async (projectId: string, patch: { name?: string; description?: string; type?: string; engineeringCategory?: string; status?: string; requirements?: import('../types').ProjectRequirements; tags?: string[] }) => {
       const target = allProjects.find((p) => p.id === projectId);
       const updated = await updateProjectMetadataApi(projectId, {
         ...patch,
@@ -1330,7 +1338,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
 
     if (Object.keys(updates).length === 0) {
-      updates.diameter = 45;
+      // Nothing concrete to apply; never substitute a default design value.
+      return;
     }
 
     const summaryText = Object.entries(updates)
@@ -1347,60 +1356,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
 
     if (!activeProject) {
+      // No active project: keep the values as an unsaved local draft only.
+      // No project is auto-created and no analysis runs against a draft.
       const nextDraftParams: DesignParameters = { ...draftParams, ...updates };
       setDraftParams(nextDraftParams);
+      const draftMsg: CopilotMessage = {
+        ...confirmMsg,
+        content: `Draft values updated locally: **${summaryText}**. No project is active, so nothing was saved and no analysis was run. Create or open a project to persist this design.`,
+        actions: [{ label: 'Open Projects', type: 'open_projects' } as any],
+      };
       setWelcomeThread((prev) => ({
         ...prev,
-        messages: [...prev.messages, confirmMsg],
+        messages: [...prev.messages, draftMsg],
       }));
-      setLastAnalysisRunAt(Date.now());
-
-      // Auto-provision a persistent backend project so subsequent work & Apply survive reloads
-      const nowIso = new Date().toISOString();
-      const newProjId = `proj-${Date.now()}`;
-      setSaveStatus('saving');
-      createProjectRecord({
-        id: newProjId,
-        name: 'Precision Shaft Design Project',
-        description: 'Parametric shaft workspace synchronized from Copilot recommendation.',
-        type: 'Shaft Design',
-        status: 'Active',
-        progress: 35,
-        lastModified: nowIso,
-        created: nowIso,
-        parameters: nextDraftParams,
-        tags: ['shaft', 'copilot'],
-      })
-        .then((createdProj) => {
-          const defaultThreadId = `thread-${createdProj.id}-default`;
-          setProjectMemory((prev) => ({
-            ...prev,
-            [createdProj.id]: {
-              parameters: { ...nextDraftParams },
-              materialId: nextDraftParams.materialId,
-              analysisResults: null,
-              threads: [
-                {
-                  id: defaultThreadId,
-                  title: 'Shaft Sizing & Verification',
-                  createdAt: nowIso,
-                  messages: [...welcomeThread.messages, confirmMsg],
-                },
-              ],
-              activeThreadId: defaultThreadId,
-            },
-          }));
-          setAllProjects((prev) => [createdProj, ...prev]);
-          setActiveProjectState(createdProj);
-          setSaveStatus('saved');
-          setLastSavedAt(Date.now());
-        })
-        .catch(() => {
-          // Offline fallback: draft state already applied synchronously
-          setSaveStatus('unsaved');
-        });
+      setSaveStatus('unsaved');
       return;
     }
+
 
     setSaveStatus('saving');
     if (debounceRef.current) {
@@ -1540,7 +1512,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <AppContext.Provider value={{ authUser, isAuthenticated: Boolean(authUser), authLoading, setupRequired, completeFirstRunSetup, loginUser, registerAccountAction, refreshAuthUser, logoutUser, deletedProjects, loadDeletedProjects, softDeleteProjectRecord, restoreDeletedProjectRecord, permanentlyDeleteProjectRecord, createNewProject, updateProjectMeta, duplicateProjectRecord, archiveProjectRecord, unarchiveProjectRecord, projectComponents, activeProjectComponent, setActiveProjectComponent, addProjectComponentRecord, createComponentRevisionRecord, persistedAnalyses, refreshProjectDetails, reloadActiveProjectFromServer, adoptCreatedProject, syncCopilotAction, activePage, setActivePage, activeProject, setActiveProject, allProjects, designParams, updateDesignParam, setDesignParams, resetParamsToStandard, saveStatus, lastSavedAt, saveError, saveProjectNow, selectedFit, setSelectedFit, selectedMaterial, selectMaterial, allMaterials: catalogMaterials, refreshMaterials, analysisResults, isAnalysisRunning, runAnalysis, lastAnalysisRunAt, selectedComponent, setSelectedComponent, copilotMessages, sendCopilotMessage, applyRecommendation, explainCalculation, isStreaming, conversationThreads, activeThreadId, createNewConversation, switchConversation, savedMessageIds, toggleSaveMessage, engineeringWarnings, applyWarningFix, isProblemModalOpen, setIsProblemModalOpen, isOptimizationModalOpen, setIsOptimizationModalOpen, isFileUploadModalOpen, setIsFileUploadModalOpen, isWarningsDrawerOpen, setIsWarningsDrawerOpen, isCommandPaletteOpen, setIsCommandPaletteOpen, isVersionHistoryOpen, setIsVersionHistoryOpen, isCompareModalOpen, setIsCompareModalOpen, isOnboardingModalOpen, setIsOnboardingModalOpen, designVersions, isLoadingVersions, versionError, saveDesignVersion, restoreDesignVersion, deleteDesignVersion, copilotOpen, setCopilotOpen, isMobileMenuOpen, setIsMobileMenuOpen, calculationsTab, setCalculationsTab, navigateToStandards, canvasMode, setCanvasMode }}>
+    <AppContext.Provider value={{ authUser, isAuthenticated: Boolean(authUser), authLoading, setupRequired, completeFirstRunSetup, loginUser, registerAccountAction, refreshAuthUser, logoutUser, deletedProjects, loadDeletedProjects, softDeleteProjectRecord, restoreDeletedProjectRecord, permanentlyDeleteProjectRecord, createNewProject, isLoadingProjects, projectsError, updateProjectMeta, duplicateProjectRecord, archiveProjectRecord, unarchiveProjectRecord, projectComponents, activeProjectComponent, setActiveProjectComponent, addProjectComponentRecord, createComponentRevisionRecord, persistedAnalyses, refreshProjectDetails, reloadActiveProjectFromServer, adoptCreatedProject, syncCopilotAction, activePage, setActivePage, activeProject, setActiveProject, allProjects, designParams, updateDesignParam, setDesignParams, resetParamsToStandard, saveStatus, lastSavedAt, saveError, saveProjectNow, selectedFit, setSelectedFit, selectedMaterial, selectMaterial, allMaterials: catalogMaterials, refreshMaterials, analysisResults, isAnalysisRunning, runAnalysis, lastAnalysisRunAt, selectedComponent, setSelectedComponent, copilotMessages, sendCopilotMessage, applyRecommendation, explainCalculation, isStreaming, conversationThreads, activeThreadId, createNewConversation, switchConversation, savedMessageIds, toggleSaveMessage, engineeringWarnings, applyWarningFix, isProblemModalOpen, setIsProblemModalOpen, isOptimizationModalOpen, setIsOptimizationModalOpen, isFileUploadModalOpen, setIsFileUploadModalOpen, isWarningsDrawerOpen, setIsWarningsDrawerOpen, isCommandPaletteOpen, setIsCommandPaletteOpen, isVersionHistoryOpen, setIsVersionHistoryOpen, isCompareModalOpen, setIsCompareModalOpen, isOnboardingModalOpen, setIsOnboardingModalOpen, designVersions, isLoadingVersions, versionError, saveDesignVersion, restoreDesignVersion, deleteDesignVersion, copilotOpen, setCopilotOpen, isMobileMenuOpen, setIsMobileMenuOpen, calculationsTab, setCalculationsTab, navigateToStandards, canvasMode, setCanvasMode }}>
       {children}
     </AppContext.Provider>
   );

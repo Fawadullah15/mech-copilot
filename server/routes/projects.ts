@@ -138,18 +138,40 @@ const designParametersSchema = z.object({
   deflectionLimitRatio: z.number().positive().max(100000).optional(),
 }).strict();
 
+const requirementsSchema = z.object({
+  summary: z.string().max(2000).optional(),
+  specifications: z
+    .array(
+      z.object({
+        name: z.string().min(1).max(200),
+        value: z.string().max(200),
+        unit: z.string().max(20).optional(),
+      })
+    )
+    .max(50)
+    .optional(),
+  constraints: z.array(z.string().min(1).max(300)).max(20).optional(),
+});
+
+// Phase 2: a basic project needs only a name. The server supplies the id,
+// timestamps, Draft status and empty parameters; engineering parameters are
+// never required (or invented) at creation time. Legacy full payloads from
+// existing clients and tests remain accepted.
 const createProjectSchema = z.object({
-  id: idSchema,
-  name: z.string().min(1).max(100),
-  description: z.string().max(1000),
-  type: z.string().max(50),
-  status: z.string().max(50),
-  progress: z.number().min(0).max(100),
-  lastModified: z.string().datetime(),
-  created: z.string().datetime(),
-  parameters: designParametersSchema,
-  tags: z.array(z.string().max(50)).max(20),
+  id: idSchema.optional(),
+  name: z.string().trim().min(1).max(100),
+  description: z.string().max(1000).optional(),
+  type: z.string().max(50).optional(),
+  engineeringCategory: z.string().max(80).optional(),
+  status: z.string().max(50).optional(),
+  progress: z.number().min(0).max(100).optional(),
+  lastModified: z.string().datetime().optional(),
+  created: z.string().datetime().optional(),
+  parameters: designParametersSchema.optional(),
+  requirements: requirementsSchema.optional(),
+  tags: z.array(z.string().max(50)).max(20).optional(),
   workspaceId: z.string().min(1).max(120).optional(),
+  idempotencyKey: z.string().max(200).optional(),
 });
 
 const updateProjectSchema = z.object({
@@ -161,6 +183,7 @@ const updateProjectSchema = z.object({
   progress: z.number().min(0).max(100).optional(),
   currentVersion: z.string().max(50).optional(),
   parameters: z.record(z.string(), z.any()).optional(),
+  requirements: requirementsSchema.optional(),
   tags: z.array(z.string().max(50)).max(20).optional(),
   expectedVersion: z.number().int().positive().optional(),
 });
@@ -190,7 +213,7 @@ router.get('/', async (req, res, next) => {
         status: typeof req.query.status === 'string' ? req.query.status : undefined,
         materialId: typeof req.query.materialId === 'string' ? req.query.materialId : undefined,
         componentType: typeof req.query.componentType === 'string' ? req.query.componentType : undefined,
-        sortBy: (req.query.sortBy as any) || 'lastModified',
+        sortBy: (['lastModified', 'created', 'name', 'status', 'progress'].includes(String(req.query.sortBy)) ? req.query.sortBy : 'lastModified') as any,
         sortDir: req.query.sortDir === 'asc' ? 'asc' : 'desc',
         limit: req.query.limit ? Number(req.query.limit) : 100,
         offset: req.query.offset ? Number(req.query.offset) : 0,
@@ -212,7 +235,7 @@ router.get('/', async (req, res, next) => {
       status: typeof req.query.status === 'string' ? req.query.status : undefined,
       materialId: typeof req.query.materialId === 'string' ? req.query.materialId : undefined,
       componentType: typeof req.query.componentType === 'string' ? req.query.componentType : undefined,
-      sortBy: (req.query.sortBy as any) || 'lastModified',
+      sortBy: (['lastModified', 'created', 'name', 'status', 'progress'].includes(String(req.query.sortBy)) ? req.query.sortBy : 'lastModified') as any,
       sortDir: req.query.sortDir === 'asc' ? 'asc' : 'desc',
       limit: req.query.limit ? Number(req.query.limit) : 100,
       offset: req.query.offset ? Number(req.query.offset) : 0,

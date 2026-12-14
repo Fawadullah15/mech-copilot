@@ -1,4 +1,5 @@
 import React, { useMemo, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { fetchAuditLogsApi, type AuditLogItemDTO } from '../services/workspaceApi';
 import {
@@ -67,9 +68,10 @@ export default function DashboardPage() {
     };
   }, [activeProject?.id, saveStatus]);
 
+  const navigate = useNavigate();
   const handleProjectClick = (project: any) => {
     setActiveProject(project);
-    setActivePage('workspace');
+    navigate(`/projects/${project.id}`);
   };
 
   const healthScores: ComputedHealthMetric[] = useMemo(() => {

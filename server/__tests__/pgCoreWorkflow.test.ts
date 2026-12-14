@@ -58,7 +58,7 @@ describe('Postgres core workflow: project -> analysis -> CAD -> report -> restar
     if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  it('health reports postgres backend with schema version >= 2', async () => {
+  it('health reports postgres backend with schema version >= 3', async () => {
     const res = await fetch(`${BASE_URL}/api/health`);
     assert.strictEqual(res.status, 200);
     const body = await res.json();
@@ -136,6 +136,38 @@ describe('Postgres core workflow: project -> analysis -> CAD -> report -> restar
     assert.strictEqual(productsRes.status, 501);
     const productsBody = await productsRes.json();
     assert.strictEqual(productsBody.code, 'NOT_AVAILABLE_IN_PG_MODE');
+  });
+
+  it('creates a minimal project with requirements and supports search/sort in Postgres', async () => {
+    const minimal = await fetch(`${BASE_URL}/api/projects`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        name: 'PG Minimal Project',
+        requirements: {
+          summary: 'Continuous 500 N·m drive.',
+          specifications: [{ name: 'Rated torque', value: '500', unit: 'N·m' }],
+          constraints: [],
+        },
+      }),
+    });
+    assert.strictEqual(minimal.status, 201);
+    const minimalBody = await minimal.json();
+    assert.strictEqual(minimalBody.status, 'Draft');
+    assert.deepStrictEqual(minimalBody.parameters, {});
+    assert.strictEqual(minimalBody.requirements.specifications[0].value, '500');
+
+    const row = await pgQueryOne('SELECT requirements FROM projects WHERE id = $1;', [minimalBody.id]);
+    assert.ok(row, 'project row exists in Postgres');
+    assert.ok(String(row.requirements).includes('500'), 'requirements persisted in Postgres');
+
+    const sorted = await fetch(`${BASE_URL}/api/projects?sortBy=name&sortDir=asc&paginated=true`, {
+      headers: authHeaders(),
+    });
+    assert.strictEqual(sorted.status, 200);
+    const sortedBody = await sorted.json();
+    const names = sortedBody.items.map((p: any) => p.name);
+    assert.deepStrictEqual(names, [...names].sort((a: string, b: string) => a.localeCompare(b)));
   });
 
   it('shaft_static_design analysis persists to Postgres with verified numbers', async () => {

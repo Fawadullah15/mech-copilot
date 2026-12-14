@@ -108,7 +108,11 @@ export function normalizePathname(pathname: string): string {
 
 export function getRouteByPath(pathname: string): PrimaryRouteConfig | undefined {
   const normalized = normalizePathname(pathname);
-  return PRIMARY_ROUTES.find((route) => route.path === normalized);
+  const exact = PRIMARY_ROUTES.find((route) => route.path === normalized);
+  if (exact) return exact;
+  // Project detail pages (/projects/:projectId) belong to the Projects section.
+  if (normalized.startsWith('/projects/')) return PRIMARY_ROUTES.find((route) => route.id === 'projects');
+  return undefined;
 }
 
 export function getRouteById(id: PrimaryRouteId): PrimaryRouteConfig {

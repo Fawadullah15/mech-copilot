@@ -12,6 +12,7 @@ const DesignWorkspacePage = lazy(() => import('../pages/DesignWorkspacePage'));
 const MaterialsPage = lazy(() => import('../features/materials/pages/MaterialsPage'));
 const ReportsPage = lazy(() => import('../pages/ReportsPage'));
 const SettingsPage = lazy(() => import('../pages/SettingsPage'));
+const ProjectDetailPage = lazy(() => import('../pages/ProjectDetailPage'));
 
 const ROUTE_COMPONENTS: Record<PrimaryRouteId, React.ReactNode> = {
   dashboard: <DashboardPage />,
@@ -47,6 +48,22 @@ export default function AppRoutes() {
           }
         />
       ))}
+      <Route
+        path="/projects/:projectId"
+        element={
+          <PageContainer>
+            <Suspense
+              fallback={
+                <div className="p-6 text-xs font-mono text-slate-500">
+                  Loading project...
+                </div>
+              }
+            >
+              <ProjectDetailPage />
+            </Suspense>
+          </PageContainer>
+        }
+      />
       <Route
         path="*"
         element={

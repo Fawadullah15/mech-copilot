@@ -556,4 +556,25 @@ async function initializePgSchema(): Promise<void> {
       ['002_core_workflow_parity', new Date().toISOString()]
     );
   }
+
+  if (!appliedVersions.has(3)) {
+    // Phase 2: first-class project requirements + project-system indexes.
+    await pool.query(`
+      ALTER TABLE projects ADD COLUMN IF NOT EXISTS requirements TEXT NOT NULL DEFAULT '{}';
+      CREATE INDEX IF NOT EXISTS idx_pg_projects_owner ON projects(owner_id);
+      CREATE INDEX IF NOT EXISTS idx_pg_projects_workspace ON projects(workspace_id);
+      CREATE INDEX IF NOT EXISTS idx_pg_projects_status ON projects(status);
+      CREATE INDEX IF NOT EXISTS idx_pg_projects_last_modified ON projects(lastModified DESC);
+      CREATE INDEX IF NOT EXISTS idx_pg_analysis_runs_project_started ON analysis_runs(project_id, started_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_pg_cad_models_project_created ON cad_models(project_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_pg_reports_project ON reports(project_id, generated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_pg_files_project ON files(project_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_pg_design_versions_project ON design_versions(projectId, createdAt DESC);
+      CREATE INDEX IF NOT EXISTS idx_pg_project_components_project ON project_components(project_id, sort_order);
+    `);
+    await pool.query(
+      'INSERT INTO pg_schema_migrations (version, name, applied_at) VALUES (3, $1, $2) ON CONFLICT (version) DO NOTHING;',
+      ['003_project_requirements', new Date().toISOString()]
+    );
+  }
 }
