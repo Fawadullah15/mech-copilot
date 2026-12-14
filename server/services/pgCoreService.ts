@@ -107,6 +107,22 @@ async function pgMaterialById(id: string): Promise<any | null> {
   };
 }
 
+
+/**
+ * Phase 6 production fix: shaft-design material snapshot from Postgres.
+ * The SQLite catalog resolver must never run in PG mode (it queries a
+ * SQLite table that does not exist in the serverless PG deployment).
+ */
+export async function pgShaftMaterialSnapshot(
+  materialId: string
+): Promise<import('../../src/engineering/shaftDesign/types.ts').ShaftDesignMaterialSnapshot | null> {
+  const { buildShaftMaterialSnapshot } = await import('../../src/engineering/materials/materialSnapshot.ts');
+  const mat = await pgMaterialById(materialId);
+  if (!mat) return null;
+  const properties = await getMaterialPropertiesPg(materialId).catch(() => []);
+  return buildShaftMaterialSnapshot({ ...mat, properties }, properties);
+}
+
 async function buildPgMaterialResolver(input: AnalysisExecutionInput, baseParams: Record<string, any>) {
   const candidateIds = new Set<string>();
   const collect = (v: any) => {

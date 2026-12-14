@@ -250,6 +250,27 @@ describe('Postgres core workflow: project -> analysis -> CAD -> report -> restar
     assert.ok(fosRow && fosRow.delta > 0, 'PG compare shows FoS improvement for larger diameter');
   });
 
+  it('Phase 6: shaft-design/run resolves catalog materials from Postgres (no SQLite leak)', async () => {
+    const res = await fetch(`${BASE_URL}/api/projects/${projectId}/shaft-design/run`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        input: {
+          operating: { power: { value: 75, unit: 'kW' }, speed: { value: 1450, unit: 'RPM' } },
+          loading: { bendingMoment: { value: 300, unit: 'Nm' } },
+          geometry: { diameter: { value: 45, unit: 'mm' }, length: { value: 320, unit: 'mm' } },
+          material: { materialId: 'aisi-4140-qt' },
+          requirements: { targetSafetyFactor: 2.0, criterion: 'von_mises' },
+        },
+      }),
+    });
+    assert.strictEqual(res.status, 201, `catalog-material shaft run must succeed in PG mode (got ${res.status})`);
+    const body = await res.json();
+    assert.strictEqual(body.result.status, 'PASS');
+    assert.strictEqual(body.result.material.provenance, 'DATABASE_VERIFIED');
+    assert.strictEqual(body.result.material.yieldStrengthMPa, 740);
+  });
+
   it('Phase 4 CAD create-from-analysis persists job lifecycle in Postgres and archives', async (t) => {
     if (!ocpAvailable) return t.skip('OpenCASCADE worker unavailable');
 

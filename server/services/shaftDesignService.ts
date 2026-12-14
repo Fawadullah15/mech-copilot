@@ -5,7 +5,7 @@ import {
   type ShaftDesignResult,
 } from '../../src/engineering/index.ts';
 import { analysisService, type AnalysisRunRecord } from './analysisService.js';
-import { executeAndSaveAnalysisPg, getAnalysisRunByIdPg } from './pgCoreService.js';
+import { executeAndSaveAnalysisPg, getAnalysisRunByIdPg, pgShaftMaterialSnapshot } from './pgCoreService.js';
 import { resourceService } from './resourceService.js';
 import { buildShaftMaterialSnapshot } from '../../src/engineering/materials/materialSnapshot.ts';
 import { isPostgresEnabled } from '../db/pgClient.js';
@@ -115,7 +115,14 @@ export async function runShaftDesignForProject(
   requestedBy: string
 ): Promise<ShaftDesignRunOutcome> {
   const designInput: ShaftDesignInput = { ...input, projectId };
-  const result = runShaftDesignCalculation(designInput, catalogMaterialSnapshot);
+  // In Postgres mode the material must resolve from Neon, never SQLite.
+  let resolver = catalogMaterialSnapshot;
+  if (isPostgresEnabled()) {
+    const materialId = (designInput as any)?.material?.materialId as string | undefined;
+    const snapshot = materialId ? await pgShaftMaterialSnapshot(materialId) : null;
+    resolver = (matId: string) => (snapshot && matId === materialId ? snapshot : null);
+  }
+  const result = runShaftDesignCalculation(designInput, resolver);
 
   if (result.status === 'INCOMPLETE' || result.status === 'INVALID') {
     return { saved: false, result, run: null };
